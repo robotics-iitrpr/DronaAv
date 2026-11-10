@@ -6,7 +6,7 @@ Unified Multi-Drone Swarm Controller for Inter IIT Tech Meet 15.0 (Drona Aviatio
 
 Supports 3 Full Autonomous Missions:
   1. square       : 4-Drone Square Formation + Coordinated Translation (+X) + Hold
-  2. line_wave    : Task 1 - Straight Line Formation + Sequential Travelling Vertical Wave
+  2. line_wave    : Straight Line Formation translating +X with a travelling vertical wave
   3. circle_wave  : Task 2 - Circular Formation + Coordinated Rotating Vertical Wave
 
 Core Features:
@@ -35,6 +35,7 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
+from std_msgs.msg import Bool
 
 
 class ClosedLoopPID:
@@ -91,7 +92,8 @@ def smooth_step_deriv(u, duration):
 
 class UnifiedSwarmController(Node):
     def __init__(self, task='line_wave', altitude=1.5, spacing=1.0, radius=1.2,
-                 wave_amp=0.35, wave_period=6.0, wave_cycles=3, move_dist=3.0, speed=0.25):
+                 wave_amp=0.35, wave_period=6.0, wave_cycles=3, move_dist=3.0, speed=0.25,
+                 localization_source='sim', num_drones=4):
         super().__init__('unified_swarm_controller')
 
         self.task = task
@@ -104,8 +106,12 @@ class UnifiedSwarmController(Node):
         self.move_dist = float(move_dist)
         self.cruise_speed = float(speed)
 
-        self.drone_names = ['X3_1', 'X3_2', 'X3_3', 'X3_4']
+        if not 1 <= num_drones <= 50:
+            raise ValueError('num_drones must be between 1 and 50')
+        self.drone_names = [f'X3_{i}' for i in range(1, num_drones + 1)]
+        self.localization_source = localization_source
         self.num_drones = len(self.drone_names)
+        self.line_order = list(self.drone_names)
 
         # Safety parameters
         self.min_separation = 0.8        # Collision avoidance threshold (m)
@@ -129,10 +135,12 @@ class UnifiedSwarmController(Node):
         self.cmd_pubs = {}
         for name in self.drone_names:
             self.cmd_pubs[name] = self.create_publisher(Twist, f'/{name}/cmd_vel', 10)
+            odom_topic = f'/{name}/vision/odom' if self.localization_source == 'vision' else f'/{name}/odom'
             self.create_subscription(
-                Odometry, f'/{name}/odom',
+                Odometry, odom_topic,
                 lambda msg, n=name: self.odom_callback(n, msg), 10
             )
+        self.create_subscription(Bool, '/swarm/reset', self.reset_mission_callback, 10)
 
         # State machine definition
         # States: WAITING_ODOM -> TAKEOFF -> ASSEMBLE_FORMATION -> EXECUTE_MISSION -> HOLD_FORMATION
@@ -162,21 +170,44 @@ class UnifiedSwarmController(Node):
             self.get_logger().info(f"Square Move Distance : +X {self.move_dist:.2f} m @ {self.cruise_speed:.2f} m/s")
         elif self.task == 'line_wave':
             self.get_logger().info(f"Line Spacing         : {self.spacing:.2f} m")
+            self.get_logger().info(f"Horizontal Travel   : along line (+Y), up to {self.move_dist:.2f} m")
             self.get_logger().info(f"Travelling Wave      : Amp={self.wave_amp:.2f}m, Period={self.wave_period:.1f}s, Cycles={self.wave_cycles}")
         elif self.task == 'circle_wave':
             self.get_logger().info(f"Circle Radius        : {self.radius:.2f} m")
             self.get_logger().info(f"Rotating Wave        : Amp={self.wave_amp:.2f}m, Period={self.wave_period:.1f}s, Cycles={self.wave_cycles}")
         self.get_logger().info("=" * 70)
-        self.get_logger().info("Awaiting odometry telemetry from all 4 vehicles...")
+        self.get_logger().info(f"Managing {self.num_drones} vehicles; awaiting odometry telemetry...")
 
     def odom_callback(self, name, msg):
         p = msg.pose.pose.position
         q = msg.pose.pose.orientation
+        values = np.array([p.x, p.y, p.z, q.x, q.y, q.z, q.w], dtype=float)
+        if not np.all(np.isfinite(values)):
+            self.get_logger().error(f"Ignoring non-finite odometry from {name}", throttle_duration_sec=2.0)
+            return
+        quat_norm = math.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+        if quat_norm < 1e-6:
+            self.get_logger().error(f"Ignoring invalid zero quaternion from {name}", throttle_duration_sec=2.0)
+            return
         siny = 2.0 * (q.w * q.z + q.x * q.y)
         cosy = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
         self.pos[name] = np.array([p.x, p.y, p.z])
         self.yaw[name] = math.atan2(siny, cosy)
         self.last_odom[name] = time.monotonic()
+
+    def reset_mission_callback(self, msg):
+        if not msg.data:
+            return
+        self.stop_all()
+        self.pos.clear()
+        self.yaw.clear()
+        self.last_odom.clear()
+        self.initial_center = None
+        self.line_order = list(self.drone_names)
+        for pid in self.pids.values():
+            pid.reset()
+        self.transition_to('WAITING_ODOM')
+        self.get_logger().info('Simulation reset requested; waiting for fresh camera odometry.')
 
     def transition_to(self, new_state):
         self.get_logger().info(f"\n>>> [STATE TRANSITION] {self.state} ===> {new_state} <<<\n")
@@ -221,6 +252,14 @@ class UnifiedSwarmController(Node):
     def get_formation_offsets(self):
         """Returns non-crossing formation slot offsets (x, y, 0) relative to center."""
         if self.task == 'square':
+            if self.num_drones != 4:
+                cols = math.ceil(math.sqrt(self.num_drones))
+                rows = math.ceil(self.num_drones / cols)
+                return {
+                    name: np.array([(i % cols - (cols - 1) / 2.0) * self.spacing,
+                                    (i // cols - (rows - 1) / 2.0) * self.spacing, 0.0])
+                    for i, name in enumerate(self.drone_names)
+                }
             half = 1.5
             return {
                 'X3_1': np.array([-half, -half, 0.0]),
@@ -229,32 +268,12 @@ class UnifiedSwarmController(Node):
                 'X3_4': np.array([-half,  half, 0.0]),
             }
         elif self.task == 'line_wave':
-            # Straight line along Y-axis. Slots assigned to match ground spawn Y positions:
-            # X3_1 (-1.5, -1.5) -> (0.0, -1.5)
-            # X3_2 ( 1.5, -1.5) -> (0.0, -0.5)
-            # X3_3 ( 1.5,  1.5) -> (0.0,  0.5)
-            # X3_4 (-1.5,  1.5) -> (0.0,  1.5)
-            d = self.spacing
-            return {
-                'X3_1': np.array([0.0, -1.5 * d, 0.0]),
-                'X3_2': np.array([0.0, -0.5 * d, 0.0]),
-                'X3_3': np.array([0.0,  0.5 * d, 0.0]),
-                'X3_4': np.array([0.0,  1.5 * d, 0.0]),
-            }
+            return {name: np.array([0.0, (rank - (self.num_drones - 1) / 2.0) * self.spacing, 0.0])
+                    for rank, name in enumerate(self.line_order)}
         elif self.task == 'circle_wave':
-            # Circle of radius R. Radial angles align with original square quadrants:
-            # X3_1 -> -135 deg (-3pi/4), X3_2 -> -45 deg (-pi/4)
-            # X3_3 ->  45 deg (pi/4),   X3_4 -> 135 deg (3pi/4)
-            angles = {
-                'X3_1': -3.0 * math.pi / 4.0,
-                'X3_2': -1.0 * math.pi / 4.0,
-                'X3_3':  1.0 * math.pi / 4.0,
-                'X3_4':  3.0 * math.pi / 4.0,
-            }
-            return {
-                name: np.array([self.radius * math.cos(th), self.radius * math.sin(th), 0.0])
-                for name, th in angles.items()
-            }
+            return {name: np.array([self.radius * math.cos(-3.0 * math.pi / 4.0 + i * 2.0 * math.pi / self.num_drones),
+                                    self.radius * math.sin(-3.0 * math.pi / 4.0 + i * 2.0 * math.pi / self.num_drones), 0.0])
+                    for i, name in enumerate(self.drone_names)}
         else:
             raise ValueError(f"Unknown task: {self.task}")
 
@@ -271,7 +290,7 @@ class UnifiedSwarmController(Node):
         if self._is_shutting_down:
             return
 
-        # 1. Wait for telemetry from all 4 vehicles
+        # 1. Wait for telemetry from all configured vehicles
         if len(self.pos) < self.num_drones:
             missing = [n for n in self.drone_names if n not in self.pos]
             self.get_logger().info(f"Waiting for odometry: {missing}", throttle_duration_sec=2.0)
@@ -287,6 +306,7 @@ class UnifiedSwarmController(Node):
 
         # 3. State Machine Execution
         if self.state == 'WAITING_ODOM':
+            self.line_order = sorted(self.drone_names, key=lambda name: (self.pos[name][1], self.pos[name][0]))
             # Lock initial center
             self.initial_center = np.array([0.0, 0.0, self.flight_altitude])
             self.get_logger().info(f"Initial Formation Center Locked at {self.initial_center}")
@@ -312,7 +332,7 @@ class UnifiedSwarmController(Node):
                 self.send_body_velocity(name, vx_w, vy_w, vz_w)
 
             if all_at_alt and elapsed_in_state > 3.0:
-                self.get_logger().info("All 4 vehicles stabilized at flight altitude!")
+                self.get_logger().info(f"All {self.num_drones} vehicles stabilized at flight altitude!")
                 self.transition_to('ASSEMBLE_FORMATION')
             elif elapsed_in_state > 12.0:
                 self.get_logger().warn("Takeoff timeout reached; continuing to formation assembly.")
@@ -357,8 +377,11 @@ class UnifiedSwarmController(Node):
 
         elif self.state == 'HOLD_FORMATION':
             # Steady closed-loop position hold at mission end targets
-            if self.task == 'square':
-                final_center = self.initial_center + np.array([self.move_dist, 0.0, 0.0])
+            if self.task in ('square', 'line_wave'):
+                if self.task == 'line_wave':
+                    final_center = self.initial_center + np.array([0.0, self.line_travel_dist, 0.0])
+                else:
+                    final_center = self.initial_center + np.array([self.move_dist, 0.0, 0.0])
             else:
                 final_center = self.initial_center
 
@@ -425,6 +448,24 @@ class UnifiedSwarmController(Node):
     # ==================== MISSION 2: LINE TRAVELLING WAVE ====================
     def execute_line_travelling_wave(self, t_elapsed, offsets):
         t = t_elapsed
+        # Translate parallel to the line, with the distance capped to the
+        # overhead camera's usable horizontal field of view.
+        camera_height = 7.0
+        camera_hfov = 1.3962634
+        camera_half_width = max(0.0, camera_height - self.flight_altitude) * math.tan(camera_hfov / 2.0)
+        line_half_length = (self.num_drones - 1) * self.spacing / 2.0
+        camera_margin = 0.5
+        available_travel = max(
+            0.0,
+            camera_half_width - camera_margin - line_half_length - abs(float(self.initial_center[1]))
+        )
+        self.line_travel_dist = min(self.move_dist, available_travel)
+
+        # The shared quintic profile starts and stops with zero speed.
+        travel_u = t / self.wave_duration
+        travel_y = self.line_travel_dist * smooth_step(travel_u)
+        travel_vy = self.line_travel_dist * smooth_step_deriv(travel_u, self.wave_duration)
+
         # Smooth envelope for zero-jerk start and finish
         env = smooth_step(t / self.ramp_time) * smooth_step((self.wave_duration - t) / self.ramp_time)
         env_dot = (
@@ -432,14 +473,14 @@ class UnifiedSwarmController(Node):
             smooth_step(t / self.ramp_time) * smooth_step_deriv((self.wave_duration - t) / self.ramp_time, self.ramp_time)
         )
 
-        # Spatial wave phase lag: 2pi/N = pi/2 (90 deg lag per drone)
+        # Distribute one full wave phase evenly across the configured swarm.
         k_phase = 2.0 * math.pi / self.num_drones
 
         max_err = 0.0
         z_targets = []
-        for i, name in enumerate(self.drone_names):
+        for i, name in enumerate(self.line_order):
             current_p = self.pos[name]
-            base_p = self.initial_center + offsets[name]
+            base_p = self.initial_center + offsets[name] + np.array([0.0, travel_y, 0.0])
 
             # Wave phase for drone i
             phase = self.omega * t - k_phase * i
@@ -456,7 +497,7 @@ class UnifiedSwarmController(Node):
             max_err = max(max_err, np.linalg.norm(error))
 
             # Feedforward velocity vector
-            v_ff = np.array([0.0, 0.0, z_dot_ff])
+            v_ff = np.array([0.0, travel_vy, z_dot_ff])
             # Closed-loop PID correction
             v_ctrl = self.pids[name].compute(error, self.dt)
             v_rep = self.calculate_repulsion(name)
@@ -467,7 +508,9 @@ class UnifiedSwarmController(Node):
         min_sep = self.compute_min_separation()
         self.get_logger().info(
             f"[Line Wave] Time: {t:.1f}/{self.wave_duration:.1f}s | "
-            f"Z: [{z_targets[0]:.2f}, {z_targets[1]:.2f}, {z_targets[2]:.2f}, {z_targets[3]:.2f}] | "
+            f"Along-line travel: {travel_y:.2f}/{self.line_travel_dist:.2f}m "
+            f"(requested {self.move_dist:.2f}m) | "
+            f"Z: [{', '.join(f'{z:.2f}' for z in z_targets)}] | "
             f"Max Err: {max_err:.3f}m | Min Sep: {min_sep:.2f}m",
             throttle_duration_sec=0.8
         )
@@ -485,20 +528,12 @@ class UnifiedSwarmController(Node):
             smooth_step(t / self.ramp_time) * smooth_step_deriv((self.wave_duration - t) / self.ramp_time, self.ramp_time)
         )
 
-        # Drone azimuthal angles
-        angles = {
-            'X3_1': -3.0 * math.pi / 4.0,
-            'X3_2': -1.0 * math.pi / 4.0,
-            'X3_3':  1.0 * math.pi / 4.0,
-            'X3_4':  3.0 * math.pi / 4.0,
-        }
-
         max_err = 0.0
         z_targets = []
-        for name in self.drone_names:
+        for i, name in enumerate(self.drone_names):
             current_p = self.pos[name]
             base_p = self.initial_center + offsets[name]
-            theta = angles[name]
+            theta = -3.0 * math.pi / 4.0 + i * 2.0 * math.pi / self.num_drones
 
             # Rotating wave phase
             phase = self.omega * t - theta
@@ -523,7 +558,7 @@ class UnifiedSwarmController(Node):
         min_sep = self.compute_min_separation()
         self.get_logger().info(
             f"[Circle Wave] Time: {t:.1f}/{self.wave_duration:.1f}s | "
-            f"Z: [{z_targets[0]:.2f}, {z_targets[1]:.2f}, {z_targets[2]:.2f}, {z_targets[3]:.2f}] | "
+            f"Z: [{', '.join(f'{z:.2f}' for z in z_targets)}] | "
             f"Max Err: {max_err:.3f}m | Min Sep: {min_sep:.2f}m",
             throttle_duration_sec=0.8
         )
@@ -535,6 +570,13 @@ class UnifiedSwarmController(Node):
     def send_body_velocity(self, name, vx_w, vy_w, vz_w):
         """Transforms world-frame velocity to vehicle body frame and publishes."""
         yaw = self.yaw[name]
+        if not np.all(np.isfinite([vx_w, vy_w, vz_w, yaw])):
+            self.get_logger().error(
+                f"Rejecting non-finite velocity command for {name}; sending zero",
+                throttle_duration_sec=2.0,
+            )
+            self.cmd_pubs[name].publish(Twist())
+            return
         vx_b = math.cos(yaw) * vx_w + math.sin(yaw) * vy_w
         vy_b = -math.sin(yaw) * vx_w + math.cos(yaw) * vy_w
         vz_b = vz_w
@@ -546,6 +588,14 @@ class UnifiedSwarmController(Node):
             vx_b *= scale
             vy_b *= scale
         vz_b = np.clip(vz_b, -self.max_speed_vert, self.max_speed_vert)
+
+        if not np.all(np.isfinite([vx_b, vy_b, vz_b])):
+            self.get_logger().error(
+                f"Rejecting invalid body-frame velocity for {name}; sending zero",
+                throttle_duration_sec=2.0,
+            )
+            self.cmd_pubs[name].publish(Twist())
+            return
 
         cmd = Twist()
         cmd.linear.x = float(vx_b)
@@ -569,8 +619,12 @@ def main(args=None):
     parser.add_argument('--wave-amp', type=float, default=0.35, help="Vertical wave oscillation amplitude (m)")
     parser.add_argument('--wave-period', type=float, default=6.0, help="Vertical wave period (s)")
     parser.add_argument('--wave-cycles', type=int, default=3, help="Number of wave cycles to execute")
-    parser.add_argument('--move-dist', type=float, default=3.0, help="Translation distance for square task (m)")
+    parser.add_argument('--move-dist', type=float, default=3.0,
+                        help="Horizontal translation distance for square and line-wave tasks (m)")
     parser.add_argument('--speed', type=float, default=0.25, help="Cruise velocity for translation (m/s)")
+    parser.add_argument('--num-drones', type=int, default=4, help="Number of vehicles (must match the launched world)")
+    parser.add_argument('--localization', choices=['sim', 'vision'], default='sim',
+                        help="Feedback source: Gazebo ground truth (sim) or simulated ArUco camera (vision)")
 
     parsed_args, remaining_ros_args = parser.parse_known_args()
 
@@ -584,7 +638,9 @@ def main(args=None):
         wave_period=parsed_args.wave_period,
         wave_cycles=parsed_args.wave_cycles,
         move_dist=parsed_args.move_dist,
-        speed=parsed_args.speed
+        speed=parsed_args.speed,
+        localization_source=parsed_args.localization,
+        num_drones=parsed_args.num_drones
     )
 
     def signal_handler(sig, frame):

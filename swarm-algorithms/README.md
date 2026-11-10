@@ -156,7 +156,7 @@ source install/setup.bash
 cd ~/Downloads/DronaAv-main
 source /opt/ros/jazzy/setup.bash
 source install/setup.bash
-ros2 launch drone_sim swarm_four.launch.py
+ros2 launch drone_sim swarm_four.launch.py num_drones:=4
 ```
 
 This spawns 4 X3 quadcopters on the ground in a **3.0 m × 3.0 m** square:
@@ -204,7 +204,7 @@ python3 scripts/x3_unified_swarm_controller.py --task square
 
 #### Mission B: Line Formation + Travelling Vertical Wave
 
-Reconfigures from square into a **straight line along Y** (1.0 m spacing), then executes a continuous sinusoidal vertical wave with 90° spatial phase lag between drones.
+Reconfigures from square into a **straight line along Y** (1.0 m spacing), then translates the line **3 m along +X** while a sinusoidal vertical wave with 90° spatial phase lag travels through the drones. Translation and wave share the same smooth start and finish. The swarm holds its translated line at the end.
 
 ```bash
 python3 scripts/x3_unified_swarm_controller.py --task line_wave
@@ -213,8 +213,10 @@ python3 scripts/x3_unified_swarm_controller.py --task line_wave
 **What happens:**
 1. All 4 drones take off to 1.5 m
 2. Drones reconfigure into a straight line (Y-axis)
-3. Sequential vertical wave propagates along the line (3 cycles)
-4. Wave smoothly ramps out, drones hold final line positions
+3. Line moves 3 m along +X as the sequential vertical wave propagates (3 cycles)
+4. Translation and wave smoothly stop; drones hold the translated line
+
+Change the horizontal travel distance with `--move-dist` (meters).
 
 **Wave Parameters:**
 - Amplitude: 0.35 m
@@ -438,3 +440,66 @@ ros2 topic pub --once /X3_1/cmd_vel geometry_msgs/msg/Twist "{linear: {z: 0.3}}"
 ---
 
 *Built with ❤️ using ROS 2 Jazzy + Gazebo Harmonic*
+
+## Simulation using the external ArUco camera
+
+The localizer and camera monitor require OpenCV's `ArucoDetector` API
+(OpenCV 4.7 or newer). On Ubuntu ROS Jazzy, create a venv that can still see
+ROS's Python packages, then install OpenCV contrib without changing ROS's NumPy:
+
+```bash
+sudo apt install python3-venv python3-tk
+python3 -m venv --system-site-packages .venv-camera
+source /opt/ros/jazzy/setup.bash
+source .venv-camera/bin/activate
+python -m pip install --no-deps opencv-contrib-python==4.10.0.84
+python3 -c 'import cv2; print(cv2.__version__, hasattr(cv2.aruco, "ArucoDetector"))'
+```
+
+The check should report version `4.10.0` and `True`.
+
+The launch argument `num_drones` generates a world, drone models with unique
+DICT_4X4_50 marker IDs, and a matching bridge config at startup. Counts from
+1 to 50 are supported by the marker dictionary. `aruco_localizer.py` publishes
+camera-derived odometry for each generated drone. The controller's
+`--num-drones` value must match the launch argument. Gazebo odometry remains
+available as reference data. The simulated overhead camera remains fixed at
+7 m; the usable fleet size is also limited by camera coverage and marker image
+size, so the software limit does not guarantee all markers are detectable at
+once.
+
+Launching the world also opens a camera monitor window. It shows detected
+marker IDs and a virtual line connecting their image centers. Use **Reset
+simulation** to reset Gazebo and return the swarm controller to its startup
+state. The monitor requires the desktop Tk package (`python3-tk`).
+
+Rebuild and source the workspace, then start the swarm world from the activated
+camera venv so the localizer and monitor both use the contrib OpenCV:
+
+```bash
+cd ~/Downloads/DronaAv-work
+source /opt/ros/jazzy/setup.bash
+source .venv-camera/bin/activate
+colcon build --packages-select drone_sim
+source install/setup.bash
+ros2 launch drone_sim swarm_four.launch.py num_drones:=4
+```
+
+In another terminal, source ROS, the workspace, and the same venv, then select
+camera feedback for a mission:
+
+```bash
+python3 scripts/x3_unified_swarm_controller.py --task line_wave --localization vision --num-drones 4
+python3 scripts/x3_unified_swarm_controller.py --task circle_wave --localization vision --num-drones 4
+```
+
+For six drones, set the same count in both terminals:
+
+```bash
+ros2 launch drone_sim swarm_four.launch.py num_drones:=6
+python3 scripts/x3_unified_swarm_controller.py --task line_wave --localization vision --num-drones 6
+```
+
+Use `--localization sim` (the default) to use Gazebo odometry. The simulated
+camera pose and intrinsics match the current SDF world; recalibrate them when
+switching to a physical camera.

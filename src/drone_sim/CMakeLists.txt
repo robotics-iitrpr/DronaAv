@@ -25,4 +25,12 @@ install(
   DESTINATION share/${PROJECT_NAME}
 )
 
+install(
+  PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/aruco_localizer.py
+          ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/generate_aruco_markers.py
+          ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/swarm_world_generator.py
+          ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/swarm_camera_monitor.py
+  DESTINATION lib/${PROJECT_NAME}
+)
+
 ament_package()
