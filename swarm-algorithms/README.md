@@ -2,7 +2,7 @@
 
 **Inter IIT Tech Meet 15.0 — Drona Aviation Problem Statement**
 
-A complete ROS 2 + Gazebo Harmonic simulation workspace for **4-drone swarm coordination**, featuring synchronized formation control, dynamic travelling vertical waves, and closed-loop 3D PID control.
+A complete ROS 2 + Gazebo Harmonic simulation workspace for configurable X3 swarm coordination, featuring synchronized formation control, dynamic travelling vertical waves, and closed-loop 3D PID control. The camera-backed launch supports 1–50 drones, subject to camera coverage and marker detection.
 
 ---
 
@@ -14,7 +14,7 @@ A complete ROS 2 + Gazebo Harmonic simulation workspace for **4-drone swarm coor
 - [Workspace Structure](#workspace-structure)
 - [Build Instructions](#build-instructions)
 - [Running the Simulation](#running-the-simulation)
-  - [Launch the 4-Drone Swarm](#1-launch-the-4-drone-swarm-terminal-1)
+  - [Launch the Swarm](#1-launch-the-swarm-terminal-1)
   - [Mission A: Square Formation Translation](#mission-a-square-formation-translation)
   - [Mission B: Line Formation + Travelling Wave](#mission-b-line-formation--travelling-vertical-wave)
   - [Mission C: Circular Formation + Rotating Wave](#mission-c-circular-formation--rotating-vertical-wave)
@@ -29,7 +29,7 @@ A complete ROS 2 + Gazebo Harmonic simulation workspace for **4-drone swarm coor
 
 ## Overview
 
-This package implements a **Virtual Structure** based swarm controller for 4 X3 quadcopters in Gazebo Harmonic. The drones autonomously:
+This package implements a **Virtual Structure** based swarm controller for X3 quadcopters in Gazebo Harmonic. The camera-backed launch generates fleets of 1–50 drones. The drones autonomously:
 
 1. **Take off** to a synchronized altitude (1.5 m)
 2. **Assemble** into the target formation (square / line / circle)
@@ -50,7 +50,7 @@ WAITING_ODOM → TAKEOFF → ASSEMBLE_FORMATION → EXECUTE_MISSION → HOLD_FOR
 
 | State | Description |
 |-------|-------------|
-| `WAITING_ODOM` | Wait for odometry telemetry from all 4 drones |
+| `WAITING_ODOM` | Wait for odometry telemetry from all configured drones |
 | `TAKEOFF` | Synchronized climb to flight altitude (1.5 m) |
 | `ASSEMBLE_FORMATION` | Transition from spawn positions to target formation |
 | `EXECUTE_MISSION` | Run the selected task (square / line_wave / circle_wave) |
@@ -75,9 +75,10 @@ For each drone i at every timestep:
 |-------|-----------|------|---------|
 | `/{X3_N}/cmd_vel` | ROS → Gazebo | `geometry_msgs/Twist` | Velocity commands |
 | `/{X3_N}/odom` | Gazebo → ROS | `nav_msgs/Odometry` | Position & orientation feedback |
+| `/{X3_N}/vision/odom` | ArUco localizer → ROS | `nav_msgs/Odometry` | Camera feedback when `--localization vision` is selected |
 | `/{X3_N}/imu` | Gazebo → ROS | `sensor_msgs/Imu` | Inertial measurement data |
 
-*(where N = 1, 2, 3, 4)*
+*(where N is the configured drone number; the camera-backed launch supports N = 1–50)*
 
 ---
 
@@ -101,7 +102,7 @@ DronaAv/
 ├── swarm-algorithms/
 │   └── README.md                          ← You are here
 ├── scripts/
-│   ├── x3_unified_swarm_controller.py     # ★ Main 4-drone autonomous swarm controller
+│   ├── x3_unified_swarm_controller.py     # ★ Main configurable swarm controller
 │   ├── x3_square_swarm.py                 # Standalone square formation controller
 │   ├── formation_generator.py             # Mathematical formation geometry utility
 │   ├── x3_trajectory_tracking.py          # Sinusoidal trajectory tracker (single drone)
@@ -114,12 +115,12 @@ DronaAv/
     ├── package.xml
     ├── CMakeLists.txt
     ├── launch/
-    │   ├── swarm_four.launch.py           # 4-drone Gazebo + ROS bridge launch
+    │   ├── swarm_four.launch.py           # Generated swarm, bridge, localizer, and monitor
     │   └── x3_sim.launch.py               # Single-drone launch
     ├── config/
     │   └── gz_bridge_swarm.yaml           # GZ ↔ ROS bridge config (12 topics)
     ├── worlds/
-    │   ├── swarm_four.sdf                 # 4-drone simulation world
+    │   ├── swarm_four.sdf                 # Swarm world template
     │   └── multicopter_velocity_control.sdf
     └── models/
         ├── X3/                            # Base X3 quadcopter model
@@ -135,7 +136,7 @@ DronaAv/
 source /opt/ros/jazzy/setup.bash       # or /opt/ros/humble/setup.bash
 
 # 2. Navigate to workspace root
-cd ~/Downloads/DronaAv-main             # adjust path as needed
+cd ~/Downloads/DronaAv-work             # adjust path as needed
 
 # 3. Build the workspace
 colcon build --symlink-install
@@ -150,11 +151,14 @@ source install/setup.bash
 
 ## Running the Simulation
 
-### 1. Launch the 4-Drone Swarm (Terminal 1)
+### 1. Launch the Swarm (Terminal 1)
+
+For camera-based localization and the monitor window, first complete **[Simulation using the external ArUco camera](#simulation-using-the-external-aruco-camera)** below. It creates the required `.venv-camera` environment and builds the updated package.
 
 ```bash
-cd ~/Downloads/DronaAv-main
+cd ~/Downloads/DronaAv-work
 source /opt/ros/jazzy/setup.bash
+source .venv-camera/bin/activate
 source install/setup.bash
 ros2 launch drone_sim swarm_four.launch.py num_drones:=4
 ```
@@ -168,7 +172,7 @@ This spawns 4 X3 quadcopters on the ground in a **3.0 m × 3.0 m** square:
 | X3_3 | (+1.5, +1.5, 0.1) |
 | X3_4 | (-1.5, +1.5, 0.1) |
 
-Wait until you see Gazebo open and all 4 drones are visible before proceeding.
+The launch generates the requested fleet and bridge configuration, then starts Gazebo, the ArUco localizer, and a camera monitor window. Wait for Gazebo and the monitor to open and for the drones to appear before starting the controller. The `num_drones` argument accepts 1–50; marker detection and camera coverage can limit practical fleet size.
 
 ---
 
@@ -177,8 +181,9 @@ Wait until you see Gazebo open and all 4 drones are visible before proceeding.
 Open a **new terminal** and source the workspace:
 
 ```bash
-cd ~/Downloads/DronaAv-main
+cd ~/Downloads/DronaAv-work
 source /opt/ros/jazzy/setup.bash
+source .venv-camera/bin/activate
 source install/setup.bash
 ```
 
@@ -188,10 +193,10 @@ Then choose one of the following missions:
 
 #### Mission A: Square Formation Translation
 
-Maintains the rigid 3 m × 3 m square and translates the entire formation **+3.0 m along X**, then holds.
+For four drones, maintains the rigid 3 m × 3 m square and translates the entire formation **+3.0 m along X**, then holds.
 
 ```bash
-python3 scripts/x3_unified_swarm_controller.py --task square
+python3 scripts/x3_unified_swarm_controller.py --task square --localization vision --num-drones 4
 ```
 
 **What happens:**
@@ -204,25 +209,25 @@ python3 scripts/x3_unified_swarm_controller.py --task square
 
 #### Mission B: Line Formation + Travelling Vertical Wave
 
-Reconfigures from square into a **straight line along Y** (1.0 m spacing), then translates the line **3 m along +X** while a sinusoidal vertical wave with 90° spatial phase lag travels through the drones. Translation and wave share the same smooth start and finish. The swarm holds its translated line at the end.
+Reconfigures into a **straight line along Y** (1.0 m spacing), then translates along the line in **+Y** while a sinusoidal vertical wave travels through the drones. Translation uses a smooth profile and is capped against the configured overhead camera footprint; the requested distance may be reduced to keep the line in view. The swarm holds its final line position.
 
 ```bash
-python3 scripts/x3_unified_swarm_controller.py --task line_wave
+python3 scripts/x3_unified_swarm_controller.py --task line_wave --localization vision --num-drones 4
 ```
 
 **What happens:**
 1. All 4 drones take off to 1.5 m
 2. Drones reconfigure into a straight line (Y-axis)
-3. Line moves 3 m along +X as the sequential vertical wave propagates (3 cycles)
+3. Line translates along +Y, with distance limited by available camera view, as the vertical wave propagates (3 cycles)
 4. Translation and wave smoothly stop; drones hold the translated line
 
-Change the horizontal travel distance with `--move-dist` (meters).
+Set the requested travel distance with `--move-dist` (meters); the camera-based cap may reduce it.
 
 **Wave Parameters:**
 - Amplitude: 0.35 m
 - Period: 6.0 s
 - Cycles: 3
-- Phase lag: 90° between adjacent drones
+- Phase lag: 360°/N between adjacent drones (90° for four drones)
 
 ---
 
@@ -231,7 +236,7 @@ Change the horizontal travel distance with `--move-dist` (meters).
 Reconfigures into a **circular ring** (R = 1.2 m), then executes a continuous rotating vertical wave around the ring.
 
 ```bash
-python3 scripts/x3_unified_swarm_controller.py --task circle_wave
+python3 scripts/x3_unified_swarm_controller.py --task circle_wave --localization vision --num-drones 4
 ```
 
 **What happens:**
@@ -383,11 +388,13 @@ x3_takeoff_test → x3_velocity_controller → x3_position_controller → x3_3d_
 | `--altitude` | `1.5` | float | Flight altitude (m) |
 | `--spacing` | `1.0` | float | Line formation inter-drone distance (m) |
 | `--radius` | `1.2` | float | Circular formation radius (m) |
-| `--wave_amp` | `0.35` | float | Wave oscillation amplitude (m) |
-| `--wave_period` | `6.0` | float | Wave oscillation period (s) |
-| `--wave_cycles` | `3` | int | Number of complete wave cycles |
-| `--move_dist` | `3.0` | float | Square translation distance (m) |
+| `--wave-amp` | `0.35` | float | Wave oscillation amplitude (m) |
+| `--wave-period` | `6.0` | float | Wave oscillation period (s) |
+| `--wave-cycles` | `3` | int | Number of complete wave cycles |
+| `--move-dist` | `3.0` | float | Requested translation distance (m); line-wave distance is camera-capped |
 | `--speed` | `0.25` | float | Cruise speed for translation (m/s) |
+| `--num-drones` | `4` | int | Drone count; must match `num_drones` in the launch command |
+| `--localization` | `sim` | `sim`, `vision` | Gazebo or camera-derived odometry |
 
 ### Safety Parameters (Hardcoded)
 
@@ -480,7 +487,7 @@ camera venv so the localizer and monitor both use the contrib OpenCV:
 cd ~/Downloads/DronaAv-work
 source /opt/ros/jazzy/setup.bash
 source .venv-camera/bin/activate
-colcon build --packages-select drone_sim
+colcon build --packages-select drone_sim --symlink-install
 source install/setup.bash
 ros2 launch drone_sim swarm_four.launch.py num_drones:=4
 ```
