@@ -1,4 +1,11 @@
-.vscode/
+# ROS 2 build files
 build/
-log/
 install/
+log/
+
+# Python generated files
+__pycache__/
+*.pyc
+
+# Editor files
+.vscode/

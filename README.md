@@ -172,3 +172,73 @@ rm -rf build install log
 colcon build --symlink-install \
   --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
 ```
+
+---
+
+## 7. Four-Drone Swarm Simulation
+
+This repository also includes a four-drone X3 swarm simulation for
+formation-control and coordinated-movement experiments. The single-drone
+instructions above are unchanged.
+
+### Features
+
+- Four independently simulated X3 drones.
+- ROS 2 communication through `ros_gz_bridge`.
+- Odometry feedback for each drone.
+- Python-based swarm control algorithms.
+- Formation and trajectory experiments.
+
+### Launch the four-drone simulation
+
+Build and source the workspace:
+
+```bash
+cd ~/DronaAv
+source /opt/ros/humble/setup.bash
+colcon build --symlink-install
+source install/setup.bash
+```
+
+Launch Gazebo and the ROS-Gazebo bridge:
+
+```bash
+ros2 launch drone_sim swarm_four.launch.py
+```
+
+### Run the swarm missions
+
+Open another terminal and source the workspace:
+
+```bash
+source /opt/ros/humble/setup.bash
+source ~/DronaAv/install/setup.bash
+cd ~/DronaAv
+```
+
+Square formation mission:
+
+```bash
+python3 scripts/x3_unified_swarm_controller.py --task square
+```
+
+Line formation with travelling vertical wave:
+
+```bash
+python3 scripts/x3_unified_swarm_controller.py --task line_wave
+```
+
+Circular formation with travelling vertical wave:
+
+```bash
+python3 scripts/x3_unified_swarm_controller.py --task circle_wave
+```
+
+If you cloned the repository somewhere other than `~/DronaAv`, replace
+that path with your own workspace path.
+
+### Detailed swarm documentation
+
+For the algorithm architecture, controller details, configuration,
+mathematical explanation, and troubleshooting, see:
+[Multi-Drone Swarm Algorithms](swarm-algorithms/README.md)

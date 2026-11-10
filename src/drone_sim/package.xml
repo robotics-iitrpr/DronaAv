@@ -3,7 +3,7 @@
 <package format="3">
   <name>drone_sim</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>X3 Quadcopter Swarm Simulation in Gazebo Harmonic for Inter IIT 15.0</description>
   <maintainer email="naqiindia@gmail.com">syed</maintainer>
   <license>TODO: License declaration</license>
 
@@ -11,6 +11,8 @@
 
   <depend>rclpy</depend>
   <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
 
   <test_depend>ament_lint_auto</test_depend>

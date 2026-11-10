@@ -1,0 +1,440 @@
+# 🚁 Multi-Drone Swarm Algorithms
+
+**Inter IIT Tech Meet 15.0 — Drona Aviation Problem Statement**
+
+A complete ROS 2 + Gazebo Harmonic simulation workspace for **4-drone swarm coordination**, featuring synchronized formation control, dynamic travelling vertical waves, and closed-loop 3D PID control.
+
+---
+
+## 📑 Table of Contents
+
+- [Overview](#overview)
+- [Architecture](#architecture)
+- [Prerequisites](#prerequisites)
+- [Workspace Structure](#workspace-structure)
+- [Build Instructions](#build-instructions)
+- [Running the Simulation](#running-the-simulation)
+  - [Launch the 4-Drone Swarm](#1-launch-the-4-drone-swarm-terminal-1)
+  - [Mission A: Square Formation Translation](#mission-a-square-formation-translation)
+  - [Mission B: Line Formation + Travelling Wave](#mission-b-line-formation--travelling-vertical-wave)
+  - [Mission C: Circular Formation + Rotating Wave](#mission-c-circular-formation--rotating-vertical-wave)
+- [Single Drone Testing](#single-drone-testing)
+- [Control Theory & Math](#control-theory--math)
+- [Script Reference](#script-reference)
+- [Configuration Reference](#configuration-reference)
+- [Troubleshooting](#troubleshooting)
+- [Contributors](#contributors)
+
+---
+
+## Overview
+
+This package implements a **Virtual Structure** based swarm controller for 4 X3 quadcopters in Gazebo Harmonic. The drones autonomously:
+
+1. **Take off** to a synchronized altitude (1.5 m)
+2. **Assemble** into the target formation (square / line / circle)
+3. **Execute** the coordinated mission (translation / travelling wave / rotating wave)
+4. **Hold** formation at the final position
+
+All motion is governed by **closed-loop 3D PID controllers** with collision avoidance, yaw-compensated body-frame velocity transforms, and smooth trajectory envelopes.
+
+---
+
+## Architecture
+
+### State Machine
+
+```
+WAITING_ODOM → TAKEOFF → ASSEMBLE_FORMATION → EXECUTE_MISSION → HOLD_FORMATION
+```
+
+| State | Description |
+|-------|-------------|
+| `WAITING_ODOM` | Wait for odometry telemetry from all 4 drones |
+| `TAKEOFF` | Synchronized climb to flight altitude (1.5 m) |
+| `ASSEMBLE_FORMATION` | Transition from spawn positions to target formation |
+| `EXECUTE_MISSION` | Run the selected task (square / line_wave / circle_wave) |
+| `HOLD_FORMATION` | Maintain final formation position indefinitely |
+
+### Control Loop (20 Hz)
+
+```
+For each drone i at every timestep:
+  1. Compute target position: p_target = center(t) + offset_i(t)
+  2. Compute position error: e_i = p_target - p_actual
+  3. PID output: v_pid = Kp·e + Ki·∫e·dt + Kd·de/dt
+  4. Add feedforward velocity (for moving formations)
+  5. Add repulsion velocity (collision avoidance)
+  6. Transform world velocity → body frame using yaw rotation
+  7. Publish body-frame Twist command
+```
+
+### ROS 2 Topics (per drone)
+
+| Topic | Direction | Type | Purpose |
+|-------|-----------|------|---------|
+| `/{X3_N}/cmd_vel` | ROS → Gazebo | `geometry_msgs/Twist` | Velocity commands |
+| `/{X3_N}/odom` | Gazebo → ROS | `nav_msgs/Odometry` | Position & orientation feedback |
+| `/{X3_N}/imu` | Gazebo → ROS | `sensor_msgs/Imu` | Inertial measurement data |
+
+*(where N = 1, 2, 3, 4)*
+
+---
+
+## Prerequisites
+
+| Dependency | Version | Install |
+|------------|---------|---------|
+| **Ubuntu** | 22.04+ | — |
+| **ROS 2** | Jazzy (or Humble) | [docs.ros.org](https://docs.ros.org/en/jazzy/Installation.html) |
+| **Gazebo Harmonic** | GZ Sim 8 | [gazebosim.org](https://gazebosim.org/docs/harmonic/install) |
+| **ros_gz_bridge** | Compatible | `sudo apt install ros-jazzy-ros-gz-bridge` |
+| **Python 3** | 3.10+ | Included with Ubuntu |
+| **NumPy** | Any | `pip3 install numpy` |
+
+---
+
+## Workspace Structure
+
+```
+DronaAv/
+├── swarm-algorithms/
+│   └── README.md                          ← You are here
+├── scripts/
+│   ├── x3_unified_swarm_controller.py     # ★ Main 4-drone autonomous swarm controller
+│   ├── x3_square_swarm.py                 # Standalone square formation controller
+│   ├── formation_generator.py             # Mathematical formation geometry utility
+│   ├── x3_trajectory_tracking.py          # Sinusoidal trajectory tracker (single drone)
+│   ├── x3_3d_position_controller.py       # 3D waypoint P-controller (single drone)
+│   ├── x3_position_controller.py          # 1D position P-controller (single drone)
+│   ├── x3_velocity_controller.py          # Open-loop velocity test (single drone)
+│   ├── x3_takeoff_test.py                 # Basic takeoff test (single drone)
+│   └── test_drone.py                      # Individual swarm drone test
+└── src/drone_sim/                         # ROS 2 Package
+    ├── package.xml
+    ├── CMakeLists.txt
+    ├── launch/
+    │   ├── swarm_four.launch.py           # 4-drone Gazebo + ROS bridge launch
+    │   └── x3_sim.launch.py               # Single-drone launch
+    ├── config/
+    │   └── gz_bridge_swarm.yaml           # GZ ↔ ROS bridge config (12 topics)
+    ├── worlds/
+    │   ├── swarm_four.sdf                 # 4-drone simulation world
+    │   └── multicopter_velocity_control.sdf
+    └── models/
+        ├── X3/                            # Base X3 quadcopter model
+        ├── X3_1/ ... X3_4/                # Swarm drone models (1-4)
+```
+
+---
+
+## Build Instructions
+
+```bash
+# 1. Source ROS 2
+source /opt/ros/jazzy/setup.bash       # or /opt/ros/humble/setup.bash
+
+# 2. Navigate to workspace root
+cd ~/Downloads/DronaAv-main             # adjust path as needed
+
+# 3. Build the workspace
+colcon build --symlink-install
+
+# 4. Source the workspace overlay
+source install/setup.bash
+```
+
+> **Note**: Always run steps 1 and 4 in every new terminal before running any command.
+
+---
+
+## Running the Simulation
+
+### 1. Launch the 4-Drone Swarm (Terminal 1)
+
+```bash
+cd ~/Downloads/DronaAv-main
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+ros2 launch drone_sim swarm_four.launch.py
+```
+
+This spawns 4 X3 quadcopters on the ground in a **3.0 m × 3.0 m** square:
+
+| Drone | Spawn Position (X, Y, Z) |
+|-------|--------------------------|
+| X3_1 | (-1.5, -1.5, 0.1) |
+| X3_2 | (+1.5, -1.5, 0.1) |
+| X3_3 | (+1.5, +1.5, 0.1) |
+| X3_4 | (-1.5, +1.5, 0.1) |
+
+Wait until you see Gazebo open and all 4 drones are visible before proceeding.
+
+---
+
+### Run a Swarm Mission (Terminal 2)
+
+Open a **new terminal** and source the workspace:
+
+```bash
+cd ~/Downloads/DronaAv-main
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+```
+
+Then choose one of the following missions:
+
+---
+
+#### Mission A: Square Formation Translation
+
+Maintains the rigid 3 m × 3 m square and translates the entire formation **+3.0 m along X**, then holds.
+
+```bash
+python3 scripts/x3_unified_swarm_controller.py --task square
+```
+
+**What happens:**
+1. All 4 drones take off to 1.5 m
+2. Square formation is verified
+3. Entire square translates +3.0 m in X at 0.25 m/s
+4. Formation holds at final position
+
+---
+
+#### Mission B: Line Formation + Travelling Vertical Wave
+
+Reconfigures from square into a **straight line along Y** (1.0 m spacing), then executes a continuous sinusoidal vertical wave with 90° spatial phase lag between drones.
+
+```bash
+python3 scripts/x3_unified_swarm_controller.py --task line_wave
+```
+
+**What happens:**
+1. All 4 drones take off to 1.5 m
+2. Drones reconfigure into a straight line (Y-axis)
+3. Sequential vertical wave propagates along the line (3 cycles)
+4. Wave smoothly ramps out, drones hold final line positions
+
+**Wave Parameters:**
+- Amplitude: 0.35 m
+- Period: 6.0 s
+- Cycles: 3
+- Phase lag: 90° between adjacent drones
+
+---
+
+#### Mission C: Circular Formation + Rotating Vertical Wave
+
+Reconfigures into a **circular ring** (R = 1.2 m), then executes a continuous rotating vertical wave around the ring.
+
+```bash
+python3 scripts/x3_unified_swarm_controller.py --task circle_wave
+```
+
+**What happens:**
+1. All 4 drones take off to 1.5 m
+2. Drones reconfigure into a circle (radius 1.2 m)
+3. Rotating vertical wave sweeps around the ring (3 cycles)
+4. Wave smoothly ramps out, drones hold final circular positions
+
+---
+
+## Single Drone Testing
+
+For testing individual drones or basic controllers:
+
+### Launch single drone
+```bash
+ros2 launch drone_sim x3_sim.launch.py
+```
+
+### Quick velocity command
+```bash
+ros2 topic pub --once /X3/gazebo/command/twist geometry_msgs/msg/Twist "{linear: {z: 0.5}}"
+```
+
+### Test scripts (increasing complexity)
+
+| Script | Purpose | Command |
+|--------|---------|---------|
+| `x3_takeoff_test.py` | Basic vertical takeoff (2s) | `python3 scripts/x3_takeoff_test.py` |
+| `x3_velocity_controller.py` | Open-loop forward motion (3s) | `python3 scripts/x3_velocity_controller.py` |
+| `x3_position_controller.py` | 1D position control (+0.3m in X) | `python3 scripts/x3_position_controller.py` |
+| `x3_3d_position_controller.py` | 3D position control (+0.3x, +0.2y, +0.2z) | `python3 scripts/x3_3d_position_controller.py` |
+| `x3_trajectory_tracking.py` | Sinusoidal trajectory tracking (15s) | `python3 scripts/x3_trajectory_tracking.py` |
+| `test_drone.py` | Test individual swarm drone (1-4) | `python3 scripts/test_drone.py <drone_id>` |
+
+---
+
+## Control Theory & Math
+
+### 1. 3D Closed-Loop PID + Feedforward
+
+The velocity command for each drone *i* is:
+
+```
+v_i(t) = v_ff(t) + Kp·e_i(t) + Ki·∫e_i(τ)dτ + Kd·(de_i/dt) + v_repulsion
+```
+
+**PID Gains (Unified Controller):**
+
+| Parameter | Value |
+|-----------|-------|
+| Kp | 1.1 |
+| Ki | 0.03 |
+| Kd | 0.22 |
+| Max Output | 0.60 m/s |
+| Max Integral | 0.30 |
+
+### 2. Body-Frame Velocity Transform
+
+World-frame velocities are rotated into the drone's body frame using the yaw angle ψ:
+
+```
+v_x_body =  cos(ψ)·v_x_world + sin(ψ)·v_y_world
+v_y_body = -sin(ψ)·v_x_world + cos(ψ)·v_y_world
+```
+
+### 3. Collision Avoidance (Artificial Potential Field)
+
+When inter-drone distance drops below **d_min = 0.8 m**, a repulsive velocity is applied:
+
+```
+v_repulsion = gain × (d_min - d) / d × (p_i - p_j)
+```
+
+- Repulsion gain: 0.4
+- Minimum separation threshold: 0.8 m
+
+### 4. Smooth Trajectory Envelope
+
+Zero-jerk quintic polynomial for ramp-in / ramp-out of wave oscillations:
+
+```
+s(u) = u² × (3 - 2u)        (Hermite smooth step, C¹ continuous)
+```
+
+### 5. Formation Geometries
+
+| Formation | Parameters | Description |
+|-----------|------------|-------------|
+| **Square** | side = 3.0 m | 4 drones at corners of a square |
+| **Line** | spacing = 1.0 m, axis = Y | 4 drones equally spaced along Y-axis |
+| **Circle** | radius = 1.2 m | 4 drones equally spaced on a circle |
+
+### 6. Non-Crossing Slot Assignment
+
+Formation slots are assigned to match the original spawn quadrants, minimizing path crossings during transitions:
+
+| Drone | Spawn Quadrant | Line Slot | Circle Angle |
+|-------|---------------|-----------|-------------|
+| X3_1 | (-1.5, -1.5) | Y = -1.5 | -135° |
+| X3_2 | (+1.5, -1.5) | Y = -0.5 | -45° |
+| X3_3 | (+1.5, +1.5) | Y = +0.5 | +45° |
+| X3_4 | (-1.5, +1.5) | Y = +1.5 | +135° |
+
+---
+
+## Script Reference
+
+### Main Controller
+
+| Script | Lines | Description |
+|--------|-------|-------------|
+| **`x3_unified_swarm_controller.py`** | 622 | ★ Production swarm controller — all 3 missions (square, line_wave, circle_wave) |
+
+### Supporting Scripts
+
+| Script | Lines | Description |
+|--------|-------|-------------|
+| `x3_square_swarm.py` | 437 | Standalone square formation + translation controller |
+| `formation_generator.py` | 85 | Pure geometry utility — generates square/line/circle coordinates |
+
+### Development & Testing Scripts
+
+| Script | Lines | Description |
+|--------|-------|-------------|
+| `x3_takeoff_test.py` | 96 | Open-loop vertical takeoff (vz = 0.2 m/s for 2s) |
+| `x3_velocity_controller.py` | 84 | Open-loop forward motion (vx = 0.3 m/s for 3s) |
+| `x3_position_controller.py` | 173 | Closed-loop 1D P-controller (X-axis only) |
+| `x3_3d_position_controller.py` | 211 | Closed-loop 3D P-controller (X, Y, Z) |
+| `x3_trajectory_tracking.py` | 198 | Feedforward + P-control sinusoidal trajectory tracker |
+| `test_drone.py` | 71 | Quick test — move a specific swarm drone forward |
+
+### Development Progression
+
+```
+x3_takeoff_test → x3_velocity_controller → x3_position_controller → x3_3d_position_controller
+    → x3_trajectory_tracking → test_drone → x3_square_swarm → x3_unified_swarm_controller ★
+```
+
+---
+
+## Configuration Reference
+
+### Key Parameters (Unified Swarm Controller)
+
+| Parameter | Default | CLI Override | Description |
+|-----------|---------|-------------|-------------|
+| `--task` | `line_wave` | `square`, `line_wave`, `circle_wave` | Mission to execute |
+| `--altitude` | `1.5` | float | Flight altitude (m) |
+| `--spacing` | `1.0` | float | Line formation inter-drone distance (m) |
+| `--radius` | `1.2` | float | Circular formation radius (m) |
+| `--wave_amp` | `0.35` | float | Wave oscillation amplitude (m) |
+| `--wave_period` | `6.0` | float | Wave oscillation period (s) |
+| `--wave_cycles` | `3` | int | Number of complete wave cycles |
+| `--move_dist` | `3.0` | float | Square translation distance (m) |
+| `--speed` | `0.25` | float | Cruise speed for translation (m/s) |
+
+### Safety Parameters (Hardcoded)
+
+| Parameter | Value | Description |
+|-----------|-------|-------------|
+| Min separation | 0.8 m | Collision avoidance trigger distance |
+| Repulsion gain | 0.4 | Strength of repulsive velocity |
+| Max horizontal speed | 0.60 m/s | Velocity saturation (XY) |
+| Max vertical speed | 0.40 m/s | Velocity saturation (Z) |
+| Odom watchdog timeout | 0.5 s | Emergency stop if telemetry lost |
+| Control rate | 20 Hz | Main control loop frequency |
+
+---
+
+## Troubleshooting
+
+| Issue | Solution |
+|-------|----------|
+| `gz: command not found` | Source ROS 2: `source /opt/ros/jazzy/setup.bash` |
+| `Package 'drone_sim' not found` | Build and source: `colcon build && source install/setup.bash` |
+| Drones don't move | Check `ros2 topic list` — ensure `/X3_1/cmd_vel` etc. exist |
+| Drones drift / oscillate | Reduce PID gains (Kp, Ki) in the controller script |
+| Odometry watchdog triggers | Ensure Gazebo is running and not paused |
+| Formation assembly timeout | Increase the timeout threshold in `ASSEMBLE_FORMATION` state |
+| `numpy` not found | `pip3 install numpy` |
+
+### Useful Debug Commands
+
+```bash
+# List all active topics
+ros2 topic list
+
+# Monitor a drone's position
+ros2 topic echo /X3_1/odom --field pose.pose.position
+
+# Check topic publishing rate
+ros2 topic hz /X3_1/odom
+
+# Manually command a drone
+ros2 topic pub --once /X3_1/cmd_vel geometry_msgs/msg/Twist "{linear: {z: 0.3}}"
+```
+
+---
+
+## Contributors
+
+- **Team**: Robotics Club, IIT Ropar
+- **Competition**: Inter IIT Tech Meet 15.0 — Drona Aviation Swarm Challenge
+
+---
+
+*Built with ❤️ using ROS 2 Jazzy + Gazebo Harmonic*
