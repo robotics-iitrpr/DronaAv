@@ -90,10 +90,39 @@ def smooth_step_deriv(u, duration):
     return (6.0 * u - 6.0 * (u ** 2)) / duration
 
 
+def check_line_coverage(altitude, amp, spacing, n, cam_offset, cam_height=3.048, hfov=0.900, margin=0.08):
+    """Which line slots can the two overhead cameras (at y=+-cam_offset) see at the top of the wave?
+
+    Returns (invisible slot list [(index, y)], highest altitude that works or None).
+    A slot is visible if the drone (+margin) fits inside at least one camera's field of view.
+    """
+    def invisible(alt):
+        z_top = alt + amp
+        half = max(0.0, cam_height - z_top) * math.tan(hfov / 2.0)
+        bad = []
+        for i in range(n):
+            y = (i - (n - 1) / 2.0) * spacing
+            seen = any(abs(y - cy) <= half - margin for cy in ((-cam_offset, cam_offset) if cam_offset > 0 else (0.0,)))
+            if not seen:
+                bad.append((i + 1, round(y, 2)))
+        return bad
+    bad = invisible(altitude)
+    best = None
+    if bad:
+        a = altitude
+        while a > amp + 0.15:
+            a -= 0.05
+            if not invisible(a):
+                best = round(a, 2)
+                break
+    return bad, best
+
+
 class UnifiedSwarmController(Node):
     def __init__(self, task='line_wave', altitude=1.5, spacing=1.0, radius=1.2,
                  wave_amp=0.35, wave_period=6.0, wave_cycles=3, move_dist=3.0, speed=0.25,
-                 localization_source='sim', num_drones=4):
+                 localization_source='sim', num_drones=4,
+                 min_separation=0.4, camera_margin=0.5, camera_offset=1.0):
         super().__init__('unified_swarm_controller')
 
         self.task = task
@@ -101,10 +130,19 @@ class UnifiedSwarmController(Node):
         self.spacing = float(spacing)
         self.radius = float(radius)
         self.wave_amp = float(wave_amp)
+        # The wave goes altitude +/- amplitude; never command targets into the floor.
+        max_amp = max(0.0, self.flight_altitude - 0.10)
+        if self.wave_amp > max_amp:
+            self.get_logger().warn(
+                f"Wave amplitude {self.wave_amp:.2f} m is too large for altitude {self.flight_altitude:.2f} m "
+                f"(targets would go below the floor); reducing it to {max_amp:.2f} m.")
+            self.wave_amp = max_amp
         self.wave_period = float(wave_period)
         self.wave_cycles = int(wave_cycles)
         self.move_dist = float(move_dist)
         self.cruise_speed = float(speed)
+        self.camera_margin = float(camera_margin)
+        self.camera_offset = float(camera_offset)   # cameras sit at y=+-offset; extends the usable width along Y
 
         if not 1 <= num_drones <= 50:
             raise ValueError('num_drones must be between 1 and 50')
@@ -114,7 +152,7 @@ class UnifiedSwarmController(Node):
         self.line_order = list(self.drone_names)
 
         # Safety parameters
-        self.min_separation = 0.8        # Collision avoidance threshold (m)
+        self.min_separation = float(min_separation)  # Repulsion threshold (m); must be < --spacing
         self.repulsion_gain = 0.4        # Repulsion scaling factor
         self.max_speed_horiz = 0.60      # m/s
         self.max_speed_vert = 0.40       # m/s
@@ -159,6 +197,25 @@ class UnifiedSwarmController(Node):
 
         # Print banner
         self.print_mission_banner()
+        self.check_setup()
+
+    def check_setup(self):
+        """Warn early about settings that make the line impossible to track."""
+        if self.min_separation > 0.75 * self.spacing and self.task in ('line_wave', 'circle_wave'):
+            self.get_logger().warn(
+                f"--min-separation {self.min_separation:.2f} is close to --spacing {self.spacing:.2f}: "
+                f"repulsion will fight the formation. Use <= {0.75 * self.spacing:.2f}.")
+        if self.task == 'line_wave':
+            bad, best = check_line_coverage(self.flight_altitude, self.wave_amp, self.spacing,
+                                            self.num_drones, self.camera_offset)
+            if bad:
+                slots = ', '.join(f"slot {i} (y={y:+.2f})" for i, y in bad)
+                hint = (f" Highest altitude that works with these settings: about {best:.2f} m."
+                        if best else " Reduce --wave-amp or --spacing, or move the cameras.")
+                self.get_logger().warn(
+                    f"CAMERA COVERAGE: at the top of the wave ({self.flight_altitude + self.wave_amp:.2f} m) "
+                    f"these drones fall outside both overhead cameras: {slots}. "
+                    f"They will lose vision odometry and the line cannot form.{hint}")
 
     def print_mission_banner(self):
         self.get_logger().info("=" * 70)
@@ -450,11 +507,11 @@ class UnifiedSwarmController(Node):
         t = t_elapsed
         # Translate parallel to the line, with the distance capped to the
         # overhead camera's usable horizontal field of view.
-        camera_height = 7.0
-        camera_hfov = 1.3962634
-        camera_half_width = max(0.0, camera_height - self.flight_altitude) * math.tan(camera_hfov / 2.0)
+        camera_height = 3.048     # match swarm_four.sdf overhead_camera pose z
+        camera_hfov = 0.900       # match swarm_four.sdf overhead_camera horizontal_fov
+        camera_half_width = max(0.0, camera_height - self.flight_altitude) * math.tan(camera_hfov / 2.0) + self.camera_offset
         line_half_length = (self.num_drones - 1) * self.spacing / 2.0
-        camera_margin = 0.5
+        camera_margin = self.camera_margin
         available_travel = max(
             0.0,
             camera_half_width - camera_margin - line_half_length - abs(float(self.initial_center[1]))
@@ -623,6 +680,12 @@ def main(args=None):
                         help="Horizontal translation distance for square and line-wave tasks (m)")
     parser.add_argument('--speed', type=float, default=0.25, help="Cruise velocity for translation (m/s)")
     parser.add_argument('--num-drones', type=int, default=4, help="Number of vehicles (must match the launched world)")
+    parser.add_argument('--min-separation', type=float, default=0.4,
+                        help="Repulsion starts below this XY distance (m); keep it below --spacing")
+    parser.add_argument('--camera-offset', type=float, default=1.0,
+                        help="Lateral offset (m) of the two overhead cameras from y=0 (world has them at y=+-1.0); use 0 for one centred camera")
+    parser.add_argument('--camera-margin', type=float, default=0.5,
+                        help="Keep this far (m) inside the overhead camera view edge")
     parser.add_argument('--localization', choices=['sim', 'vision'], default='sim',
                         help="Feedback source: Gazebo ground truth (sim) or simulated ArUco camera (vision)")
 
@@ -640,7 +703,10 @@ def main(args=None):
         move_dist=parsed_args.move_dist,
         speed=parsed_args.speed,
         localization_source=parsed_args.localization,
-        num_drones=parsed_args.num_drones
+        num_drones=parsed_args.num_drones,
+        min_separation=parsed_args.min_separation,
+        camera_margin=parsed_args.camera_margin,
+        camera_offset=parsed_args.camera_offset,
     )
 
     def signal_handler(sig, frame):

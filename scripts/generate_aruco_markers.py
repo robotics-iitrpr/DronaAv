@@ -5,8 +5,12 @@ import re
 
 import cv2
 
-MARKER_SIZE = 0.28
-MARKER_BACKING_SIZE = 0.30
+# Scaled for the 16 cm Pluto 1.2 (original X3 design was 0.47 m wide).
+DRONE_SCALE = 0.16 / 0.47
+MARKER_SIZE = 0.035
+MARKER_BACKING_SIZE = MARKER_SIZE * 0.30 / 0.28
+MARKER_Z = 0.065 * DRONE_SCALE
+MARKER_CELL_Z = MARKER_Z + 0.00035
 
 
 def main():
@@ -28,8 +32,8 @@ def main():
         # handling varies by renderer; individual cells remain clearly visible.
         cell = MARKER_SIZE / 6.0
         visuals = [f'''      <visual name="aruco_marker_{marker_id}_backing">
-        <pose>0 0 0.065 0 0 0</pose>
-        <geometry><box><size>{MARKER_BACKING_SIZE:.2f} {MARKER_BACKING_SIZE:.2f} 0.0005</size></box></geometry>
+        <pose>0 0 {MARKER_Z:.6f} 0 0 0</pose>
+        <geometry><box><size>{MARKER_BACKING_SIZE:.6f} {MARKER_BACKING_SIZE:.6f} 0.0005</size></box></geometry>
         <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>''']
@@ -43,7 +47,7 @@ def main():
                 x = (col - 2.5) * cell
                 y = (2.5 - row) * cell
                 visuals.append(f'''      <visual name="aruco_marker_{marker_id}_cell_{row}_{col}">
-        <pose>{x:.8f} {y:.8f} 0.06535 0 0 0</pose>
+        <pose>{x:.8f} {y:.8f} {MARKER_CELL_Z:.6f} 0 0 0</pose>
         <geometry><box><size>{cell:.8f} {cell:.8f} 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>

@@ -15,12 +15,13 @@ from sensor_msgs.msg import Image
 
 
 class ArucoLocalizer(Node):
-    IMAGE_WIDTH = 1280
-    IMAGE_HEIGHT = 720
-    HORIZONTAL_FOV = 1.3962634
-    CAMERA_HEIGHT = 7.0
-    MARKER_SIZE = 0.28  # black square; white quiet-zone is part of the 30 cm visual
-    MARKER_TO_BASE_Z = 0.065
+    IMAGE_WIDTH = 1920   # defaults only; actual size is read from each image
+    IMAGE_HEIGHT = 1080
+    HORIZONTAL_FOV = 0.900    # must match <horizontal_fov> of overhead_camera in swarm_four.sdf
+    CAMERA_HEIGHT = 3.048     # must match the overhead_camera <pose> z in swarm_four.sdf
+    # Pluto 1.2 sized drone (16 cm): marker scaled by 0.16/0.47 from the X3 design.
+    MARKER_SIZE = 0.035   # default only; overridden by the 'marker_size' parameter (must match swarm_world_generator.py)
+    MARKER_TO_BASE_Z = 0.065 * 0.16 / 0.47   # marker height above base_link (~0.0221 m)
     # OpenCV optical axes (right, down, forward) to world axes for our camera pose.
     R_WORLD_OPTICAL = np.array([[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
     CAMERA_WORLD = np.array([0.0, 0.0, CAMERA_HEIGHT])
@@ -31,18 +32,24 @@ class ArucoLocalizer(Node):
 
     def __init__(self):
         super().__init__('aruco_localizer')
-        self.declare_parameter('image_topic', '/overhead_camera/image')
+        # Each camera looks straight down with the same orientation as in swarm_four.sdf
+        # (pitch 90 deg, yaw 0); only its world position differs. Keep these in sync with the world.
+        self.declare_parameter('image_topics', ['/overhead_camera/image', '/overhead_camera_2/image'])
+        self.declare_parameter('camera_positions', [0.0, -0.25, 3.048, 0.0, 0.25, 3.048])  # x y z per camera
         self.declare_parameter('num_drones', 4)
-        self.image_topic = self.get_parameter('image_topic').value
+        self.declare_parameter('marker_size', self.MARKER_SIZE)   # black square edge, metres
+        self.MARKER_SIZE = float(self.get_parameter('marker_size').value)
+        topics = list(self.get_parameter('image_topics').value)
+        flat = [float(v) for v in self.get_parameter('camera_positions').value]
+        if len(flat) != 3 * len(topics):
+            raise ValueError('camera_positions needs 3 numbers (x y z) per entry in image_topics')
+        self.cameras = [{'topic': topics[i], 'pos': np.array(flat[3 * i:3 * i + 3])} for i in range(len(topics))]
+        self.estimates = {}   # marker_id -> {camera index: (time, position, yaw, weight)}
         num_drones = int(self.get_parameter('num_drones').value)
         if not 1 <= num_drones <= 50:
             raise ValueError('num_drones must be between 1 and 50')
-        self.fx = self.IMAGE_WIDTH / (2.0 * math.tan(self.HORIZONTAL_FOV / 2.0))
-        self.camera_matrix = np.array([
-            [self.fx, 0.0, self.IMAGE_WIDTH / 2.0],
-            [0.0, self.fx, self.IMAGE_HEIGHT / 2.0],
-            [0.0, 0.0, 1.0],
-        ], dtype=np.float64)
+        self._intrinsics_size = None
+        self._update_intrinsics(self.IMAGE_WIDTH, self.IMAGE_HEIGHT)
         self.dist_coeffs = np.zeros((5, 1), dtype=np.float64)
         self.dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
         if not hasattr(cv2.aruco, 'ArucoDetector'):
@@ -69,27 +76,59 @@ class ArucoLocalizer(Node):
             marker_id: self.create_publisher(Odometry, f'/X3_{marker_id + 1}/vision/odom', 10)
             for marker_id in range(num_drones)
         }
-        self.create_subscription(Image, self.image_topic, self.image_callback, 10)
-        self.get_logger().info(f'Listening for ArUco markers on {self.image_topic}')
+        for idx, cam in enumerate(self.cameras):
+            self.create_subscription(Image, cam['topic'], lambda m, i=idx: self.image_callback(m, i), 10)
+            self.get_logger().info(
+                f"Camera {idx}: {cam['topic']} at world position {cam['pos'].tolist()}")
 
-    def image_callback(self, msg):
-        expected = msg.height * msg.width * 3
-        if msg.height != self.IMAGE_HEIGHT or msg.width != self.IMAGE_WIDTH or len(msg.data) < expected:
-            self.get_logger().warning('Ignoring image with unexpected dimensions/encoding', throttle_duration_sec=3.0)
+    def _fuse(self, marker_id, cam_idx, position, yaw, weight):
+        """Weighted average of the latest fresh estimates of one marker from all cameras."""
+        now = self.get_clock().now().nanoseconds * 1e-9
+        per_cam = self.estimates.setdefault(marker_id, {})
+        per_cam[cam_idx] = (now, position, yaw, weight)
+        fresh = [e for e in per_cam.values() if now - e[0] <= self.FUSION_WINDOW_S]
+        total = sum(e[3] for e in fresh)
+        pos = sum(e[3] * e[1] for e in fresh) / total
+        yaw_f = math.atan2(sum(e[3] * math.sin(e[2]) for e in fresh), sum(e[3] * math.cos(e[2]) for e in fresh))
+        return pos, yaw_f
+
+    def _update_intrinsics(self, width, height):
+        """Pinhole intrinsics from the horizontal FOV for the actual image size."""
+        if self._intrinsics_size == (width, height):
             return
+        self.fx = width / (2.0 * math.tan(self.HORIZONTAL_FOV / 2.0))
+        self.camera_matrix = np.array([
+            [self.fx, 0.0, width / 2.0],
+            [0.0, self.fx, height / 2.0],
+            [0.0, 0.0, 1.0],
+        ], dtype=np.float64)
+        self._intrinsics_size = (width, height)
+        self.get_logger().info(f'Using {width}x{height} image, fx={self.fx:.1f}px')
+
+    FUSION_WINDOW_S = 0.15   # estimates from different cameras this close in time are averaged
+
+    def image_callback(self, msg, cam_idx=0):
+        camera_world = self.cameras[cam_idx]['pos']
+        expected = msg.height * msg.width * 3
+        if msg.encoding.lower() not in ('rgb8', 'bgr8') or len(msg.data) < expected:
+            self.get_logger().warning(
+                f'Camera {cam_idx}: ignoring image, encoding={msg.encoding} size={msg.width}x{msg.height}',
+                throttle_duration_sec=3.0)
+            return
+        self._update_intrinsics(msg.width, msg.height)
         image = np.frombuffer(msg.data, dtype=np.uint8, count=expected).reshape(msg.height, msg.width, 3)
         if msg.encoding.lower() == 'rgb8':
             image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
         corners, ids, _ = self.detector.detectMarkers(image)
         if ids is None:
             self.get_logger().warning(
-                'No ArUco markers detected in overhead image',
+                f'Camera {cam_idx}: no ArUco markers detected',
                 throttle_duration_sec=5.0,
             )
             return
         detected_ids = [int(marker_id) for marker_id in ids.flatten()]
         self.get_logger().info(
-            f'Detected ArUco marker IDs: {detected_ids}',
+            f'Camera {cam_idx}: detected ArUco marker IDs {detected_ids}',
             throttle_duration_sec=3.0,
         )
         for marker_corners, marker_id in zip(corners, detected_ids):
@@ -108,7 +147,7 @@ class ArucoLocalizer(Node):
             rotation_camera_marker, _ = cv2.Rodrigues(rvec)
             rotation_world_marker = self.R_WORLD_OPTICAL @ rotation_camera_marker
             rotation_world_drone = rotation_world_marker @ self.R_DRONE_MARKER.T
-            marker_world = self.CAMERA_WORLD + self.R_WORLD_OPTICAL @ tvec.reshape(3)
+            marker_world = camera_world + self.R_WORLD_OPTICAL @ tvec.reshape(3)
             base_world = marker_world - rotation_world_drone @ np.array([0.0, 0.0, self.MARKER_TO_BASE_Z])
             yaw = math.atan2(rotation_world_drone[1, 0], rotation_world_drone[0, 0])
             if not np.all(np.isfinite(base_world)) or not math.isfinite(yaw):
@@ -117,6 +156,11 @@ class ArucoLocalizer(Node):
                     throttle_duration_sec=2.0,
                 )
                 continue
+
+            # Weight by how central the marker is in this camera's image (less distortion).
+            cx, cy = marker_corners.reshape(4, 2).mean(axis=0)
+            d2 = ((cx - msg.width / 2.0) / (msg.width / 2.0)) ** 2 + ((cy - msg.height / 2.0) / (msg.height / 2.0)) ** 2
+            base_world, yaw = self._fuse(marker_id, cam_idx, base_world, yaw, 1.0 / (0.2 + d2))
 
             odom = Odometry()
             odom.header.stamp = msg.header.stamp

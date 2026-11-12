@@ -9,8 +9,13 @@ import shutil
 import cv2
 
 
-MARKER_SIZE = 0.28
-MARKER_BACKING_SIZE = 0.30
+# Pluto 1.2 is 16 cm wide; the original X3 marker design was for a 47 cm drone.
+DRONE_SCALE = 0.16 / 0.47
+MARKER_SIZE = 0.035
+MARKER_BACKING_SIZE = MARKER_SIZE*0.30/0.28
+MARKER_Z = 0.065 * DRONE_SCALE
+MARKER_CELL_Z = MARKER_Z + 0.00035
+DEFAULT_SPACING = 0.3  # metres between neighbouring drones
 
 
 def marker_visuals(marker_id, dictionary):
@@ -21,8 +26,8 @@ def marker_visuals(marker_id, dictionary):
 
     cell = MARKER_SIZE / 6.0
     visuals = [f'''      <visual name="aruco_marker_{marker_id}_backing">
-        <pose>0 0 0.065 0 0 0</pose>
-        <geometry><box><size>{MARKER_BACKING_SIZE:.2f} {MARKER_BACKING_SIZE:.2f} 0.0005</size></box></geometry>
+        <pose>0 0 {MARKER_Z:.6f} 0 0 0</pose>
+        <geometry><box><size>{MARKER_BACKING_SIZE:.6f} {MARKER_BACKING_SIZE:.6f} 0.0005</size></box></geometry>
         <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>''']
@@ -35,7 +40,7 @@ def marker_visuals(marker_id, dictionary):
             x = (col - 2.5) * cell
             y = (2.5 - row) * cell
             visuals.append(f'''      <visual name="aruco_marker_{marker_id}_cell_{row}_{col}">
-        <pose>{x:.8f} {y:.8f} 0.06535 0 0 0</pose>
+        <pose>{x:.8f} {y:.8f} {MARKER_CELL_Z:.6f} 0 0 0</pose>
         <geometry><box><size>{cell:.8f} {cell:.8f} 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
@@ -43,13 +48,14 @@ def marker_visuals(marker_id, dictionary):
     return '\n'.join(visuals) + '\n'
 
 
-def spawn_positions(count):
+def spawn_positions(count, spacing=DEFAULT_SPACING):
     if count == 4:
-        return [(-1.5, -1.5), (1.5, -1.5), (1.5, 1.5), (-1.5, 1.5)]
+        h = spacing / 2.0
+        return [(-h, -h), (h, -h), (h, h), (-h, h)]
     cols = math.ceil(math.sqrt(count))
     rows = math.ceil(count / cols)
     return [
-        ((col - (cols - 1) / 2.0) * 1.5, (row - (rows - 1) / 2.0) * 1.5)
+        ((col - (cols - 1) / 2.0) * spacing, (row - (rows - 1) / 2.0) * spacing)
         for row in range(rows)
         for col in range(cols)
     ][:count]
@@ -101,8 +107,9 @@ def make_bridge_config(count, output_path):
   gz_type_name: "gz.msgs.IMU"
   direction: GZ_TO_ROS''',
         ])
-    entries.append('''- ros_topic_name: "/overhead_camera/image"
-  gz_topic_name: "/overhead_camera/image"
+    for cam in ('overhead_camera', 'overhead_camera_2'):
+        entries.append(f'''- ros_topic_name: "/{cam}/image"
+  gz_topic_name: "/{cam}/image"
   ros_type_name: "sensor_msgs/msg/Image"
   gz_type_name: "gz.msgs.Image"
   direction: GZ_TO_ROS''')
@@ -115,6 +122,8 @@ def main():
     parser.add_argument('--world-template', type=Path, required=True)
     parser.add_argument('--model-template', type=Path, required=True)
     parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--spacing', type=float, default=DEFAULT_SPACING,
+                        help='distance in metres between neighbouring drones (default: %(default)s)')
     args = parser.parse_args()
     if not 1 <= args.num_drones <= 50:
         parser.error('num-drones must be between 1 and 50 (DICT_4X4_50 marker IDs)')
@@ -127,7 +136,7 @@ def main():
 
     world = args.world_template.read_text()
     includes = ['    <!-- Generated X3 swarm models -->']
-    for i, (x, y) in enumerate(spawn_positions(args.num_drones), start=1):
+    for i, (x, y) in enumerate(spawn_positions(args.num_drones, args.spacing), start=1):
         includes.append(f'''    <include>
       <name>X3_{i}</name>
       <uri>model://X3_{i}</uri>
