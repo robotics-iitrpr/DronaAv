@@ -9,3 +9,4 @@ __pycache__/
 
 # Editor files
 .vscode/
+.venv-camera/
