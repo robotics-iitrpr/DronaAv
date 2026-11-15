@@ -1,423 +1,426 @@
 # Pluto 1.2 — Cascaded Trajectory & Vision-in-the-Loop Controller
 
-An offboard 3D trajectory-tracking and nonlinear thrust-vectoring controller for the **Drona Aviation Pluto 1.2** nano-quadcopter running **MagisV2 firmware**. The system uses an overhead monocular camera and ArUco fiducial localization for position feedback and autonomous trajectory tracking.
+An offboard 3D trajectory-tracking and nonlinear thrust-vectoring controller for the **Drona Aviation Pluto 1.2** nano-quadcopter running **MagisV2 firmware**. The system uses an overhead monocular camera and ArUco fiducial localization, and is validated in a **MuJoCo + OpenCV Vision-in-the-Loop (VIL) simulation testbed**.
 
 ---
 
 ## 1. Control Architecture
 
-The system consists of two asynchronous control loops:
+The system splits control into two loops that reflect the ground-station and flight-controller architecture.
 
-| Control Loop | Frequency | Responsibilities |
+| Loop | Frequency | Responsibilities |
 |---|---:|---|
-| **Offboard (Ground Station)** | 50 Hz | Visual localization, velocity estimation, trajectory generation, cascaded PID control, thrust-vectoring inversion and RC command generation |
-| **Onboard (Pluto / MagisV2)** | 500 Hz | IMU-based attitude stabilization and motor control |
+| **Outer Offboard Loop** | 50 Hz (`dt = 0.02 s`) | Estimates 3D pose from the overhead camera, filters velocity, runs the cascaded Position–Velocity PID controller, performs 3D thrust-vectoring inversion and generates desired roll, pitch and thrust |
+| **Inner Onboard Loop** | 500 Hz (`dt = 0.002 s`) | Stabilizes roll, pitch and yaw, and allocates motor commands across the X-frame quadcopter |
 
-The ground station estimates the drone's position and heading using an overhead camera, calculates the required attitude and thrust, and sends commands over 2.4 GHz Wi-Fi.
+The offboard loop runs on the ground-station PC. It estimates the drone pose `(x, y, z, ψ)` using OpenCV ArUco detection and `solvePnP`, then calculates the desired attitude and thrust.
 
-The onboard flight controller handles high-frequency attitude stabilization and motor allocation.
+In the MuJoCo simulation, these commands drive a simulated 500 Hz attitude PD controller and four-motor X-mixer. On physical hardware, MagisV2 performs onboard stabilization using `MSP_SET_RAW_RC` commands sent over 2.4 GHz Wi-Fi. The communication link has approximately **40 ms round-trip latency**.
 
-### Control Flow
+### Control flow
 
 ```text
-     Overhead Camera                 MagisV2 IMU
-           |                       (MSP_ATTITUDE)
-           v                            |
-    ArUco + solvePnP                     |
-           |                            |
-           v                            v
-     Position [x,y,z]  <---------->  Yaw [ψ]
-           |
-           v
-    Velocity Estimation
-      (Finite Difference
-       + Low-Pass Filter)
-           |
-           v
-    Reference Trajectory
-           |
-           v
-     Position PI Loop
-           |
-           v
-     Velocity PID Loop
-           |
-           v
-    Desired Acceleration
-           |
-           v
-    Yaw Frame Rotation
-           +
-    3D Thrust Inversion
-           |
-           v
-    Desired Roll, Pitch
-       and Thrust
-           |
-           v
-     MagisV2 RC Mapping
-       (1000–2000)
-           |
-           v
-     Wi-Fi Communication
-           |
-           v
-       Pluto 1.2
+ Overhead Camera (640 × 480 @ 50 Hz)       MagisV2 IMU
+                |                         (MSP_ATTITUDE)
+                v                              |
+        OpenCV ArUco + solvePnP                 |
+                |                              |
+                v                              v
+        Position [x, y, z]  <------------  Yaw [ψ]
+                |
+        +-------+----------------+
+        |                        |
+        v                        v
+ Velocity Estimator        Position PI Loop
+ (finite difference        + velocity feedforward
+  + low-pass filter)              |
+        |                         v
+        +----------------> Velocity PID
+                                  |
+                                  v
+                         Desired acceleration
+                           [ax, ay, az]
+                                  |
+                                  v
+                         Frame W → C → B
+                         3D thrust inversion
+                                  |
+                                  v
+                         Desired roll, pitch
+                              and thrust
+                                  |
+                                  v
+                           MagisV2 RC mapper
+                             (1000–2000)
+                                  |
+                                  v
+                         2.4 GHz Wi-Fi (~40 ms)
+                                  |
+                                  v
+                              Pluto 1.2
 ```
-
-**Communication:** Approximately 40 ms round-trip Wi-Fi latency.
 
 ---
 
-## 2. Controller Mathematics
+## 2. Coordinate Frames & Controller Mathematics
 
-All trajectory generation, state estimation and outer-loop PID calculations are performed in the global **East-North-Up (ENU) inertial frame**:
+### 2.1 Coordinate Frame Definitions
 
-- \(+X_W\): East
-- \(+Y_W\): North
-- \(+Z_W\): Up
+Three right-handed coordinate frames connect room-level tracking to the drone's attitude:
 
-### 2.1 Reference Trajectory & Smooth Takeoff
+1. **Frame W — Global ENU World Frame:** Fixed to the room. `+X_W` points East, `+Y_W` points North and `+Z_W` points Up.
+2. **Frame C — Yaw-Aligned Level Frame:** A horizontal frame parallel to the floor and rotated by the drone's heading `ψ`. Its `+X_C` axis points forward under the nose, and its `+Y_C` axis points left. Relative to this frame, the drone's yaw is zero.
+3. **Frame B — Drone Body Frame:** Attached to the Pluto 1.2 airframe. It is tilted relative to Frame C by pitch `θ_d` and roll `φ_d`. Total thrust `T_d` acts along the body `+Z_B` axis.
 
-A cosine S-curve ramp gradually transitions the reference trajectory from the initial ground position to the desired flight trajectory.
+### 2.2 Reference Trajectory & Cosine S-Curve Takeoff
 
-\[
-\gamma(t)=\frac{1}{2}
-\left[1-\cos\left(\pi\min\left(1,\frac{t}{T_{\mathrm{ramp}}}\right)\right)\right]
-\]
+To reduce aggressive takeoff commands and help prevent motor saturation and integral windup, the reference uses a cosine S-curve ramp from 0 to 1.
 
-The ramp duration is \(T_{\mathrm{ramp}}=2.5\,s\), with an initial floor altitude of \(z_{\mathrm{floor}}=0.015\,m\).
+The initial floor altitude is `z_floor = 0.015 m`, and the ramp duration is `T_ramp = 2.5 s`.
 
-The reference trajectory consists of a circular path in the XY plane and sinusoidal altitude variation:
+$$
+\gamma(t)=\frac{1}{2}\left(1-\cos\left(\pi\min\left(1,\frac{t}{T_{\mathrm{ramp}}}\right)\right)\right)
+$$
 
-\[
+The reference trajectory is circular in the XY plane, with a sinusoidal variation in altitude:
+
+$$
 x_d(t)=\gamma(t)R\cos(\omega t)
-\]
+$$
 
-\[
+$$
 y_d(t)=\gamma(t)R\sin(\omega t)
-\]
+$$
 
-\[
+$$
 z_d(t)=z_{\mathrm{floor}}+\gamma(t)(z_0-z_{\mathrm{floor}})
 +\gamma(t)A_z\sin(N\omega t)
-\]
+$$
 
-The corresponding feedforward velocities are:
+The trajectory generator also provides feedforward velocity:
 
-\[
+$$
 \dot{x}_d(t)=-\gamma(t)R\omega\sin(\omega t)
-\]
+$$
 
-\[
+$$
 \dot{y}_d(t)=\gamma(t)R\omega\cos(\omega t)
-\]
+$$
 
-\[
+$$
 \dot{z}_d(t)=\gamma(t)A_zN\omega\cos(N\omega t)
-\]
-
-Where:
+$$
 
 | Parameter | Description |
 |---|---|
-| \(R\) | Orbit radius |
-| \(\omega\) | Angular speed |
-| \(z_0\) | Nominal hover altitude |
-| \(A_z\) | Vertical wave amplitude |
-| \(N\) | Vertical oscillations per lap |
+| `R` | Orbit radius |
+| `ω` | Angular speed |
+| `z₀` | Nominal hover altitude |
+| `A_z` | Vertical wave amplitude |
+| `N` | Number of vertical oscillations per lap |
 
-### 2.2 Position-Based Velocity Estimation
+### 2.3 Position-Only Velocity Estimator
 
-The overhead camera provides position measurements but no direct velocity measurements.
+The overhead camera provides position measurements but does not directly measure translational velocity. Velocity is estimated from consecutive camera measurements using backward finite differences:
 
-Velocity is estimated using backward finite differences:
-
-\[
-\mathbf v_{\mathrm{raw},k}
-=\frac{\mathbf p_k-\mathbf p_{k-1}}{\Delta t}
-\]
+$$
+\mathbf{v}_{\mathrm{raw},k}
+=\frac{\mathbf{p}_k-\mathbf{p}_{k-1}}{\Delta t}
+$$
 
 A first-order exponential low-pass filter reduces differentiation noise:
 
-\[
-\hat{\mathbf v}_k=
-\alpha\mathbf v_{\mathrm{raw},k}
-+(1-\alpha)\hat{\mathbf v}_{k-1}
-\]
+$$
+\hat{\mathbf{v}}_k
+=\alpha\mathbf{v}_{\mathrm{raw},k}
++(1-\alpha)\hat{\mathbf{v}}_{k-1}
+$$
 
-The filter coefficient is \(\alpha=0.15\).
+The filter coefficient is `α = 0.15`.
 
-### 2.3 Cascaded Position–Velocity PID Controller
+### 2.4 Cascaded Position–Velocity PID Loop (Frame W)
 
-The controller uses two stages to convert position error into the desired translational acceleration.
+The controller has two stages. The outer position loop generates a desired velocity, and the inner velocity loop converts velocity error into desired global acceleration.
 
-**Stage 1 — Outer Position PI**
+**Stage 1 — Outer Position PI Loop**
 
 Position error:
 
-\[
-\mathbf e_p=\mathbf p_d-\mathbf p
-\]
+$$
+\mathbf{e}_p=\mathbf{p}_d-\mathbf{p}
+$$
 
 The position integrator uses clamped anti-windup:
 
-\[
-\mathbf I_{p,k}=
-\operatorname{clip}
-(\mathbf I_{p,k-1}+\mathbf e_p\Delta t,
--I_{p,\max},I_{p,\max})
-\]
+$$
+\mathbf{I}_{p,k}=
+\operatorname{clip}\left(
+\mathbf{I}_{p,k-1}+\mathbf{e}_{p,k}\Delta t,\,
+-I_{p,\max},\,I_{p,\max}
+\right)
+$$
 
-Desired velocity:
+Desired velocity command:
 
-\[
+$$
 \boxed{
-\mathbf v_{\mathrm{cmd}}=
-\mathbf v_d+
-\mathbf K_{p,\mathrm{pos}}\odot\mathbf e_p+
-\mathbf K_{i,\mathrm{pos}}\odot\mathbf I_{p,k}
+\mathbf{v}_{\mathrm{cmd}}=
+\mathbf{v}_d+
+\mathbf{K}_{p,\mathrm{pos}}\odot\mathbf{e}_p+
+\mathbf{K}_{i,\mathrm{pos}}\odot\mathbf{I}_{p,k}
 }
-\]
+$$
 
-**Stage 2 — Inner Velocity PID**
+**Stage 2 — Inner Velocity PID Loop**
 
 Velocity error:
 
-\[
-\mathbf e_v=\mathbf v_{\mathrm{cmd}}-\hat{\mathbf v}
-\]
+$$
+\mathbf{e}_v=\mathbf{v}_{\mathrm{cmd}}-\hat{\mathbf{v}}
+$$
 
-The velocity integrator is:
+The velocity integrator also uses clamped anti-windup:
 
-\[
-\mathbf I_{v,k}=
-\operatorname{clip}
-(\mathbf I_{v,k-1}+\mathbf e_v\Delta t,
--I_{v,\max},I_{v,\max})
-\]
+$$
+\mathbf{I}_{v,k}=
+\operatorname{clip}\left(
+\mathbf{I}_{v,k-1}+\mathbf{e}_{v,k}\Delta t,\,
+-I_{v,\max},\,I_{v,\max}
+\right)
+$$
 
 Desired global acceleration:
 
-\[
+$$
 \boxed{
-\mathbf a_{\mathrm{cmd}}=
-\mathbf K_{p,\mathrm{vel}}\odot\mathbf e_v+
-\mathbf K_{i,\mathrm{vel}}\odot\mathbf I_{v,k}+
-\mathbf K_{d,\mathrm{vel}}\odot
-\frac{\mathbf e_{v,k}-\mathbf e_{v,k-1}}{\Delta t}
+\mathbf{a}_{\mathrm{cmd}}=
+\mathbf{K}_{p,\mathrm{vel}}\odot\mathbf{e}_v+
+\mathbf{K}_{i,\mathrm{vel}}\odot\mathbf{I}_{v,k}+
+\mathbf{K}_{d,\mathrm{vel}}\odot
+\frac{\mathbf{e}_{v,k}-\mathbf{e}_{v,k-1}}{\Delta t}
 }
-\]
+$$
 
-The velocity integral action compensates for unmodelled aerodynamic drag and 1S LiPo battery voltage sag without requiring an explicit drag term in the inverse dynamics.
+The velocity integral action compensates for unmodelled aerodynamic drag and 1S LiPo battery voltage sag.
 
-### 2.4 3D Nonlinear Thrust-Vectoring
+### 2.5 Nonlinear 3D Thrust-Vectoring Inversion (W → C → B)
 
-A fixed-pitch quadcopter generates thrust along its body \(+Z_B\) axis. The controller calculates the desired roll, pitch and thrust required to achieve the commanded global acceleration.
+A fixed-pitch quadcopter generates thrust along its body `+Z_B` axis. The controller calculates the thrust magnitude, pitch and roll required to produce the commanded global acceleration.
 
-Using the ZYX Euler rotation convention:
+Using ZYX Euler rotations:
 
-\[
+$$
 R=R_z(\psi)R_y(\theta_d)R_x(\phi_d)
-\]
+$$
 
-The translational force balance is:
+Newton's second law in global Frame W is:
 
-\[
-T_dR
+$$
+T_dR_z(\psi)R_y(\theta_d)R_x(\phi_d)
 \begin{bmatrix}0\\0\\1\end{bmatrix}
 =
-m
-\begin{bmatrix}
+m\begin{bmatrix}
 a_x\\a_y\\a_{z,\mathrm{eff}}+g
 \end{bmatrix}
-\]
+$$
 
-To prevent thrust-vector singularities during rapid descents:
+The effective vertical acceleration is limited to avoid thrust-inversion singularities during rapid descents:
 
-\[
+$$
 a_{z,\mathrm{eff}}=\max(a_z,-0.8g)
-\]
+$$
 
-The global horizontal acceleration is transformed into the drone's yaw-aligned frame:
+The global horizontal acceleration is transformed into the yaw-aligned level Frame C:
 
-\[
+$$
 a_{\mathrm{fwd}}=a_x\cos\psi+a_y\sin\psi
-\]
+$$
 
-\[
+$$
 a_{\mathrm{left}}=-a_x\sin\psi+a_y\cos\psi
-\]
+$$
 
-Define:
+The resulting force equation in Frame C is:
 
-\[
+$$
+T_d
+\begin{bmatrix}
+\sin\theta_d\cos\phi_d\\
+-\sin\phi_d\\
+\cos\theta_d\cos\phi_d
+\end{bmatrix}
+=
+m\begin{bmatrix}
+a_{\mathrm{fwd}}\\
+a_{\mathrm{left}}\\
+a_{z,\mathrm{eff}}+g
+\end{bmatrix}
+$$
+
+Define the required acceleration magnitude:
+
+$$
 D=\sqrt{
 a_{\mathrm{fwd}}^2+
 a_{\mathrm{left}}^2+
 (a_{z,\mathrm{eff}}+g)^2
 }
-\]
+$$
 
 The desired thrust is:
 
-\[
-\boxed{T_d=mD}
-\]
+$$
+T_d=mD
+$$
 
 The desired pitch and roll are:
 
-\[
-\boxed{
-\theta_d=\arcsin\left(
-\operatorname{clip}\left(
-\frac{a_{\mathrm{fwd}}}{D},-1,1
-\right)\right)
-}
-\]
+$$
+\theta_d=
+\arcsin\left(
+\operatorname{clip}\left(\frac{a_{\mathrm{fwd}}}{D},-1,1\right)
+\right)
+$$
 
-\[
-\boxed{
-\phi_d=\operatorname{atan2}
-(-a_{\mathrm{left}},a_{z,\mathrm{eff}}+g)
-}
-\]
+$$
+\phi_d=
+\operatorname{atan2}\left(-a_{\mathrm{left}},a_{z,\mathrm{eff}}+g\right)
+$$
 
-At zero yaw (\(\psi=0\)), the transformed accelerations become \(a_{\mathrm{fwd}}=a_x\) and \(a_{\mathrm{left}}=a_y\).
+### 2.6 MagisV2 Firmware RC Interface (1000–2000 MSP)
 
-### 2.5 Yaw Estimation
+In the current MuJoCo simulation, the desired roll, pitch and thrust `(φ_d, θ_d, T_d)` drive the simulated 500 Hz inner attitude loop directly. The `to_magis_rc()` function computes live RC telemetry.
 
-Two yaw sources are considered:
+For physical hardware deployment through `MSP_SET_RAW_RC`, the mappings are:
 
-| Source | Mechanism | Strengths | Limitations |
-|---|---|---|---|
-| **MagisV2 (`MSP_ATTITUDE`)** | Onboard gyro/magnetometer heading, initialized by aligning the nose with \(+X_W\) | High-rate (50–100 Hz), unaffected by camera occlusion | Indoor magnetic interference can cause yaw drift |
-| **ArUco (`solvePnP`)** | Marker orientation estimated from the overhead camera | Aligned with visual position frame; unaffected by magnetic interference | Sensitive to marker visibility and steep tilt angles |
-
-**Recommended Hybrid Approach**
-
-Align the drone's nose with global \(+X_W\) at takeoff:
-
-\[
-\psi_0=0
-\]
-
-When the marker is visible, combine IMU and camera yaw:
-
-\[
-\boxed{
-\psi=0.95\psi_{\mathrm{imu}}+0.05\psi_{\mathrm{cam}}
-}
-\]
-
-This combines high-rate IMU heading with visual yaw correction. It requires reading `MSP_ATTITUDE` alongside sending `MSP_SET_RAW_RC`.
-
-### 2.6 MagisV2 RC Command Mapping
-
-MagisV2 accepts integer RC setpoints between **1000 and 2000**, with 1500 as the centre value, through `MSP_SET_RAW_RC`.
-
-The angle scaling factor is:
-
-\[
+$$
 RC_{\mathrm{scale}}=\frac{500}{\theta_{\max,\mathrm{deg}}}
-\]
+$$
 
-The commands are calculated as follows:
+$$
+RC_{\mathrm{roll}}=
+\operatorname{clip}\left(
+\operatorname{round}(1500-\phi_{d,\mathrm{deg}}RC_{\mathrm{scale}}),
+1000,2000
+\right)
+$$
 
-| Channel | Mapping |
-|---|---|
-| Roll | \(RC_{\mathrm{roll}}=\operatorname{clip}(\operatorname{round}(1500-\phi_{d,\mathrm{deg}}RC_{\mathrm{scale}}),1000,2000)\) |
-| Pitch | \(RC_{\mathrm{pitch}}=\operatorname{clip}(\operatorname{round}(1500+\theta_{d,\mathrm{deg}}RC_{\mathrm{scale}}),1000,2000)\) |
-| Throttle | \(RC_{\mathrm{throttle}}=\operatorname{clip}(\operatorname{round}(RC_{\mathrm{hover}}+K_T(T_d-mg)),1000,2000)\) |
-| Yaw | \(RC_{\mathrm{yaw}}=\operatorname{clip}(\operatorname{round}(1500-K_{p,\psi}(0-\psi_{\mathrm{deg}})),1000,2000)\) |
+$$
+RC_{\mathrm{pitch}}=
+\operatorname{clip}\left(
+\operatorname{round}(1500+\theta_{d,\mathrm{deg}}RC_{\mathrm{scale}}),
+1000,2000
+\right)
+$$
+
+$$
+RC_{\mathrm{throttle}}=
+\operatorname{clip}\left(
+\operatorname{round}(RC_{\mathrm{hover}}+K_T(T_d-mg)),
+1000,2000
+\right)
+$$
+
+$$
+RC_{\mathrm{yaw}}=
+\operatorname{clip}\left(
+\operatorname{round}(1500-K_{p,\psi}(0-\psi_{\mathrm{deg}})),
+1000,2000
+\right)
+$$
 
 ---
 
-## 3. Tuned Controller Parameters
+## 3. Current Tuned Controller Parameters
 
-### 3.1 Cascaded PID Gains
+### 3.1 Cascaded PID Gains & Anti-Windup Limits
 
-*50 Hz Vision-in-the-Loop Controller*
+*50 Hz Vision-in-the-Loop controller*
 
-| Axis | Kp (Pos) | Ki (Pos) | Pos Clamp | Kp (Vel) | Ki (Vel) | Kd (Vel) | Vel Clamp |
+| Axis | Kp (pos) | Ki (pos) | Position clamp | Kp (vel) | Ki (vel) | Kd (vel) | Velocity clamp |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| X (East / Roll) | 2.0 | 0.08 | ±0.6 m | 3.2 | 0.30 | 0.02 | ±1.2 m/s |
-| Y (North / Pitch) | 2.0 | 0.08 | ±0.6 m | 3.2 | 0.30 | 0.02 | ±1.2 m/s |
-| Z (Up / Throttle) | 3.2 | 0.15 | ±0.6 m | 4.5 | 0.60 | 0.04 | ±1.2 m/s |
+| **X (East / Roll)** | `2.0` | `0.08` | `±0.6 m` | `3.2` | `0.30` | `0.02` | `±1.2 m/s` |
+| **Y (North / Pitch)** | `2.0` | `0.08` | `±0.6 m` | `3.2` | `0.30` | `0.02` | `±1.2 m/s` |
+| **Z (Up / Throttle)** | `3.2` | `0.15` | `±0.6 m` | `4.5` | `0.60` | `0.04` | `±1.2 m/s` |
 
-**Note:** For pure 6-DOF state-feedback without vision filter delay, `pluto_6dof_sim_error_track.py` uses higher derivative damping:
+For pure 6-DOF state-feedback without vision-filter delay, `pluto_6dof_sim_error_track.py` uses higher derivative damping:
 
-\[
-K_{d,\mathrm{vel}}=[0.10,0.10,0.15],\qquad \alpha=0.35
-\]
+- `kd_vel = [0.10, 0.10, 0.15]`
+- `alpha = 0.35`
 
-This configuration achieves approximately 5.5 cm steady-state 3D RMSE.
+This configuration achieves approximately **5.5 cm steady-state 3D RMSE**.
 
-### 3.2 Filtering, Safety Limits & Firmware Scaling
+### 3.2 Signal Filtering, Safety Clamps & Nominal Scaling
+
+| Parameter | Symbol | Value | Description |
+|---|---|---:|---|
+| Outer Control Period | `Δt` | `0.02 s (50 Hz)` | Matches camera capture and Wi-Fi packet rate |
+| Velocity Filter Gain | `α` | `0.15` | Suppresses finite-difference jitter from ArUco pixels |
+| Drone Reference Mass | `m` | `0.056 kg` | Pluto 1.2 nominal takeoff weight (56 g) |
+| Maximum Bank Angle Clamp | `φ_max, θ_max` | `±0.436 rad (±25°)` | Hard safety saturation before inner loop / MSP |
+| Firmware Max Angle | `θ_max,deg` | `25.0°` | Nominal `MAX_ANGLE` (`RC_scale = 20.0`) |
+| Hover Throttle Trim | `RC_hover` | `1500` | Nominal RC centre; requires hardware trim |
+| Throttle Thrust Gain | `K_T` | `550.0` | Linear approximation around `T₀ = mg` |
+| Yaw Hold Gain | `K_p,ψ` | `4.0` | Proportional yaw-rate restoration gain |
+
+### 3.3 Vision Localization & Trajectory Parameters
 
 | Parameter | Value | Description |
-|---|---:|---|
-| Outer Control Period | 0.02 s (50 Hz) | Matches camera capture and Wi-Fi packet rate |
-| Velocity Filter Gain | 0.15 | Suppresses ArUco position differentiation noise |
-| Drone Reference Mass | 0.056 kg | Pluto 1.2 nominal takeoff weight |
-| Maximum Roll/Pitch | ±0.436 rad (±25°) | Safety saturation before inner loop / MSP |
-| Firmware Maximum Angle | 25° | RC scaling factor = 20 |
-| Hover Throttle | 1500 | Nominal hover value |
-| Hover Thrust | 0.549 N | \(T_0=mg\) |
-| Throttle Thrust Gain | 550 | Linear thrust-to-RC scaling |
-| Yaw Hold Gain | 4.0 | Proportional heading restoration |
-
-### 3.3 Vision & Trajectory Parameters
-
-| Parameter | Value |
-|---|---|
-| ArUco Dictionary | `DICT_4X4_50` |
-| ArUco Marker ID | `0` |
-| Outer Plate Size | 0.14 m |
-| Inner Tag Width | 0.1159 m |
-| Camera Resolution | 640 × 480 |
-| Camera FOV | 58° |
-| Camera Height | 2.15 m |
-| Orbit Radius | 0.45 m |
-| Angular Speed | 1.0 rad/s |
-| Nominal Altitude | 0.85 m |
-| Vertical Amplitude | 0.15 m |
-| Vertical Oscillations per Lap | 3 |
+|---|---|---|
+| ArUco Dictionary / ID | `DICT_4X4_50` / `ID 0` | Single top-mounted fiducial marker |
+| Outer Plate / Inner Tag | `0.14 m` / `0.1159 m` | Exact inner black-border width used in `solvePnP` |
+| Camera Resolution / FOV | `640 × 480` / `58.0°` | Mounted overhead at `2.15 m` height |
+| Trajectory Geometry | `R = 0.45 m`, `ω = 1.0 rad/s` | Centre height `z₀ = 0.85 m`, wave `A_z = 0.15 m`, `N = 3` |
 
 ---
 
 ## 4. Repository Structure
 
-The project is organized into controller modules, trajectory generation, vision localization and simulation testbeds.
-
-| Module / File | Description |
+| File | Description |
 |---|---|
-| `YourTrajectoryController` | Cascaded Position–Velocity PID, velocity observer, yaw rotation, 3D thrust inversion and MagisV2 RC encoder |
-| `CircularSineWaveNode` | Cosine-ramped 3D circular and vertical sine-wave trajectory generator with velocity feedforward |
-| `VisionLocalizationNode` | OpenCV ArUco detection and `SOLVEPNP_IPPE_SQUARE` 6-DOF pose estimation, with initial yaw-frame lock and outlier bounds gating |
-| `pluto_3dof_sim.py` | Offline 3-DOF simulation |
-| `pluto_6dof_sim_error_track.py` | 6-DOF state-feedback simulation with error and tilt diagnostics |
-| `pluto_mujoco_sim.py` | MuJoCo simulation testbed |
-| `pluto_mujoco_aruco_sim.py` | MuJoCo vision-based simulation testbed |
-| `pluto_mujoco_sim-real.py` | Vision-in-the-Loop testbed incorporating camera projection noise and Wi-Fi latency |
+| `pluto_3dof_sim.py` | Initial 3-DOF translational validation with 3D base-circle visualization |
+| `pluto_6dof_sim.py` | 12-state 6-DOF rigid-body validation |
+| `pluto_6dof_sim_error_track.py` | 6-DOF validation with 40 ms Wi-Fi delay, four-panel error/tilt diagnostics and steady-state RMSE metrics |
+| `pluto_mujoco_sim.py` | Interactive 3D MuJoCo simulation with cosine S-curve takeoff and noisy position feedback |
+| `pluto_mujoco_aruco_sim.py` | Full Vision-in-the-Loop MuJoCo + OpenCV ArUco `solvePnP` simulation |
+| `pluto_mujoco_sim-real.py` | Upgraded four-motor X-frame Vision-in-the-Loop testbed with individual motor saturation, 25 ms spool-up lag and live roll/pitch + motor percentage telemetry |
 
 ---
 
-## 5. Quick Start
+## 5. Open Research & Hardware Calibration Roadmap
 
-### Install Dependencies
+1. **MagisV2 attitude and throttle mapping verification**
+   - Inspect MagisV2 `ANGLE` mode source code to verify `MAX_ANGLE` stick scaling (25° vs. 50°), roll/pitch sign polarity and yaw-rate deadband.
+   - Characterize the nonlinear `RC_throttle` versus thrust curve and 1S LiPo voltage-sag offset (`RC_hover`) with the additional approximately 3–5 g ArUco marker payload.
+
+2. **Yaw sensor fusion (`MSP_ATTITUDE` + ArUco)**
+   - Compare pure camera yaw against a complementary blend of onboard MagisV2 IMU yaw (`MSP_ATTITUDE`) and camera yaw to reduce indoor magnetometer drift.
+
+3. **Controller upgrades**
+   - Add analytical trajectory acceleration feedforward, `a_d = [xdd_d, ydd_d, zdd_d]ᵀ`, to reduce curve-tracking lag.
+   - Upgrade the single-pole velocity filter (`α = 0.15`) to a 6-state constant-acceleration Kalman filter.
+
+4. **Camera calibration and failsafe state machine**
+   - Run `cv2.calibrateCamera()` with a `9 × 6` checkerboard at the mounting height (approximately `2.15 m`) to obtain camera intrinsics `K` and lens distortion `dist`.
+   - Add a safety state machine: `IDLE → ARM → TAKEOFF → TRACK → LAND → DISARM`, with multi-stage ArUco dropout recovery and workspace geofencing.
+
+---
+
+## 6. Quick Start
+
+### Install dependencies
 
 ```bash
 pip install numpy matplotlib mujoco opencv-contrib-python
 ```
 
-### Run Offline Error & Tilt Diagnostics
+### Run offline 4-panel error and tilt diagnostics
 
 ```bash
 python pluto_6dof_sim_error_track.py
 ```
 
-### Run the Vision-in-the-Loop Testbed
+### Run the 4-motor Vision-in-the-Loop MuJoCo testbed
 
 ```bash
 python pluto_mujoco_sim-real.py
@@ -425,4 +428,4 @@ python pluto_mujoco_sim-real.py
 
 ---
 
-*Controller development and simulation are ongoing. Hardware performance and autonomous flight stability require experimental validation.*
+*The controller is being developed and evaluated in simulation. Hardware calibration and physical flight testing remain part of the validation roadmap.*
