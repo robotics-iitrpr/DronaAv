@@ -213,12 +213,18 @@ $$
 R=R_z(\psi)R_y(\theta_d)R_x(\phi_d)
 $$
 
-Newton's second law in global Frame W is:
+Newton's second law in global Frame W, resolved along the three axes, is:
 
 $$
-T_d R_z(\psi)R_y(\theta_d)R_x(\phi_d)(0,0,1)^T
-=
-m(a_x,a_y,a_{z,\mathrm{eff}}+g)^T
+T_d(\cos\psi\sin\theta_d\cos\phi_d+\sin\psi\sin\phi_d)=ma_x
+$$
+
+$$
+T_d(\sin\psi\sin\theta_d\cos\phi_d-\cos\psi\sin\phi_d)=ma_y
+$$
+
+$$
+T_d\cos\theta_d\cos\phi_d=m(a_{z,\mathrm{eff}}+g)
 $$
 
 The effective vertical acceleration is limited to avoid thrust-inversion singularities during rapid descents:
