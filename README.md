@@ -1,174 +1,190 @@
-# X3 Drone Simulation (ROS 2 + Gazebo Harmonic)
+# Pluto 1.2 Cascaded Trajectory & Vision-in-the-Loop Controller
 
-A standalone ROS 2 workspace for simulating an X3 quadcopter in Gazebo
-Harmonic and sending velocity commands from ROS 2.
+An offboard 3D trajectory tracking and nonlinear thrust-vectoring controller designed for the **Drona Aviation Pluto 1.2** nano-quadcopter running **MagisV2** firmware, using an overhead monocular camera and ArUco fiducial localization.
 
-## 1. Workspace structure
+---
 
-``` text
-DronaAv/
-└── src/
-    └── drone_sim/
-        ├── launch/
-        │   └── x3_sim.launch.py
-        ├── worlds/
-        │   └── multicopter_velocity_control.sdf
-        ├── models/
-        │   └── X3/
-        │       ├── meshes/
-        │       ├── model.config
-        │       └── model.sdf
-        ├── package.xml
-        └── CMakeLists.txt
+## 1. Control Architecture
+
+The control system is partitioned into two asynchronous loops matching the physical hardware architecture:
+
+* **Outer Offboard Loop (`50 Hz` / `dt = 0.02 s`):** Runs on a ground station PC. Reads 3D position and heading $(x, y, z, \psi)$ from an overhead camera, estimates translational velocity via low-pass filtered finite differences, executes a **Cascaded Position–Velocity PID controller**, solves **3D nonlinear thrust-vectoring inversion**, and encodes **MagisV2 RC packets (`1000–2000`)** over 2.4 GHz Wi-Fi (`~40 ms` round-trip latency).
+* **Inner Onboard Loop (`500 Hz` / `dt = 0.002 s`):** Runs on the Pluto 1.2 flight controller (MagisV2). Fuses onboard IMU gyro/accelerometer data to stabilize Roll, Pitch, and Yaw angles $(\phi, \theta, \psi)$ and allocates motor commands across the X-frame brushed motors.
+
+```text
+  Overhead Camera (640x480 @ 50 Hz)
+         │
+         ▼
+ ┌────────────────────────┐
+ │ OpenCV ArUco + solvePnP│───► Measured Pose: p = [x, y, z]ᵀ, Yaw: ψ
+ └────────────────────────┘
+         │
+         ├──────────────────────────────────────┐
+         ▼                                      ▼
+ ┌────────────────────────┐            ┌────────────────────┐
+ │ Finite-Diff + α-Filter │            │ Outer Position PI  │
+ │   v_est = α·v_raw +    │            │  + Vel Feedforward │
+ │        (1-α)·v_prev    │            └─────────┬──────────┘
+ └───────┬────────────────┘                      │ v_cmd
+         │ v_est                                 ▼
+         └────────────────────────────►┌────────────────────┐
+                                       │ Inner Velocity PID │
+                                       │   (with Anti-Windup)│
+                                       └─────────┬──────────┘
+                                                 │ a_cmd = [ax, ay, az]ᵀ
+                                                 ▼
+                                       ┌────────────────────┐
+                                       │ Yaw Frame Rotation │
+                                       │  + 3D Thrust Inv.  │
+                                       └─────────┬──────────┘
+                                                 │ (φ_d, θ_d, T_d)
+                                                 ▼
+                                       ┌────────────────────┐
+                                       │ MagisV2 RC Mapper  │
+                                       │   (1000 – 2000)    │
+                                       └─────────┬──────────┘
+                                                 │ 2.4 GHz Wi-Fi (~40 ms)
+                                                 ▼
+                                         Pluto 1.2 (MagisV2)
 ```
 
-## 2. Prerequisites
+---
 
-Install:
+## 2. Controller Mathematics
 
--   Ubuntu 22.04
--   ROS 2 Humble
--   Gazebo Harmonic
+All trajectory generation, state estimation, and outer-loop PID calculations are formulated in the global **East-North-Up (ENU)** inertial frame $W$ ($+X$ East, $+Y$ North, $+Z$ Up).
 
-After configuring the ROS 2 and Gazebo package repositories, install the
-relevant packages:
+### 2.1 Reference Trajectory & Cosine S-Curve Takeoff
+To prevent motor saturation and integral windup on liftoff from the ground ($z_{\text{floor}} = 0.015\text{ m}$), the reference trajectory uses a smooth cosine S-curve ramp $\gamma(t) \in [0, 1]$ over $T_{\text{ramp}} = 2.5\text{ s}$:
 
-``` bash
-sudo apt update
-sudo apt install -y \
-  gz-harmonic \
-  python3-colcon-common-extensions \
-  python3-rosdep \
-  python3-catkin-pkg
-```
+$$
+\gamma(t) = \frac{1}{2}\left(1 - \cos\left(\pi \cdot \min\left(1,\, \frac{t}{T_{\text{ramp}}}\right)\right)\right)
+$$
 
-Official references:
+The 3D circular sine-wave position setpoint $\mathbf{p}_d(t) = [x_d, y_d, z_d]^T$ and analytical feedforward velocity $\mathbf{v}_d(t) = [\dot{x}_d, \dot{y}_d, \dot{z}_d]^T$ are:
 
--   [ROS 2 Humble
-    installation](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)
--   [Gazebo Harmonic
-    installation](https://gazebosim.org/docs/harmonic/install_ubuntu/)
--   [Gazebo ROS 2
-    integration](https://gazebosim.org/docs/harmonic/ros2_integration/)
+$$
+\begin{aligned}
+x_d(t) &= \gamma(t)\, R \cos(\omega t) \\
+y_d(t) &= \gamma(t)\, R \sin(\omega t) \\
+z_d(t) &= z_{\text{floor}} + \gamma(t)(z_0 - z_{\text{floor}}) + \gamma(t)\, A_z \sin(N \omega t)
+\end{aligned}
+$$
 
-## 3. Build
+$$
+\begin{aligned}
+\dot{x}_d(t) &= -\gamma(t)\, R \omega \sin(\omega t) \\
+\dot{y}_d(t) &= \gamma(t)\, R \omega \cos(\omega t) \\
+\dot{z}_d(t) &= \gamma(t)\, A_z N \omega \cos(N \omega t)
+\end{aligned}
+$$
 
-Source ROS 2:
+where $R$ is the orbit radius, $\omega$ is angular speed, $z_0$ is nominal hover altitude, $A_z$ is vertical wave amplitude, and $N$ is the number of vertical oscillations per lap.
 
-``` bash
-source /opt/ros/humble/setup.bash
-```
+---
 
-Build the workspace:
+### 2.2 Position-Only Velocity Estimator
+Because the overhead camera provides position $\mathbf{p}_k$ without direct velocity measurements, velocity is estimated via backward finite-differencing followed by a first-order exponential low-pass filter ($\alpha = 0.15$) to suppress differentiation noise:
 
-``` bash
-cd ~/DronaAv
+$$
+\mathbf{v}_{\text{raw}, k} = \frac{\mathbf{p}_k - \mathbf{p}_{k-1}}{\Delta t}
+$$
 
-colcon build --symlink-install
-```
+$$
+\hat{\mathbf{v}}_k = \alpha\, \mathbf{v}_{\text{raw}, k} + (1 - \alpha)\, \hat{\mathbf{v}}_{k-1}
+$$
 
-Then source the workspace:
+---
 
-``` bash
-source install/setup.bash
-```
+### 2.3 Cascaded Position–Velocity PID Loop
 
+#### Stage 1: Outer Position PI Loop (with Feedforward Velocity)
+Given position error $\mathbf{e}_p = \mathbf{p}_d - \mathbf{p}$, the outer loop computes a desired velocity command $\mathbf{v}_{\text{cmd}}$ with clamped integral anti-windup:
 
-## 4. Launch
+$$
+\mathbf{I}_{p, k} = \text{clip}\left(\mathbf{I}_{p, k-1} + \mathbf{e}_p\, \Delta t,\; -I_{p,\max},\; I_{p,\max}\right)
+$$
 
-After building and sourcing the workspace:
+$$
+\mathbf{v}_{\text{cmd}} = \mathbf{v}_d + \mathbf{K}_{p,\text{pos}}\odot \mathbf{e}_p + \mathbf{K}_{i,\text{pos}}\odot \mathbf{I}_{p, k}
+$$
 
-``` bash
-ros2 launch drone_sim x3_sim.launch.py
-```
+#### Stage 2: Inner Velocity PID Loop
+Given velocity error $\mathbf{e}_v = \mathbf{v}_{\text{cmd}} - \hat{\mathbf{v}}$, the inner loop outputs desired global translational accelerations $\mathbf{a}_{\text{cmd}} = [a_x, a_y, a_z]^T$:
 
-The launch file starts Gazebo with the X3-only world, configures the
-local model resource path, and starts the ROS--Gazebo bridge for the
-velocity command topic.
+$$
+\mathbf{I}_{v, k} = \text{clip}\left(\mathbf{I}_{v, k-1} + \mathbf{e}_v\, \Delta t,\; -I_{v,\max},\; I_{v,\max}\right)
+$$
 
-## 5. Control the drone
+$$
+\mathbf{a}_{\text{cmd}} = \mathbf{K}_{p,\text{vel}}\odot \mathbf{e}_v + \mathbf{K}_{i,\text{vel}}\odot \mathbf{I}_{v, k} + \mathbf{K}_{d,\text{vel}}\odot \left(\frac{\mathbf{e}_{v, k} - \mathbf{e}_{v, k-1}}{\Delta t}\right)
+$$
 
+*(Note: Integral action $\mathbf{I}_v$ automatically compensates for unmodeled aerodynamic drag and 1S LiPo battery voltage sag without requiring an explicit drag coefficient in the control law.)*
 
+---
 
-With the launch file running, open another terminal:
+### 2.4 Live Yaw Alignment & Nonlinear 3D Thrust-Vectoring Inversion
 
-``` bash
-source /opt/ros/humble/setup.bash
-source ~/DronaAv/install/setup.bash
-```
+To ensure accurate tracking even if the drone's heading $\psi$ rotates during flight, global horizontal accelerations $(a_x, a_y)$ are rotated into the drone's yaw-aligned body frame $(a_{\text{fwd}}, a_{\text{left}})$:
 
-Publish a vertical velocity command:
+$$
+\begin{bmatrix} a_{\text{fwd}} \\ a_{\text{left}} \end{bmatrix} = \begin{bmatrix} \cos\psi & \sin\psi \\ -\sin\psi & \cos\psi \end{bmatrix} \begin{bmatrix} a_x \\ a_y \end{bmatrix}
+$$
 
-``` bash
-ros2 topic pub --once /X3/gazebo/command/twist \
-  geometry_msgs/msg/Twist \
-  "{linear: {z: 0.5}}"
-```
+To prevent thrust inversion singularities during rapid descents, vertical acceleration is lower-bounded by $a_{z,\text{eff}} = \max(a_z,\, -0.8g)$. The required total thrust $T_d$ (Newtons) and desired Roll ($\phi_d$) and Pitch ($\theta_d$) Euler angles (radians) are solved analytically from the rigid-body force balance:
 
-For a forward velocity command:
+$$
+D = \sqrt{a_{\text{fwd}}^2 + a_{\text{left}}^2 + (a_{z,\text{eff}} + g)^2}
+$$
 
-``` bash
-ros2 topic pub --once /X3/gazebo/command/twist \
-  geometry_msgs/msg/Twist \
-  "{linear: {x: 0.5}}"
-```
+$$
+T_d = m \cdot D
+$$
 
-`geometry_msgs/msg/Twist` contains linear and angular velocity fields.
-Axis interpretation and command behavior depend on the Gazebo plugin
-configuration.
+$$
+\theta_d = \arcsin\left(\text{clip}\left(\frac{a_{\text{fwd}}}{D},\; -1.0,\; 1.0\right)\right), \qquad \phi_d = \text{atan2}\left(-a_{\text{left}},\; a_{z,\text{eff}} + g\right)
+$$
 
+---
 
-## 6. Troubleshooting
+### 2.5 MagisV2 Firmware Command Mapping (`1000–2000` RC)
 
-### Gazebo cannot find `model://X3`
+MagisV2 expects integer RC setpoints in `[1000, 2000]` centered at `1500` via MultiWii Serial Protocol (`MSP_SET_RAW_RC`). Converting physical radians and Newtons into RC units:
 
-Check that the model assets exist:
+$$
+\text{RC}_{\text{per\_deg}} = \frac{500}{\theta_{\max,\text{deg}}}
+$$
 
-``` bash
-ls ~/DronaAv/src/drone_sim/models/X3
-```
+$$
+\begin{aligned}
+\text{RC}_{\text{roll}} &= \text{clip}\left(\text{round}\left(1500 - \phi_{d,\text{deg}} \cdot \text{RC}_{\text{per\_deg}}\right),\; 1000,\; 2000\right) \\
+\text{RC}_{\text{pitch}} &= \text{clip}\left(\text{round}\left(1500 + \theta_{d,\text{deg}} \cdot \text{RC}_{\text{per\_deg}}\right),\; 1000,\; 2000\right) \\
+\text{RC}_{\text{throttle}} &= \text{clip}\left(\text{round}\left(\text{RC}_{\text{hover}} + K_T (T_d - m g)\right),\; 1000,\; 2000\right) \\
+\text{RC}_{\text{yaw}} &= \text{clip}\left(\text{round}\left(1500 - K_{p,\psi}(0 - \psi_{\text{deg}})\right),\; 1000,\; 2000\right)
+\end{aligned}
+$$
 
-The directory should contain `model.config`, `model.sdf`, and the model
-assets, including `meshes/`.
+---
 
-The launch file sets `GZ_SIM_RESOURCE_PATH` to include the package's
-`models` directory. For a manual Gazebo launch, set it yourself:
+## 3. Current Tuned Controller Parameters
 
-``` bash
-export GZ_SIM_RESOURCE_PATH=$HOME/DronaAv/src/drone_sim/models:$GZ_SIM_RESOURCE_PATH
-```
+### 3.1 Cascaded PID Gains & Anti-Windup Limits (`50 Hz` Vision-in-the-Loop)
 
-### No subscriber on the velocity command topic
+| Axis | $K_{p,\text{pos}}$ | $K_{i,\text{pos}}$ | Pos Clamp $I_{p,\max}$ | $K_{p,\text{vel}}$ | $K_{i,\text{vel}}$ | $K_{d,\text{vel}}$ | Vel Clamp $I_{v,\max}$ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **X (East / Roll)** | `2.0` | `0.08` | `±0.6 m` | `3.2` | `0.30` | `0.02` | `±1.2 m/s` |
+| **Y (North / Pitch)** | `2.0` | `0.08` | `±0.6 m` | `3.2` | `0.30` | `0.02` | `±1.2 m/s` |
+| **Z (Up / Throttle)** | `3.2` | `0.15` | `±0.6 m` | `4.5` | `0.60` | `0.04` | `±1.2 m/s` |
 
-Check that Gazebo is running and that the multicopter control plugin
-loaded:
+*(Note: For pure 6-DOF state-feedback without vision filter delay—see `pluto_6dof_sim_error_track.py`—higher derivative damping `kd_vel = [0.10, 0.10, 0.15]` with `alpha = 0.35` is used, achieving `~5.5 cm` steady-state 3D RMSE.)*
 
-``` bash
-gz topic -i -t /X3/gazebo/command/twist
-```
+### 3.2 Signal Filtering, Safety Clamps & Firmware Scaling
 
-The topic should show a subscriber with message type `gz.msgs.Twist`.
-
-### ROS 2 cannot find `ros_gz_bridge`
-
-Source ROS 2 and check the bridge installation:
-
-``` bash
-source /opt/ros/humble/setup.bash
-ros2 pkg executables ros_gz_bridge
-```
-
-### `ModuleNotFoundError: catkin_pkg` during build
-
-Deactivate Conda, source ROS 2, remove stale build outputs, and rebuild:
-
-``` bash
-conda deactivate
-source /opt/ros/humble/setup.bash
-
-cd ~/DronaAv
-rm -rf build install log
-
-colcon build --symlink-install \
-  --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
-```
+| Parameter | Symbol | Value | Description |
+| :--- | :---: | :---: | :--- |
+| **Outer Control Period** | $\Delta t$ | `0.02 s` (`50 Hz`) | Matches camera capture & Wi-Fi packet rate |
+| **Velocity Filter Gain** | $\alpha$ | `0.15` | Suppresses finite-difference jitter from ArUco pixels |
+| **Drone Reference Mass** | $m$ | `0.056 kg` | Pluto 1.2 nominal takeoff weight (`56 g`) |
+| **Max Bank Angle Clamp** | $\phi_{\max}, \theta_{\max}$ | `±0.436 rad` (`±25°`) | Hard safety saturation before inner loop / MSP |
+| **Firmware Max Angle** | $\theta_{\max,\text{deg}}$ | `25.0°` | Sets $\text{RC}_{\text{per\_deg}} = 20.0$ (`10.0` if `MAX_ANGLE = 50°`) |
