@@ -8,16 +8,16 @@ An offboard 3D trajectory tracking and nonlinear thrust-vectoring controller des
 
 The control system is partitioned into two asynchronous loops matching the physical hardware architecture:
 
-* **Outer Offboard Loop (`50 Hz` / `dt = 0.02 s`):** Runs on a ground station PC. Reads 3D position and heading $(x, y, z, \psi)$ from an overhead camera, estimates translational velocity via low-pass filtered finite differences, executes a **Cascaded Position–Velocity PID controller**, solves **3D nonlinear thrust-vectoring inversion**, and encodes **MagisV2 RC packets (`1000–2000`)** over 2.4 GHz Wi-Fi (`~40 ms` round-trip latency).
+* **Outer Offboard Loop (`50 Hz` / `dt = 0.02 s`):** Runs on a ground station PC. Reads 3D position and heading $(x, y, z, \psi)$, estimates translational velocity via low-pass filtered finite differences, executes a **Cascaded Position–Velocity PID controller**, solves **3D nonlinear thrust-vectoring inversion**, and encodes **MagisV2 RC packets (`1000–2000`)** over 2.4 GHz Wi-Fi (`~40 ms` round-trip latency).
 * **Inner Onboard Loop (`500 Hz` / `dt = 0.002 s`):** Runs on the Pluto 1.2 flight controller (MagisV2). Fuses onboard IMU gyro/accelerometer data to stabilize Roll, Pitch, and Yaw angles $(\phi, \theta, \psi)$ and allocates motor commands across the X-frame brushed motors.
 
 ```text
-  Overhead Camera (640x480 @ 50 Hz)
-         │
-         ▼
- ┌────────────────────────┐
- │ OpenCV ArUco + solvePnP│───► Measured Pose: p = [x, y, z]ᵀ, Yaw: ψ
- └────────────────────────┘
+  Overhead Camera (640x480 @ 50 Hz)      MagisV2 IMU (MSP_ATTITUDE)
+         │                                          │
+         ▼                                          │
+ ┌────────────────────────┐                         │
+ │ OpenCV ArUco + solvePnP│───► Pose p = [x,y,z]ᵀ   │
+ └────────────────────────┘         & Yaw ψ ◄───────┘
          │
          ├──────────────────────────────────────┐
          ▼                                      ▼
@@ -52,10 +52,10 @@ The control system is partitioned into two asynchronous loops matching the physi
 
 ## 2. Controller Mathematics
 
-All trajectory generation, state estimation, and outer-loop PID calculations are formulated in the global **East-North-Up (ENU)** inertial frame $W$ ($+X$ East, $+Y$ North, $+Z$ Up).
+All trajectory generation, state estimation, and outer-loop PID calculations are formulated in the global **East-North-Up (ENU)** inertial frame $W$ ($+X_W$ East, $+Y_W$ North, $+Z_W$ Up).
 
 ### 2.1 Reference Trajectory & Cosine S-Curve Takeoff
-To prevent motor saturation and integral windup on liftoff from the ground ($z_{\text{floor}} = 0.015\text{ m}$), the reference trajectory uses a smooth cosine S-curve ramp $\gamma(t) \in [0, 1]$ over $T_{\text{ramp}} = 2.5\text{ s}$:
+To prevent motor saturation and integral windup on liftoff from the ground ($z_{\text{floor}} = 0.015\text{ m}$), the reference trajectory uses a smooth cosine S-curve ramp $\gamma(t)$ from $0$ to $1$ over $T_{\text{ramp}} = 2.5\text{ s}$:
 
 $$
 \gamma(t) = \frac{1}{2}\left(1 - \cos\left(\pi \cdot \min\left(1,\, \frac{t}{T_{\text{ramp}}}\right)\right)\right)
@@ -65,16 +65,16 @@ The 3D circular sine-wave position setpoint $\mathbf{p}_d(t) = [x_d, y_d, z_d]^T
 
 $$
 \begin{aligned}
-x_d(t) &= \gamma(t)\, R \cos(\omega t) \\
-y_d(t) &= \gamma(t)\, R \sin(\omega t) \\
+x_d(t) &= \gamma(t)\, R \cos(\omega t) \\\\
+y_d(t) &= \gamma(t)\, R \sin(\omega t) \\\\
 z_d(t) &= z_{\text{floor}} + \gamma(t)(z_0 - z_{\text{floor}}) + \gamma(t)\, A_z \sin(N \omega t)
 \end{aligned}
 $$
 
 $$
 \begin{aligned}
-\dot{x}_d(t) &= -\gamma(t)\, R \omega \sin(\omega t) \\
-\dot{y}_d(t) &= \gamma(t)\, R \omega \cos(\omega t) \\
+\dot{x}_d(t) &= -\gamma(t)\, R \omega \sin(\omega t) \\\\
+\dot{y}_d(t) &= \gamma(t)\, R \omega \cos(\omega t) \\\\
 \dot{z}_d(t) &= \gamma(t)\, A_z N \omega \cos(N \omega t)
 \end{aligned}
 $$
@@ -120,37 +120,73 @@ $$
 \mathbf{a}_{\text{cmd}} = \mathbf{K}_{p,\text{vel}}\odot \mathbf{e}_v + \mathbf{K}_{i,\text{vel}}\odot \mathbf{I}_{v, k} + \mathbf{K}_{d,\text{vel}}\odot \left(\frac{\mathbf{e}_{v, k} - \mathbf{e}_{v, k-1}}{\Delta t}\right)
 $$
 
-*(Note: Integral action $\mathbf{I}_v$ automatically compensates for unmodeled aerodynamic drag and 1S LiPo battery voltage sag without requiring an explicit drag coefficient in the control law.)*
+*(Note: Integral action $\mathbf{I}_v$ automatically compensates for unmodeled aerodynamic drag and 1S LiPo battery voltage sag without requiring an explicit drag term in the inverse dynamics.)*
 
 ---
 
-### 2.4 Live Yaw Alignment & Nonlinear 3D Thrust-Vectoring Inversion
+### 2.4 Full 3D Thrust-Vectoring Inversion & Yaw Alignment
 
-To ensure accurate tracking even if the drone's heading $\psi$ rotates during flight, global horizontal accelerations $(a_x, a_y)$ are rotated into the drone's yaw-aligned body frame $(a_{\text{fwd}}, a_{\text{left}})$:
-
-$$
-\begin{bmatrix} a_{\text{fwd}} \\ a_{\text{left}} \end{bmatrix} = \begin{bmatrix} \cos\psi & \sin\psi \\ -\sin\psi & \cos\psi \end{bmatrix} \begin{bmatrix} a_x \\ a_y \end{bmatrix}
-$$
-
-To prevent thrust inversion singularities during rapid descents, vertical acceleration is lower-bounded by $a_{z,\text{eff}} = \max(a_z,\, -0.8g)$. The required total thrust $T_d$ (Newtons) and desired Roll ($\phi_d$) and Pitch ($\theta_d$) Euler angles (radians) are solved analytically from the rigid-body force balance:
+A fixed-pitch quadcopter generates thrust $T_d$ strictly along its local body $+Z_B$ axis. Using the ZYX Euler rotation matrix $R = R_z(\psi)\, R_y(\theta_d)\, R_x(\phi_d)$, the rigid-body translational force balance in the global ENU frame is:
 
 $$
-D = \sqrt{a_{\text{fwd}}^2 + a_{\text{left}}^2 + (a_{z,\text{eff}} + g)^2}
+T_d \, R_z(\psi)\, R_y(\theta_d)\, R_x(\phi_d)
+\begin{bmatrix} 0 \\\\ 0 \\\\ 1 \end{bmatrix}
+= m
+\begin{bmatrix} a_x \\\\ a_y \\\\ a_{z,\text{eff}} + g \end{bmatrix}
 $$
 
+where $a_{z,\text{eff}} = \max(a_z,\, -0.8g)$ prevents thrust-vector singularities during rapid descents.
+
+Multiplying both sides on the left by $R_z(\psi)^T$ rotates the global horizontal accelerations $(a_x, a_y)$ into the drone's yaw-aligned body frame $(a_{\text{fwd}}, a_{\text{left}})$:
+
 $$
-T_d = m \cdot D
+T_d \, R_y(\theta_d)\, R_x(\phi_d)
+\begin{bmatrix} 0 \\\\ 0 \\\\ 1 \end{bmatrix}
+= m \, R_z(\psi)^T
+\begin{bmatrix} a_x \\\\ a_y \\\\ a_{z,\text{eff}} + g \end{bmatrix}
+$$
+
+Expanding both sides gives:
+
+$$
+T_d
+\begin{bmatrix} \sin\theta_d \cos\phi_d \\\\ -\sin\phi_d \\\\ \cos\theta_d \cos\phi_d \end{bmatrix}
+= m
+\begin{bmatrix} a_{\text{fwd}} \\\\ a_{\text{left}} \\\\ a_{z,\text{eff}} + g \end{bmatrix},
+\qquad
+\begin{bmatrix} a_{\text{fwd}} \\\\ a_{\text{left}} \end{bmatrix}
+=
+\begin{bmatrix} \cos\psi & \sin\psi \\\\ -\sin\psi & \cos\psi \end{bmatrix}
+\begin{bmatrix} a_x \\\\ a_y \end{bmatrix}
+$$
+
+Taking the Euclidean norm and solving for desired thrust $T_d$, Pitch $\theta_d$, and Roll $\phi_d$:
+
+$$
+D = \sqrt{a_{\text{fwd}}^2 + a_{\text{left}}^2 + (a_{z,\text{eff}} + g)^2}, \qquad T_d = m \cdot D
 $$
 
 $$
 \theta_d = \arcsin\left(\text{clip}\left(\frac{a_{\text{fwd}}}{D},\; -1.0,\; 1.0\right)\right), \qquad \phi_d = \text{atan2}\left(-a_{\text{left}},\; a_{z,\text{eff}} + g\right)
 $$
 
+*(Note: When the drone is aligned with the global frame at $\psi = 0$, $a_{\text{fwd}} = a_x$ and $a_{\text{left}} = a_y$ identically.)*
+
 ---
 
-### 2.5 MagisV2 Firmware Command Mapping (`1000–2000` RC)
+### 2.5 Choosing the Yaw Source ($\psi$): Camera vs. MagisV2 Firmware
 
-MagisV2 expects integer RC setpoints in `[1000, 2000]` centered at `1500` via MultiWii Serial Protocol (`MSP_SET_RAW_RC`). Converting physical radians and Newtons into RC units:
+| Yaw Source | Mechanism | Strengths | Indoor Limitations |
+| :--- | :--- | :--- | :--- |
+| **MagisV2 Firmware (`MSP_ATTITUDE`)** | Reads onboard gyro/magnetometer heading after aligning the drone's nose with $+X_W$ at takeoff. | High rate (`50–100 Hz`), zero camera occlusion, unaffected by marker tilt. | Susceptible to indoor magnetic interference (concrete rebar, electronics) causing slow yaw drift. |
+| **Overhead Camera (`solvePnP` ArUco)** | Extracts geometric marker orientation directly in the camera's world frame. | Immune to magnetic interference; strictly aligned with $(x, y, z)$ position frame. | Noisier at steep tilt angles; unavailable if the marker leaves the FOV. |
+| **Recommended Hybrid** | Align nose with $+X_W$ at takeoff ($\psi_0 = 0$) and fuse $\psi = 0.95\,\psi_{\text{imu}} + 0.05\,\psi_{\text{cam}}$ whenever the tag is visible. | Combines smooth high-rate IMU heading with drift-free camera correction. | Requires reading `MSP_ATTITUDE` alongside sending `MSP_SET_RAW_RC`. |
+
+---
+
+### 2.6 MagisV2 Firmware Command Mapping (`1000–2000` RC)
+
+MagisV2 expects integer RC setpoints between `1000` and `2000` centered at `1500` via MultiWii Serial Protocol (`MSP_SET_RAW_RC`). Converting physical angles (degrees) and thrust (Newtons) into RC units:
 
 $$
 \text{RC}_{\text{per\_deg}} = \frac{500}{\theta_{\max,\text{deg}}}
@@ -159,32 +195,7 @@ $$
 $$
 \begin{aligned}
 \text{RC}_{\text{roll}} &= \text{clip}\left(\text{round}\left(1500 - \phi_{d,\text{deg}} \cdot \text{RC}_{\text{per\_deg}}\right),\; 1000,\; 2000\right) \\
-\text{RC}_{\text{pitch}} &= \text{clip}\left(\text{round}\left(1500 + \theta_{d,\text{deg}} \cdot \text{RC}_{\text{per\_deg}}\right),\; 1000,\; 2000\right) \\
-\text{RC}_{\text{throttle}} &= \text{clip}\left(\text{round}\left(\text{RC}_{\text{hover}} + K_T (T_d - m g)\right),\; 1000,\; 2000\right) \\
-\text{RC}_{\text{yaw}} &= \text{clip}\left(\text{round}\left(1500 - K_{p,\psi}(0 - \psi_{\text{deg}})\right),\; 1000,\; 2000\right)
+\text{RC}{\text{pitch}} &= \text{clip}\left(\text{round}\left(1500 + \theta{d,\text{deg}} \cdot \text{RC}{\text{per_deg}}\right),; 1000,; 2000\right) \\
+\text{RC}{\text{throttle}} &= \text{clip}\left(\text{round}\left(\text{RC}{\text{hover}} + K_T (T_d - m g)\right),; 1000,; 2000\right) \\
+\text{RC}{\text{yaw}} &= \text{clip}\left(\text{round}\left(1500 - K_{p,\psi}(0 - \psi_{\text{deg}})\right),; 1000,; 2000\right)
 \end{aligned}
-$$
-
----
-
-## 3. Current Tuned Controller Parameters
-
-### 3.1 Cascaded PID Gains & Anti-Windup Limits (`50 Hz` Vision-in-the-Loop)
-
-| Axis | $K_{p,\text{pos}}$ | $K_{i,\text{pos}}$ | Pos Clamp $I_{p,\max}$ | $K_{p,\text{vel}}$ | $K_{i,\text{vel}}$ | $K_{d,\text{vel}}$ | Vel Clamp $I_{v,\max}$ |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **X (East / Roll)** | `2.0` | `0.08` | `±0.6 m` | `3.2` | `0.30` | `0.02` | `±1.2 m/s` |
-| **Y (North / Pitch)** | `2.0` | `0.08` | `±0.6 m` | `3.2` | `0.30` | `0.02` | `±1.2 m/s` |
-| **Z (Up / Throttle)** | `3.2` | `0.15` | `±0.6 m` | `4.5` | `0.60` | `0.04` | `±1.2 m/s` |
-
-*(Note: For pure 6-DOF state-feedback without vision filter delay—see `pluto_6dof_sim_error_track.py`—higher derivative damping `kd_vel = [0.10, 0.10, 0.15]` with `alpha = 0.35` is used, achieving `~5.5 cm` steady-state 3D RMSE.)*
-
-### 3.2 Signal Filtering, Safety Clamps & Firmware Scaling
-
-| Parameter | Symbol | Value | Description |
-| :--- | :---: | :---: | :--- |
-| **Outer Control Period** | $\Delta t$ | `0.02 s` (`50 Hz`) | Matches camera capture & Wi-Fi packet rate |
-| **Velocity Filter Gain** | $\alpha$ | `0.15` | Suppresses finite-difference jitter from ArUco pixels |
-| **Drone Reference Mass** | $m$ | `0.056 kg` | Pluto 1.2 nominal takeoff weight (`56 g`) |
-| **Max Bank Angle Clamp** | $\phi_{\max}, \theta_{\max}$ | `±0.436 rad` (`±25°`) | Hard safety saturation before inner loop / MSP |
-| **Firmware Max Angle** | $\theta_{\max,\text{deg}}$ | `25.0°` | Sets $\text{RC}_{\text{per\_deg}} = 20.0$ (`10.0` if `MAX_ANGLE = 50°`) |
