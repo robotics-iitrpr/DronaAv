@@ -154,7 +154,7 @@ The position integrator uses clamped anti-windup:
 
 $$
 \mathbf{I}_{p,k}=
-\operatorname{clip}\left(
+\mathrm{clip}\left(
 \mathbf{I}_{p,k-1}+\mathbf{e}_{p,k}\Delta t,\,
 -I_{p,\max},\,I_{p,\max}
 \right)
@@ -183,7 +183,7 @@ The velocity integrator also uses clamped anti-windup:
 
 $$
 \mathbf{I}_{v,k}=
-\operatorname{clip}\left(
+\mathrm{clip}\left(
 \mathbf{I}_{v,k-1}+\mathbf{e}_{v,k}\Delta t,\,
 -I_{v,\max},\,I_{v,\max}
 \right)
@@ -216,12 +216,9 @@ $$
 Newton's second law in global Frame W is:
 
 $$
-T_dR_z(\psi)R_y(\theta_d)R_x(\phi_d)
-\begin{bmatrix}0\\0\\1\end{bmatrix}
+T_d R_z(\psi)R_y(\theta_d)R_x(\phi_d)(0,0,1)^T
 =
-m\begin{bmatrix}
-a_x\\a_y\\a_{z,\mathrm{eff}}+g
-\end{bmatrix}
+m(a_x,a_y,a_{z,\mathrm{eff}}+g)^T
 $$
 
 The effective vertical acceleration is limited to avoid thrust-inversion singularities during rapid descents:
@@ -242,19 +239,18 @@ $$
 
 The resulting force equation in Frame C is:
 
+The three component equations in Frame C are:
+
 $$
-T_d
-\begin{bmatrix}
-\sin\theta_d\cos\phi_d\\
--\sin\phi_d\\
-\cos\theta_d\cos\phi_d
-\end{bmatrix}
-=
-m\begin{bmatrix}
-a_{\mathrm{fwd}}\\
-a_{\mathrm{left}}\\
-a_{z,\mathrm{eff}}+g
-\end{bmatrix}
+T_d\sin\theta_d\cos\phi_d=ma_{\mathrm{fwd}}
+$$
+
+$$
+-T_d\sin\phi_d=ma_{\mathrm{left}}
+$$
+
+$$
+T_d\cos\theta_d\cos\phi_d=m(a_{z,\mathrm{eff}}+g)
 $$
 
 Define the required acceleration magnitude:
@@ -273,18 +269,18 @@ $$
 T_d=mD
 $$
 
-The desired pitch and roll are:
+Here, `clip(x, -1, 1)` limits a value to the interval from -1 to 1. The desired pitch and roll are:
 
 $$
 \theta_d=
 \arcsin\left(
-\operatorname{clip}\left(\frac{a_{\mathrm{fwd}}}{D},-1,1\right)
+\mathrm{clip}\left(\frac{a_{\mathrm{fwd}}}{D},-1,1\right)
 \right)
 $$
 
 $$
 \phi_d=
-\operatorname{atan2}\left(-a_{\mathrm{left}},a_{z,\mathrm{eff}}+g\right)
+\mathrm{atan2}\left(-a_{\mathrm{left}},a_{z,\mathrm{eff}}+g\right)
 $$
 
 ### 2.6 MagisV2 Firmware RC Interface (1000–2000 MSP)
@@ -299,32 +295,32 @@ $$
 
 $$
 RC_{\mathrm{roll}}=
-\operatorname{clip}\left(
-\operatorname{round}(1500-\phi_{d,\mathrm{deg}}RC_{\mathrm{scale}}),
+\mathrm{clip}\left(
+\mathrm{round}(1500-\phi_{d,\mathrm{deg}}RC_{\mathrm{scale}}),
 1000,2000
 \right)
 $$
 
 $$
 RC_{\mathrm{pitch}}=
-\operatorname{clip}\left(
-\operatorname{round}(1500+\theta_{d,\mathrm{deg}}RC_{\mathrm{scale}}),
+\mathrm{clip}\left(
+\mathrm{round}(1500+\theta_{d,\mathrm{deg}}RC_{\mathrm{scale}}),
 1000,2000
 \right)
 $$
 
 $$
 RC_{\mathrm{throttle}}=
-\operatorname{clip}\left(
-\operatorname{round}(RC_{\mathrm{hover}}+K_T(T_d-mg)),
+\mathrm{clip}\left(
+\mathrm{round}(RC_{\mathrm{hover}}+K_T(T_d-mg)),
 1000,2000
 \right)
 $$
 
 $$
 RC_{\mathrm{yaw}}=
-\operatorname{clip}\left(
-\operatorname{round}(1500-K_{p,\psi}(0-\psi_{\mathrm{deg}})),
+\mathrm{clip}\left(
+\mathrm{round}(1500-K_{p,\psi}(0-\psi_{\mathrm{deg}})),
 1000,2000
 \right)
 $$
