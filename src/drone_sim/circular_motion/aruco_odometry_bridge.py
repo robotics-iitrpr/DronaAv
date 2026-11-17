@@ -46,7 +46,7 @@ class ArucoOdometryBridge(Node):
         self.pixels_per_meter = self.get_parameter('pixels_per_meter').get_parameter_value().double_value
         rate = self.get_parameter('publish_rate_hz').get_parameter_value().double_value
 
-        # Mapping: ArUco Marker ID -> Drone Namespace in Anshul's controller
+        # Mapping: ArUco Marker ID -> Drone Namespace in swarm controller
         self.drone_map = {
             0: 'X3_1',
             1: 'X3_2',
@@ -70,10 +70,22 @@ class ArucoOdometryBridge(Node):
                 10
             )
 
-        # OpenCV Tracker Initialization (DICT_4X4_50)
-        self.aruco_dict = aruco.getPredefinedDictionary(aruco.DICT_4X4_50)
-        self.parameters = aruco.DetectorParameters()
-        self.detector = aruco.ArucoDetector(self.aruco_dict, self.parameters)
+        # OpenCV Tracker Initialization with backward compatibility
+        if hasattr(aruco, 'getPredefinedDictionary'):
+            self.aruco_dict = aruco.getPredefinedDictionary(aruco.DICT_4X4_50)
+        else:
+            self.aruco_dict = aruco.Dictionary_get(aruco.DICT_4X4_50)
+
+        if hasattr(aruco, 'DetectorParameters'):
+            self.parameters = aruco.DetectorParameters()
+        else:
+            self.parameters = aruco.DetectorParameters_create()
+
+        # Handle OpenCV >= 4.7 vs OpenCV < 4.7
+        if hasattr(aruco, 'ArucoDetector'):
+            self.detector = aruco.ArucoDetector(self.aruco_dict, self.parameters)
+        else:
+            self.detector = None
 
         if not self.use_mock:
             cam_idx = self.get_parameter('camera_index').get_parameter_value().integer_value
@@ -98,7 +110,6 @@ class ArucoOdometryBridge(Node):
 
     def publish_mock_data(self, timestamp):
         """Publishes static ground takeoff coordinates spaced 1.0m apart."""
-        # Baseline line formation starting positions on the floor (Z=0.0m)
         mock_positions = {
             'X3_1': (-1.5, 0.0, 0.0),
             'X3_2': (-0.5, 0.0, 0.0),
@@ -114,9 +125,13 @@ class ArucoOdometryBridge(Node):
         if not ret:
             return
 
-        corners, ids, _ = self.detector.detectMarkers(frame)
+        if self.detector is not None:
+            corners, ids, _ = self.detector.detectMarkers(frame)
+        else:
+            corners, ids, _ = aruco.detectMarkers(frame, self.aruco_dict, parameters=self.parameters)
+
         h, w, _ = frame.shape
-        origin_x, origin_y = w // 2, h // 2  # Default origin at center
+        origin_x, origin_y = w // 2, h // 2
 
         detected_names = set()
 
@@ -142,7 +157,7 @@ class ArucoOdometryBridge(Node):
                     # Metric coordinates (X right, Y forward)
                     metric_x = cx / self.pixels_per_meter
                     metric_y = -cy / self.pixels_per_meter
-                    metric_z = 0.0  # Planar ceiling camera baseline
+                    metric_z = 0.0
 
                     # Estimate planar yaw from top two marker corners
                     dx = pts[1, 0] - pts[0, 0]
