@@ -64,7 +64,27 @@
       </link>
     </model>
 
-    <!-- Overhead Ceiling Camera at 10 ft (3.048m) Looking Straight Down (-Z) -->
+    <!-- Single-Mount 56 cm Central Ceiling T-Bar Bracket at 10 ft (Z=3.048m) -->
+    <model name="ceiling_tbar_mount">
+      <static>true</static>
+      <pose>0 0 3.083 0 0 0</pose>
+      <link name="mount_link">
+        <visual name="tbar_crossbeam">
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.64 0.05 0.025</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.12 0.14 0.18 1</ambient>
+            <diffuse>0.18 0.20 0.24 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Center Overhead Camera on Single Ceiling Mount Looking Straight Down (-Z) -->
     <model name="overhead_camera">
       <static>true</static>
       <pose>0 0 3.048 0 1.5707963267948966 0</pose>
@@ -72,7 +92,7 @@
         <visual name="camera_housing">
           <geometry>
             <box>
-              <size>0.08 0.14 0.14</size>
+              <size>0.06 0.10 0.10</size>
             </box>
           </geometry>
           <material>
@@ -82,14 +102,88 @@
         </visual>
         <sensor name="overhead_cam" type="camera">
           <always_on>1</always_on>
-          <update_rate>20</update_rate>
+          <update_rate>12.5</update_rate>
           <visualize>false</visualize>
           <topic>/overhead_camera/image_raw</topic>
           <camera>
-            <horizontal_fov>2.05</horizontal_fov>
+            <horizontal_fov>1.28</horizontal_fov>
             <image>
-              <width>640</width>
-              <height>640</height>
+              <width>1280</width>
+              <height>1280</height>
+              <format>R8G8B8</format>
+            </image>
+            <clip>
+              <near>0.1</near>
+              <far>15.0</far>
+            </clip>
+          </camera>
+        </sensor>
+      </link>
+    </model>
+
+    <!-- East Stereo Camera on Single 56 cm Central T-Bar Mount (+0.28m X, Looking Straight Down) -->
+    <model name="side_camera_east">
+      <static>true</static>
+      <pose>0.28 0 3.048 0 1.5707963267948966 0</pose>
+      <link name="camera_link">
+        <visual name="camera_housing">
+          <geometry>
+            <box>
+              <size>0.05 0.08 0.08</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.15 0.15 0.15 1</ambient>
+            <diffuse>0.2 0.2 0.2 1</diffuse>
+          </material>
+        </visual>
+        <sensor name="side_cam_east" type="camera">
+          <always_on>1</always_on>
+          <update_rate>12.5</update_rate>
+          <visualize>false</visualize>
+          <topic>/side_camera_east/image_raw</topic>
+          <camera>
+            <horizontal_fov>1.34</horizontal_fov>
+            <image>
+              <width>1152</width>
+              <height>1152</height>
+              <format>R8G8B8</format>
+            </image>
+            <clip>
+              <near>0.1</near>
+              <far>15.0</far>
+            </clip>
+          </camera>
+        </sensor>
+      </link>
+    </model>
+
+    <!-- West Stereo Camera on Single 56 cm Central T-Bar Mount (-0.28m X, Looking Straight Down) -->
+    <model name="side_camera_west">
+      <static>true</static>
+      <pose>-0.28 0 3.048 0 1.5707963267948966 0</pose>
+      <link name="camera_link">
+        <visual name="camera_housing">
+          <geometry>
+            <box>
+              <size>0.05 0.08 0.08</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.15 0.15 0.15 1</ambient>
+            <diffuse>0.2 0.2 0.2 1</diffuse>
+          </material>
+        </visual>
+        <sensor name="side_cam_west" type="camera">
+          <always_on>1</always_on>
+          <update_rate>12.5</update_rate>
+          <visualize>false</visualize>
+          <topic>/side_camera_west/image_raw</topic>
+          <camera>
+            <horizontal_fov>1.34</horizontal_fov>
+            <image>
+              <width>1152</width>
+              <height>1152</height>
               <format>R8G8B8</format>
             </image>
             <clip>
@@ -103,7 +197,7 @@
 
     <!-- Drone 0 with Top-Mounted ArUco Marker ID 0 -->
     <model name="drone_0">
-      <pose>-1.2 -2.0 0.1 0 0 0</pose>
+      <pose>-0.85 -1.00 0.035 0 0 0</pose>
         <link name="X3/base_link">
             <pose frame="">0 0 0 0 -0 0</pose>
             <inertial>
@@ -122,23 +216,44 @@
                 <pose frame="">0 0 0 0 -0 0</pose>
                 <geometry>
                     <box>
-                        <size>0.47 0.47 0.11</size>
+                        <size>0.165 0.165 0.050</size>
                     </box>
                 </geometry>
             </collision>
-            <visual name="X3/base_link_inertia_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
+            <visual name="pluto_body_visual">
+                <pose>0 0 0 0 0 0</pose>
                 <geometry>
-                    <mesh>
-                        <scale>1 1 1</scale>
-                        <uri>model://X3/meshes/x3.dae</uri>
-                    </mesh>
+                    <mesh><uri>model://pluto_1_2/meshes/base_link.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_0_visual">
+                <pose>0.045477 -0.046310 0.011028 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_0.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_1_visual">
+                <pose>0.045477 0.045623 0.011027 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_1.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_2_visual">
+                <pose>-0.046394 0.045623 0.011244 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_2.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_3_visual">
+                <pose>-0.046394 -0.046310 0.010243 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_3.dae</uri></mesh>
                 </geometry>
             </visual>
             <visual name="aruco_qz_0">
-              <pose>0 0 0.0644 0 0 0</pose>
+              <pose>0 0 0.0276 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.4200 0.4200 0.0002</size></box></geometry>
+              <geometry><box><size>0.0800 0.0800 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -147,9 +262,9 @@
               </material>
             </visual>
             <visual name="aruco_black_0">
-              <pose>0 0 0.0648 0 0 0</pose>
+              <pose>0 0 0.0280 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.3300 0.3300 0.0002</size></box></geometry>
+              <geometry><box><size>0.0700 0.0700 0.0002</size></box></geometry>
               <material>
                 <ambient>0 0 0 1</ambient>
                 <diffuse>0 0 0 1</diffuse>
@@ -158,9 +273,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_0_1_1">
-              <pose>0.0825 0.0825 0.0652 0 0 0</pose>
+              <pose>0.01750 0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -169,9 +284,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_0_1_3">
-              <pose>0.0825 -0.0275 0.0652 0 0 0</pose>
+              <pose>0.01750 -0.00583 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -180,9 +295,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_0_1_4">
-              <pose>0.0825 -0.0825 0.0652 0 0 0</pose>
+              <pose>0.01750 -0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -191,9 +306,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_0_2_2">
-              <pose>0.0275 0.0275 0.0652 0 0 0</pose>
+              <pose>0.00583 0.00583 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -202,9 +317,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_0_2_4">
-              <pose>0.0275 -0.0825 0.0652 0 0 0</pose>
+              <pose>0.00583 -0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -213,9 +328,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_0_3_3">
-              <pose>-0.0275 -0.0275 0.0652 0 0 0</pose>
+              <pose>-0.00583 -0.00583 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -224,9 +339,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_0_3_4">
-              <pose>-0.0275 -0.0825 0.0652 0 0 0</pose>
+              <pose>-0.00583 -0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -235,9 +350,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_0_4_3">
-              <pose>-0.0825 -0.0275 0.0652 0 0 0</pose>
+              <pose>-0.01750 -0.00583 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -260,38 +375,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_0_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_0_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_ccw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Blue</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -325,38 +408,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_1_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_1_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_ccw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Red</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -390,38 +441,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_2_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_2_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_cw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Blue</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -455,38 +474,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_3_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_3_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_cw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Red</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -632,7 +619,7 @@
     </model>
     <!-- Drone 1 with Top-Mounted ArUco Marker ID 1 -->
     <model name="drone_1">
-      <pose>1.3 -0.7 0.1 0 0 0</pose>
+      <pose>0.90 -0.35 0.035 0 0 0</pose>
         <link name="X3/base_link">
             <pose frame="">0 0 0 0 -0 0</pose>
             <inertial>
@@ -651,23 +638,44 @@
                 <pose frame="">0 0 0 0 -0 0</pose>
                 <geometry>
                     <box>
-                        <size>0.47 0.47 0.11</size>
+                        <size>0.165 0.165 0.050</size>
                     </box>
                 </geometry>
             </collision>
-            <visual name="X3/base_link_inertia_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
+            <visual name="pluto_body_visual">
+                <pose>0 0 0 0 0 0</pose>
                 <geometry>
-                    <mesh>
-                        <scale>1 1 1</scale>
-                        <uri>model://X3/meshes/x3.dae</uri>
-                    </mesh>
+                    <mesh><uri>model://pluto_1_2/meshes/base_link.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_0_visual">
+                <pose>0.045477 -0.046310 0.011028 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_0.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_1_visual">
+                <pose>0.045477 0.045623 0.011027 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_1.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_2_visual">
+                <pose>-0.046394 0.045623 0.011244 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_2.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_3_visual">
+                <pose>-0.046394 -0.046310 0.010243 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_3.dae</uri></mesh>
                 </geometry>
             </visual>
             <visual name="aruco_qz_1">
-              <pose>0 0 0.0644 0 0 0</pose>
+              <pose>0 0 0.0276 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.4200 0.4200 0.0002</size></box></geometry>
+              <geometry><box><size>0.0800 0.0800 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -676,9 +684,9 @@
               </material>
             </visual>
             <visual name="aruco_black_1">
-              <pose>0 0 0.0648 0 0 0</pose>
+              <pose>0 0 0.0280 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.3300 0.3300 0.0002</size></box></geometry>
+              <geometry><box><size>0.0700 0.0700 0.0002</size></box></geometry>
               <material>
                 <ambient>0 0 0 1</ambient>
                 <diffuse>0 0 0 1</diffuse>
@@ -687,9 +695,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_1_2_1">
-              <pose>0.0275 0.0825 0.0652 0 0 0</pose>
+              <pose>0.00583 0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -698,9 +706,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_1_2_2">
-              <pose>0.0275 0.0275 0.0652 0 0 0</pose>
+              <pose>0.00583 0.00583 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -709,9 +717,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_1_2_3">
-              <pose>0.0275 -0.0275 0.0652 0 0 0</pose>
+              <pose>0.00583 -0.00583 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -720,9 +728,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_1_2_4">
-              <pose>0.0275 -0.0825 0.0652 0 0 0</pose>
+              <pose>0.00583 -0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -731,9 +739,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_1_3_1">
-              <pose>-0.0275 0.0825 0.0652 0 0 0</pose>
+              <pose>-0.00583 0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -742,9 +750,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_1_3_4">
-              <pose>-0.0275 -0.0825 0.0652 0 0 0</pose>
+              <pose>-0.00583 -0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -753,9 +761,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_1_4_1">
-              <pose>-0.0825 0.0825 0.0652 0 0 0</pose>
+              <pose>-0.01750 0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -764,9 +772,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_1_4_3">
-              <pose>-0.0825 -0.0275 0.0652 0 0 0</pose>
+              <pose>-0.01750 -0.00583 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -789,38 +797,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_0_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_0_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_ccw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Blue</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -854,38 +830,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_1_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_1_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_ccw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Red</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -919,38 +863,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_2_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_2_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_cw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Blue</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -984,38 +896,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_3_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_3_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_cw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Red</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -1161,7 +1041,7 @@
     </model>
     <!-- Drone 2 with Top-Mounted ArUco Marker ID 2 -->
     <model name="drone_2">
-      <pose>-1.1 0.8 0.1 0 0 0</pose>
+      <pose>-0.85 0.40 0.035 0 0 0</pose>
         <link name="X3/base_link">
             <pose frame="">0 0 0 0 -0 0</pose>
             <inertial>
@@ -1180,23 +1060,44 @@
                 <pose frame="">0 0 0 0 -0 0</pose>
                 <geometry>
                     <box>
-                        <size>0.47 0.47 0.11</size>
+                        <size>0.165 0.165 0.050</size>
                     </box>
                 </geometry>
             </collision>
-            <visual name="X3/base_link_inertia_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
+            <visual name="pluto_body_visual">
+                <pose>0 0 0 0 0 0</pose>
                 <geometry>
-                    <mesh>
-                        <scale>1 1 1</scale>
-                        <uri>model://X3/meshes/x3.dae</uri>
-                    </mesh>
+                    <mesh><uri>model://pluto_1_2/meshes/base_link.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_0_visual">
+                <pose>0.045477 -0.046310 0.011028 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_0.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_1_visual">
+                <pose>0.045477 0.045623 0.011027 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_1.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_2_visual">
+                <pose>-0.046394 0.045623 0.011244 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_2.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_3_visual">
+                <pose>-0.046394 -0.046310 0.010243 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_3.dae</uri></mesh>
                 </geometry>
             </visual>
             <visual name="aruco_qz_2">
-              <pose>0 0 0.0644 0 0 0</pose>
+              <pose>0 0 0.0276 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.4200 0.4200 0.0002</size></box></geometry>
+              <geometry><box><size>0.0800 0.0800 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1205,9 +1106,9 @@
               </material>
             </visual>
             <visual name="aruco_black_2">
-              <pose>0 0 0.0648 0 0 0</pose>
+              <pose>0 0 0.0280 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.3300 0.3300 0.0002</size></box></geometry>
+              <geometry><box><size>0.0700 0.0700 0.0002</size></box></geometry>
               <material>
                 <ambient>0 0 0 1</ambient>
                 <diffuse>0 0 0 1</diffuse>
@@ -1216,9 +1117,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_2_1_3">
-              <pose>0.0825 -0.0275 0.0652 0 0 0</pose>
+              <pose>0.01750 -0.00583 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1227,9 +1128,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_2_1_4">
-              <pose>0.0825 -0.0825 0.0652 0 0 0</pose>
+              <pose>0.01750 -0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1238,9 +1139,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_2_2_3">
-              <pose>0.0275 -0.0275 0.0652 0 0 0</pose>
+              <pose>0.00583 -0.00583 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1249,9 +1150,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_2_2_4">
-              <pose>0.0275 -0.0825 0.0652 0 0 0</pose>
+              <pose>0.00583 -0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1260,9 +1161,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_2_3_3">
-              <pose>-0.0275 -0.0275 0.0652 0 0 0</pose>
+              <pose>-0.00583 -0.00583 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1271,9 +1172,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_2_4_1">
-              <pose>-0.0825 0.0825 0.0652 0 0 0</pose>
+              <pose>-0.01750 0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1282,9 +1183,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_2_4_2">
-              <pose>-0.0825 0.0275 0.0652 0 0 0</pose>
+              <pose>-0.01750 0.00583 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1293,9 +1194,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_2_4_4">
-              <pose>-0.0825 -0.0825 0.0652 0 0 0</pose>
+              <pose>-0.01750 -0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1318,38 +1219,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_0_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_0_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_ccw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Blue</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -1383,38 +1252,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_1_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_1_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_ccw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Red</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -1448,38 +1285,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_2_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_2_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_cw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Blue</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -1513,38 +1318,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_3_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_3_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_cw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Red</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -1690,7 +1463,7 @@
     </model>
     <!-- Drone 3 with Top-Mounted ArUco Marker ID 3 -->
     <model name="drone_3">
-      <pose>1.0 2.1 0.1 0 0 0</pose>
+      <pose>0.80 1.05 0.035 0 0 0</pose>
         <link name="X3/base_link">
             <pose frame="">0 0 0 0 -0 0</pose>
             <inertial>
@@ -1709,23 +1482,44 @@
                 <pose frame="">0 0 0 0 -0 0</pose>
                 <geometry>
                     <box>
-                        <size>0.47 0.47 0.11</size>
+                        <size>0.165 0.165 0.050</size>
                     </box>
                 </geometry>
             </collision>
-            <visual name="X3/base_link_inertia_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
+            <visual name="pluto_body_visual">
+                <pose>0 0 0 0 0 0</pose>
                 <geometry>
-                    <mesh>
-                        <scale>1 1 1</scale>
-                        <uri>model://X3/meshes/x3.dae</uri>
-                    </mesh>
+                    <mesh><uri>model://pluto_1_2/meshes/base_link.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_0_visual">
+                <pose>0.045477 -0.046310 0.011028 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_0.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_1_visual">
+                <pose>0.045477 0.045623 0.011027 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_1.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_2_visual">
+                <pose>-0.046394 0.045623 0.011244 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_2.dae</uri></mesh>
+                </geometry>
+            </visual>
+            <visual name="pluto_rotor_3_visual">
+                <pose>-0.046394 -0.046310 0.010243 0 0 0</pose>
+                <geometry>
+                    <mesh><uri>model://pluto_1_2/meshes/rotor_3.dae</uri></mesh>
                 </geometry>
             </visual>
             <visual name="aruco_qz_3">
-              <pose>0 0 0.0644 0 0 0</pose>
+              <pose>0 0 0.0276 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.4200 0.4200 0.0002</size></box></geometry>
+              <geometry><box><size>0.0800 0.0800 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1734,9 +1528,9 @@
               </material>
             </visual>
             <visual name="aruco_black_3">
-              <pose>0 0 0.0648 0 0 0</pose>
+              <pose>0 0 0.0280 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.3300 0.3300 0.0002</size></box></geometry>
+              <geometry><box><size>0.0700 0.0700 0.0002</size></box></geometry>
               <material>
                 <ambient>0 0 0 1</ambient>
                 <diffuse>0 0 0 1</diffuse>
@@ -1745,9 +1539,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_3_1_1">
-              <pose>0.0825 0.0825 0.0652 0 0 0</pose>
+              <pose>0.01750 0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1756,9 +1550,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_3_1_4">
-              <pose>0.0825 -0.0825 0.0652 0 0 0</pose>
+              <pose>0.01750 -0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1767,9 +1561,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_3_2_1">
-              <pose>0.0275 0.0825 0.0652 0 0 0</pose>
+              <pose>0.00583 0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1778,9 +1572,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_3_2_4">
-              <pose>0.0275 -0.0825 0.0652 0 0 0</pose>
+              <pose>0.00583 -0.01750 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1789,9 +1583,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_3_3_2">
-              <pose>-0.0275 0.0275 0.0652 0 0 0</pose>
+              <pose>-0.00583 0.00583 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1800,9 +1594,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_3_4_2">
-              <pose>-0.0825 0.0275 0.0652 0 0 0</pose>
+              <pose>-0.01750 0.00583 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1811,9 +1605,9 @@
               </material>
             </visual>
             <visual name="aruco_bit_3_4_3">
-              <pose>-0.0825 -0.0275 0.0652 0 0 0</pose>
+              <pose>-0.01750 -0.00583 0.0284 0 0 0</pose>
               <cast_shadows>false</cast_shadows>
-              <geometry><box><size>0.0550 0.0550 0.0002</size></box></geometry>
+              <geometry><box><size>0.01182 0.01182 0.0002</size></box></geometry>
               <material>
                 <ambient>1 1 1 1</ambient>
                 <diffuse>1 1 1 1</diffuse>
@@ -1836,38 +1630,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_0_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_0_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_ccw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Blue</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -1901,38 +1663,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_1_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_1_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_ccw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Red</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -1966,38 +1696,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_2_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_2_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_cw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Blue</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
@@ -2031,38 +1729,6 @@
                     <izz>4.26041e-05</izz>
                 </inertia>
             </inertial>
-            <collision name="X3/rotor_3_collision">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <cylinder>
-                        <length>0.005</length>
-                        <radius>0.1</radius>
-                    </cylinder>
-                </geometry>
-                <surface>
-                    <contact>
-                        <ode/>
-                    </contact>
-                    <friction>
-                        <ode/>
-                    </friction>
-                </surface>
-            </collision>
-            <visual name="X3/rotor_3_visual">
-                <pose frame="">0 0 0 0 -0 0</pose>
-                <geometry>
-                    <mesh>
-                        <scale>0.1 0.1 0.1</scale>
-                        <uri>model://X3/meshes/propeller_cw.dae</uri>
-                    </mesh>
-                </geometry>
-                <material>
-                    <script>
-                        <name>Gazebo/Red</name>
-                        <uri>file://media/materials/scripts/gazebo.material</uri>
-                    </script>
-                </material>
-            </visual>
             <gravity>1</gravity>
             <velocity_decay/>
         </link>
