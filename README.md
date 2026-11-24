@@ -5,7 +5,7 @@ A PX4 SITL simulation environment with Gazebo, ROS 2, Micro XRCE-DDS Agent, QGro
 ## 1. Clone the Repository
 
 ```bash
-git clone <repository-url>
+git clone --branch PX4 https://github.com/robotics-iitrpr/DronaAv
 cd DronaAv
 ```
 
