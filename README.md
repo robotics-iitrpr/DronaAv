@@ -1,174 +1,275 @@
-# X3 Drone Simulation (ROS 2 + Gazebo Harmonic)
+# DronaAv - PX4 Sim
 
-A standalone ROS 2 workspace for simulating an X3 quadcopter in Gazebo
-Harmonic and sending velocity commands from ROS 2.
+A PX4 SITL simulation environment with Gazebo, ROS 2, Micro XRCE-DDS Agent, QGroundControl, and attitude-based offboard control.
 
-## 1. Workspace structure
+## 1. Clone the Repository
 
-``` text
-DronaAv/
-└── src/
-    └── drone_sim/
-        ├── launch/
-        │   └── x3_sim.launch.py
-        ├── worlds/
-        │   └── multicopter_velocity_control.sdf
-        ├── models/
-        │   └── X3/
-        │       ├── meshes/
-        │       ├── model.config
-        │       └── model.sdf
-        ├── package.xml
-        └── CMakeLists.txt
+```bash
+git clone <repository-url>
+cd DronaAv
 ```
 
-## 2. Prerequisites
+**Important:** Make sure ROS 2 is not automatically sourced in your `~/.bashrc`. Sourcing ROS 2 globally can interfere with PX4's build environment.
 
-Install:
+If you have the following line in your `.bashrc`, remove or comment it out:
 
--   Ubuntu 22.04
--   ROS 2 Humble
--   Gazebo Harmonic
-
-After configuring the ROS 2 and Gazebo package repositories, install the
-relevant packages:
-
-``` bash
-sudo apt update
-sudo apt install -y \
-  gz-harmonic \
-  python3-colcon-common-extensions \
-  python3-rosdep \
-  python3-catkin-pkg
+```bash
+source /opt/ros/humble/setup.bash
 ```
 
-Official references:
+You can source ROS 2 manually in the terminals where it is required.
 
--   [ROS 2 Humble
-    installation](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)
--   [Gazebo Harmonic
-    installation](https://gazebosim.org/docs/harmonic/install_ubuntu/)
--   [Gazebo ROS 2
-    integration](https://gazebosim.org/docs/harmonic/ros2_integration/)
+## 2. Get PX4 and Its Dependencies
 
-## 3. Build
+Clone PX4 with all its submodules:
 
-Source ROS 2:
+```bash
+git clone https://github.com/PX4/PX4-Autopilot.git --recursive
+```
 
-``` bash
+Install the required dependencies:
+
+```bash
+bash ./PX4-Autopilot/Tools/setup/ubuntu.sh --no-nuttx --no-sim-tools
+```
+
+## 3. Build and Test the Simulator
+
+Navigate to the PX4 directory:
+
+```bash
+cd ~/DronaAv/PX4-Autopilot
+```
+
+Build and launch the X500 quadcopter simulation:
+
+```bash
+make px4_sitl gz_x500
+```
+
+The first build may take some time.
+
+When successful, you should see:
+- The Gazebo window with the X500 quadcopter.
+- A `pxh>` prompt in the terminal.
+
+Stop the simulation using `Ctrl+C` for now.
+
+**Troubleshooting:** If you encounter `unknown target 'gz_x500'`, run:
+
+```bash
+make distclean
+make px4_sitl gz_x500
+```
+
+## 4. Build the Micro XRCE-DDS Agent
+
+The Micro XRCE-DDS Agent acts as a bridge between PX4 and ROS 2.
+
+Navigate back to the repository directory:
+
+```bash
+cd ~/DronaAv
+```
+
+Clone the required version:
+
+```bash
+git clone -b v2.4.3 https://github.com/eProsima/Micro-XRCE-DDS-Agent.git
+```
+
+Build and install:
+
+```bash
+cd Micro-XRCE-DDS-Agent
+mkdir build
+cd build
+
+cmake ..
+make
+sudo make install
+sudo ldconfig /usr/local/lib/
+```
+
+**Note:** Version `v2.4.3` is the version specified in the PX4 v1.17 documentation.
+
+## 5. Build the ROS 2 Workspace
+
+Navigate to the ROS 2 workspace:
+
+```bash
+cd ~/DronaAv/px4_ws
+```
+
+Source ROS 2 Humble manually:
+
+```bash
 source /opt/ros/humble/setup.bash
 ```
 
 Build the workspace:
 
-``` bash
-cd ~/DronaAv
-
-colcon build --symlink-install
+```bash
+colcon build
 ```
 
-Then source the workspace:
+Source the workspace:
 
-``` bash
+```bash
 source install/setup.bash
 ```
 
+## 6. Install QGroundControl
 
-## 4. Launch
+Download **QGroundControl v5.0.8**:
 
-After building and sourcing the workspace:
+[Download QGroundControl v5.0.8 (AppImage)](https://github.com/mavlink/qgroundcontrol/releases/download/v5.0.8/QGroundControl-x86_64.AppImage)
 
-``` bash
-ros2 launch drone_sim x3_sim.launch.py
-```
+Move the downloaded AppImage into the `DronaAv` repository directory.
 
-The launch file starts Gazebo with the X3-only world, configures the
-local model resource path, and starts the ROS--Gazebo bridge for the
-velocity command topic.
+Navigate to the repository directory:
 
-## 5. Control the drone
-
-
-
-With the launch file running, open another terminal:
-
-``` bash
-source /opt/ros/humble/setup.bash
-source ~/DronaAv/install/setup.bash
-```
-
-Publish a vertical velocity command:
-
-``` bash
-ros2 topic pub --once /X3/gazebo/command/twist \
-  geometry_msgs/msg/Twist \
-  "{linear: {z: 0.5}}"
-```
-
-For a forward velocity command:
-
-``` bash
-ros2 topic pub --once /X3/gazebo/command/twist \
-  geometry_msgs/msg/Twist \
-  "{linear: {x: 0.5}}"
-```
-
-`geometry_msgs/msg/Twist` contains linear and angular velocity fields.
-Axis interpretation and command behavior depend on the Gazebo plugin
-configuration.
-
-
-## 6. Troubleshooting
-
-### Gazebo cannot find `model://X3`
-
-Check that the model assets exist:
-
-``` bash
-ls ~/DronaAv/src/drone_sim/models/X3
-```
-
-The directory should contain `model.config`, `model.sdf`, and the model
-assets, including `meshes/`.
-
-The launch file sets `GZ_SIM_RESOURCE_PATH` to include the package's
-`models` directory. For a manual Gazebo launch, set it yourself:
-
-``` bash
-export GZ_SIM_RESOURCE_PATH=$HOME/DronaAv/src/drone_sim/models:$GZ_SIM_RESOURCE_PATH
-```
-
-### No subscriber on the velocity command topic
-
-Check that Gazebo is running and that the multicopter control plugin
-loaded:
-
-``` bash
-gz topic -i -t /X3/gazebo/command/twist
-```
-
-The topic should show a subscriber with message type `gz.msgs.Twist`.
-
-### ROS 2 cannot find `ros_gz_bridge`
-
-Source ROS 2 and check the bridge installation:
-
-``` bash
-source /opt/ros/humble/setup.bash
-ros2 pkg executables ros_gz_bridge
-```
-
-### `ModuleNotFoundError: catkin_pkg` during build
-
-Deactivate Conda, source ROS 2, remove stale build outputs, and rebuild:
-
-``` bash
-conda deactivate
-source /opt/ros/humble/setup.bash
-
+```bash
 cd ~/DronaAv
-rm -rf build install log
+```
 
-colcon build --symlink-install \
-  --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
+Make the AppImage executable:
+
+```bash
+chmod +x ./QGroundControl-x86_64.AppImage
+```
+
+Install the required dependencies:
+
+```bash
+sudo apt update
+
+sudo apt install -y \
+    libfuse2 \
+    libxcb-xinerama0 \
+    libxkbcommon-x11-0 \
+    libxcb-cursor0 \
+    gstreamer1.0-plugins-bad \
+    gstreamer1.0-libav \
+    gstreamer1.0-gl
+```
+
+## 7. Run the Simulation and Offboard Controller
+
+Once all the dependencies and workspaces are built, follow the terminal setup below.
+
+### Terminal 1: Start the Micro XRCE-DDS Agent
+
+```bash
+MicroXRCEAgent udp4 -p 8888
+```
+
+The PX4 simulator automatically starts its uXRCE-DDS client and connects to the agent on UDP port `8888` on localhost.
+
+No additional client setup is required.
+
+### Terminal 2: Start QGroundControl
+
+Navigate to the repository directory:
+
+```bash
+cd ~/DronaAv
+```
+
+Launch QGroundControl:
+
+```bash
+./QGroundControl-x86_64.AppImage
+```
+
+### Terminal 3: Start PX4 and Gazebo
+
+Navigate to the PX4 directory:
+
+```bash
+cd ~/DronaAv/PX4-Autopilot
+```
+
+Start the simulation:
+
+```bash
+make px4_sitl gz_x500
+```
+
+The Micro XRCE-DDS Agent terminal should now start printing topic-creation messages as the connection is established.
+
+### Terminal 4: Start the Roll-Pitch-Yaw-Throttle Offboard Controller
+
+The `rpyt_offboard.py` script is already provided in the repository root.
+
+Navigate to the repository directory and run:
+
+```bash
+cd ~/DronaAv
+python3 rpyt_offboard.py
+```
+
+The script follows PX4's offboard control requirements:
+
+- **Setpoint streaming:** PX4 requires a continuous setpoint stream for at least one second before arming in offboard mode or switching to it. If the stream drops below 2 Hz, PX4 exits offboard mode. The script streams setpoints at 20 Hz and switches to offboard mode after 1.5 seconds.
+- **Command format:** Attitude commands are sent as a quaternion along with a `thrust_body` value normalized to `[-1, 1]` in the body FRD (Forward-Right-Down) frame.
+- **Angle conversion:** The script automatically converts the specified roll, pitch, and yaw angles into a quaternion.
+
+The controller arms the drone with throttle initially set to `0`.
+
+### Terminal 5: Send Control Commands
+
+Use another terminal to adjust the drone's throttle and attitude through ROS 2 parameters.
+
+First, source ROS 2 and the workspace:
+
+```bash
+source /opt/ros/humble/setup.bash
+source ~/DronaAv/px4_ws/install/setup.bash
+```
+
+**Increase throttle to lift off:**
+
+```bash
+ros2 param set /rpyt_controller throttle 0.6
+```
+
+**Adjust pitch:**
+
+```bash
+ros2 param set /rpyt_controller pitch_deg -5.0
+```
+
+**Adjust yaw:**
+
+```bash
+ros2 param set /rpyt_controller yaw_deg 90.0
+```
+
+You can change these parameters while the controller is running.
+
+**Important:** Use floating-point values (e.g., `0.6` instead of `1`) when setting parameters. ROS 2 parameter types must match the types declared by the controller.
+
+---
+
+## Repository Structure
+
+After completing the setup, the directory structure should look approximately like this:
+
+```text
+DronaAv/
+│
+├── PX4-Autopilot/
+│
+├── Micro-XRCE-DDS-Agent/
+│
+├── px4_ws/
+│   ├── src/
+│   ├── build/
+│   ├── install/
+│   └── log/
+│
+├── QGroundControl-x86_64.AppImage
+│
+└── rpyt_offboard.py
 ```
