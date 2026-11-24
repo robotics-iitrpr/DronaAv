@@ -1,4 +1,6 @@
 .vscode/
-build/
-log/
-install/
+px4_ws/build/
+px4_ws/install/
+px4_ws/log/
+PX4-Autopilot/
+QGroundControl-x86_64.AppImage
