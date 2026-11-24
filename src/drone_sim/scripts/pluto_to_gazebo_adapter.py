@@ -24,7 +24,7 @@ class PlutoToGazeboAdapter(Node):
         super().__init__('pluto_to_gazebo_adapter')
 
         self.declare_parameter('num_drones', 4)
-        self.num_drones = self.get_parameter('num_drones').value
+        self.num_drones = max(10, int(self.get_parameter('num_drones').value))
 
         self.gz_publishers = {}
         for i in range(self.num_drones):
@@ -66,13 +66,18 @@ class PlutoToGazeboAdapter(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = PlutoToGazeboAdapter()
+    ext_exc = getattr(rclpy.executors, 'ExternalShutdownException', KeyboardInterrupt)
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ext_exc):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        try:
+            if rclpy.ok():
+                rclpy.shutdown()
+        except Exception:
+            pass
 
 
 if __name__ == '__main__':

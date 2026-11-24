@@ -267,136 +267,14 @@ def build_drone_model_xml(drone_idx: int, x: float, y: float, marker_size: float
     </model>"""
 
 
-def build_world_sdf(num_drones: int, ceiling_height: float, marker_size: float) -> str:
+def build_world_sdf(num_drones: int, ceiling_height: float, marker_size: float, single_cam: bool = False) -> str:
     spawns = get_scattered_spawns(num_drones)
     drones_xml = '\n'.join(
         build_drone_model_xml(i, x, y, marker_size) for i, (x, y) in enumerate(spawns)
     )
     tbar_z = ceiling_height + 0.035
 
-    return f"""<?xml version="1.0" ?>
-<sdf version="1.6">
-  <world name="multicopter">
-    <physics name="4ms" type="ignored">
-      <max_step_size>0.004</max_step_size>
-      <real_time_factor>1.0</real_time_factor>
-    </physics>
-    <plugin
-      filename="gz-sim-physics-system"
-      name="gz::sim::systems::Physics">
-    </plugin>
-    <plugin
-      filename="gz-sim-scene-broadcaster-system"
-      name="gz::sim::systems::SceneBroadcaster">
-    </plugin>
-    <plugin
-      filename="gz-sim-user-commands-system"
-      name="gz::sim::systems::UserCommands">
-    </plugin>
-    <plugin
-      filename="gz-sim-sensors-system"
-      name="gz::sim::systems::Sensors">
-      <render_engine>ogre2</render_engine>
-    </plugin>
-
-    <light type="directional" name="sun">
-      <cast_shadows>false</cast_shadows>
-      <pose>0 0 10 0 0 0</pose>
-      <diffuse>0.8 0.8 0.8 1</diffuse>
-      <specular>0.2 0.2 0.2 1</specular>
-      <attenuation>
-        <range>1000</range>
-        <constant>0.9</constant>
-        <linear>0.01</linear>
-        <quadratic>0.001</quadratic>
-      </attenuation>
-      <direction>-0.5 0.1 -0.9</direction>
-    </light>
-
-    <model name="ground_plane">
-      <static>true</static>
-      <link name="link">
-        <collision name="collision">
-          <geometry>
-            <plane>
-              <normal>0 0 1</normal>
-              <size>100 100</size>
-            </plane>
-          </geometry>
-        </collision>
-        <visual name="visual">
-          <geometry>
-            <plane>
-              <normal>0 0 1</normal>
-              <size>100 100</size>
-            </plane>
-          </geometry>
-          <material>
-            <ambient>0.75 0.75 0.75 1</ambient>
-            <diffuse>0.75 0.75 0.75 1</diffuse>
-            <specular>0.1 0.1 0.1 1</specular>
-          </material>
-        </visual>
-      </link>
-    </model>
-
-    <!-- Single-Mount 56 cm Central Ceiling T-Bar Bracket at 10 ft (Z={ceiling_height:.3f}m) -->
-    <model name="ceiling_tbar_mount">
-      <static>true</static>
-      <pose>0 0 {tbar_z:.3f} 0 0 0</pose>
-      <link name="mount_link">
-        <visual name="tbar_crossbeam">
-          <cast_shadows>false</cast_shadows>
-          <geometry>
-            <box>
-              <size>0.64 0.05 0.025</size>
-            </box>
-          </geometry>
-          <material>
-            <ambient>0.12 0.14 0.18 1</ambient>
-            <diffuse>0.18 0.20 0.24 1</diffuse>
-          </material>
-        </visual>
-      </link>
-    </model>
-
-    <!-- Center Overhead Camera on Single Ceiling Mount Looking Straight Down (-Z) -->
-    <model name="overhead_camera">
-      <static>true</static>
-      <pose>0 0 {ceiling_height:.3f} 0 1.5707963267948966 0</pose>
-      <link name="camera_link">
-        <visual name="camera_housing">
-          <geometry>
-            <box>
-              <size>0.06 0.10 0.10</size>
-            </box>
-          </geometry>
-          <material>
-            <ambient>0.15 0.15 0.15 1</ambient>
-            <diffuse>0.2 0.2 0.2 1</diffuse>
-          </material>
-        </visual>
-        <sensor name="overhead_cam" type="camera">
-          <always_on>1</always_on>
-          <update_rate>12.5</update_rate>
-          <visualize>false</visualize>
-          <topic>/overhead_camera/image_raw</topic>
-          <camera>
-            <horizontal_fov>1.28</horizontal_fov>
-            <image>
-              <width>1280</width>
-              <height>1280</height>
-              <format>R8G8B8</format>
-            </image>
-            <clip>
-              <near>0.1</near>
-              <far>15.0</far>
-            </clip>
-          </camera>
-        </sensor>
-      </link>
-    </model>
-
+    side_cams_xml = '' if single_cam else f"""
     <!-- East Stereo Camera on Single 56 cm Central T-Bar Mount (+0.28m X, Looking Straight Down) -->
     <model name="side_camera_east">
       <static>true</static>
@@ -469,7 +347,175 @@ def build_world_sdf(num_drones: int, ceiling_height: float, marker_size: float) 
           </camera>
         </sensor>
       </link>
+    </model>"""
+
+    return f"""<?xml version="1.0" ?>
+<sdf version="1.6">
+  <world name="multicopter">
+    <physics name="4ms" type="ignored">
+      <max_step_size>0.004</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+    <plugin
+      filename="gz-sim-physics-system"
+      name="gz::sim::systems::Physics">
+    </plugin>
+    <plugin
+      filename="gz-sim-scene-broadcaster-system"
+      name="gz::sim::systems::SceneBroadcaster">
+    </plugin>
+    <plugin
+      filename="gz-sim-user-commands-system"
+      name="gz::sim::systems::UserCommands">
+    </plugin>
+    <plugin
+      filename="gz-sim-sensors-system"
+      name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+
+    <light type="directional" name="sun">
+      <cast_shadows>false</cast_shadows>
+      <pose>0 0 10 0 0 0</pose>
+      <diffuse>0.8 0.8 0.8 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <attenuation>
+        <range>1000</range>
+        <constant>0.9</constant>
+        <linear>0.01</linear>
+        <quadratic>0.001</quadratic>
+      </attenuation>
+      <direction>-0.5 0.1 -0.9</direction>
+    </light>
+
+    <model name="ground_plane">
+      <static>true</static>
+      <link name="link">
+        <collision name="collision">
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>100 100</size>
+            </plane>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>100 100</size>
+            </plane>
+          </geometry>
+          <material>
+            <ambient>0.75 0.75 0.75 1</ambient>
+            <diffuse>0.75 0.75 0.75 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
     </model>
+
+    <!-- 3.0m x 3.0m Arena Perimeter Boundary Markings (Collision-Free) -->
+    <model name="arena_boundary">
+      <static>true</static>
+      <pose>0 0 0.0015 0 0 0</pose>
+      <link name="border_link">
+        <visual name="border_north">
+          <pose>1.50 0 0 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.035 3.035 0.001</size></box></geometry>
+          <material>
+            <ambient>0.12 0.55 0.78 1</ambient>
+            <diffuse>0.15 0.65 0.90 1</diffuse>
+          </material>
+        </visual>
+        <visual name="border_south">
+          <pose>-1.50 0 0 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry><box><size>0.035 3.035 0.001</size></box></geometry>
+          <material>
+            <ambient>0.12 0.55 0.78 1</ambient>
+            <diffuse>0.15 0.65 0.90 1</diffuse>
+          </material>
+        </visual>
+        <visual name="border_east">
+          <pose>0 -1.50 0 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry><box><size>3.035 0.035 0.001</size></box></geometry>
+          <material>
+            <ambient>0.12 0.55 0.78 1</ambient>
+            <diffuse>0.15 0.65 0.90 1</diffuse>
+          </material>
+        </visual>
+        <visual name="border_west">
+          <pose>0 1.50 0 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry><box><size>3.035 0.035 0.001</size></box></geometry>
+          <material>
+            <ambient>0.12 0.55 0.78 1</ambient>
+            <diffuse>0.15 0.65 0.90 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Single-Mount 56 cm Central Ceiling T-Bar Bracket at 10 ft (Z={ceiling_height:.3f}m) -->
+    <model name="ceiling_tbar_mount">
+      <static>true</static>
+      <pose>0 0 {tbar_z:.3f} 0 0 0</pose>
+      <link name="mount_link">
+        <visual name="tbar_crossbeam">
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.64 0.05 0.025</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.12 0.14 0.18 1</ambient>
+            <diffuse>0.18 0.20 0.24 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Center Overhead Camera on Single Ceiling Mount Looking Straight Down (-Z) -->
+    <model name="overhead_camera">
+      <static>true</static>
+      <pose>0 0 {ceiling_height:.3f} 0 1.5707963267948966 0</pose>
+      <link name="camera_link">
+        <visual name="camera_housing">
+          <geometry>
+            <box>
+              <size>0.06 0.10 0.10</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.15 0.15 0.15 1</ambient>
+            <diffuse>0.2 0.2 0.2 1</diffuse>
+          </material>
+        </visual>
+        <sensor name="overhead_cam" type="camera">
+          <always_on>1</always_on>
+          <update_rate>12.5</update_rate>
+          <visualize>false</visualize>
+          <topic>/overhead_camera/image_raw</topic>
+          <camera>
+            <horizontal_fov>1.28</horizontal_fov>
+            <image>
+              <width>1280</width>
+              <height>1280</height>
+              <format>R8G8B8</format>
+            </image>
+            <clip>
+              <near>0.1</near>
+              <far>15.0</far>
+            </clip>
+          </camera>
+        </sensor>
+      </link>
+    </model>
+{side_cams_xml}
 
 {drones_xml}
 
@@ -485,10 +531,13 @@ def main():
     parser.add_argument('--output', type=Path, default=default_out, help='Output SDF path')
     parser.add_argument('--ceiling-height', type=float, default=3.048, help='Ceiling camera height in meters')
     parser.add_argument('--marker-size', type=float, default=0.070, help='Top ArUco black border size in meters')
+    parser.add_argument('--single-cam', action='store_true', help='Omit East/West stereo cameras for fast 1-cam mode')
     args = parser.parse_args()
 
     n_drones = max(1, min(10, int(args.num_drones)))
-    sdf_text = build_world_sdf(n_drones, float(args.ceiling_height), float(args.marker_size))
+    sdf_text = build_world_sdf(
+        n_drones, float(args.ceiling_height), float(args.marker_size), single_cam=bool(args.single_cam)
+    )
     ET.fromstring(sdf_text)  # Validate well-formed XML
 
     args.output.parent.mkdir(parents=True, exist_ok=True)

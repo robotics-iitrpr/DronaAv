@@ -14,10 +14,11 @@ Features:
 """
 
 import math
+import os
 import time
 import rclpy
 from rclpy.node import Node
-from std_msgs.msg import Empty, String
+from std_msgs.msg import Empty, Int32, String
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import Point, Vector3, Quaternion
 
@@ -97,15 +98,21 @@ class VirtualStructureGenerator(Node):
         self.declare_parameter('z_hover', 1.0)            # Nominal hover altitude (m)
         self.declare_parameter('wave_amplitude', 0.22)    # Vertical wave amplitude (m)
         self.declare_parameter('wave_freq', 0.16)         # Vertical wave frequency (Hz)
-        self.declare_parameter('t_takeoff', 4.5)          # Stage 1: vertical takeoff duration (s)
-        self.declare_parameter('t_formation', 5.0)        # Stage 2: formation convergence duration (s)
-        self.declare_parameter('t_settle', 2.0)           # Stage 3: formation hold/settle duration (s)
-        self.declare_parameter('t_land', 4.0)             # Safe landing duration (s)
+        self.declare_parameter('t_takeoff', 3.5)          # Stage 1: vertical takeoff duration (s)
+        self.declare_parameter('t_formation', 4.2)        # Stage 2: formation convergence duration (s)
+        self.declare_parameter('t_settle', 1.3)           # Stage 3: formation hold/settle duration (s)
+        self.declare_parameter('t_land', 3.5)             # Safe landing duration (s)
         self.declare_parameter('publish_rate', 25.0)      # Trajectory update rate (Hz)
         self.declare_parameter('auto_discover_drones', True)
         self.declare_parameter('discovery_timeout_s', 1.5)
+        self.declare_parameter('max_init_z_m', 0.50)
+        self.declare_parameter(
+            'hold_until_command',
+            os.environ.get('HOLD_UNTIL_COMMAND', 'false').lower() in ('true', '1', 'yes'),
+        )
 
-        self.num_drones = max(1, int(self.get_parameter('num_drones').value))
+        self.num_drones = max(1, min(10, int(self.get_parameter('num_drones').value)))
+        self.max_drones = 10
         self.task_mode = self.get_parameter('task_mode').value
         self.spacing = float(self.get_parameter('spacing').value)
         self.line_travel_amp = float(self.get_parameter('line_travel_amp').value)
@@ -123,6 +130,9 @@ class VirtualStructureGenerator(Node):
         self.publish_rate = float(self.get_parameter('publish_rate').value)
         self.auto_discover_drones = bool(self.get_parameter('auto_discover_drones').value)
         self.discovery_timeout_s = float(self.get_parameter('discovery_timeout_s').value)
+        self.max_init_z_m = float(self.get_parameter('max_init_z_m').value)
+        self.hold_until_command = bool(self.get_parameter('hold_until_command').value)
+        self.operator_launch_approved = not self.hold_until_command
 
         self.omega = 2.0 * math.pi * self.wave_freq
         self.omega_travel = 2.0 * math.pi * self.line_travel_freq
@@ -138,7 +148,7 @@ class VirtualStructureGenerator(Node):
         self.target_y = {}
         self.target_theta0 = {}
         self.target_phase = {}
-        self.convergence_z_lanes = {i: 0.0 for i in range(self.num_drones)}
+        self.convergence_z_lanes = {i: 0.0 for i in range(self.max_drones)}
         self.initialized_swarm = False
         self.current_stage = None
         self.start_sim_time = None
@@ -149,18 +159,20 @@ class VirtualStructureGenerator(Node):
         self.first_detect_wall_time = None
         self.anchor_sim_time = None
         self.anchor_wall_time = None
-        self.est_rtf = 0.5
+        self.est_rtf = 0.85
         self.last_eval_sim_time = 0.0
         self.ignore_odom_until_wall = 0.0
         self.last_status_pub_mono = 0.0
 
         self.create_subscription(Empty, '/swarm/reset', self.reset_cb, 10)
+        self.create_subscription(Empty, '/swarm/emergency_stop', self.estop_cb, 10)
         self.create_subscription(String, '/swarm/set_task', self.set_task_cb, 10)
+        self.create_subscription(Int32, '/swarm/set_num_drones', self.set_num_drones_cb, 10)
         self.status_pub = self.create_publisher(String, '/swarm/status_text', 10)
 
         self.odom_subs = {}
         self.publishers_dict = {}
-        for i in range(self.num_drones):
+        for i in range(self.max_drones):
             self.odom_subs[i] = self.create_subscription(
                 Odometry,
                 f'/aruco/drone_{i}/odometry',
@@ -175,10 +187,18 @@ class VirtualStructureGenerator(Node):
 
         self.timer = self.create_timer(1.0 / self.publish_rate, self.timer_callback)
         self.get_logger().info(
-            f'Virtual Structure Node started (task={self.task_mode}, max_drones={self.num_drones}, '
+            f'Virtual Structure Node started (task={self.task_mode}, drones={self.num_drones}/{self.max_drones}, '
             f'line_travel_amp={self.line_travel_amp:.2f}m, auto_discover={self.auto_discover_drones}). '
             'Waiting for 10ft Overhead ArUco detections...'
         )
+
+    def set_num_drones_cb(self, msg: Int32):
+        new_n = max(1, min(self.max_drones, int(msg.data)))
+        if new_n == self.num_drones:
+            return
+        self.num_drones = new_n
+        self.reset_cb(Empty())
+        self.get_logger().info(f'Updated planned swarm drone count via GUI: N={self.num_drones}')
 
     def reset_cb(self, _msg: Empty):
         self.initial_poses.clear()
@@ -191,7 +211,7 @@ class VirtualStructureGenerator(Node):
         self.target_y.clear()
         self.target_theta0.clear()
         self.target_phase.clear()
-        self.convergence_z_lanes = {i: 0.0 for i in range(self.num_drones)}
+        self.convergence_z_lanes = {i: 0.0 for i in range(self.max_drones)}
         self.initialized_swarm = False
         self.current_stage = None
         self.start_sim_time = None
@@ -201,13 +221,19 @@ class VirtualStructureGenerator(Node):
         self.first_detect_wall_time = None
         self.anchor_sim_time = None
         self.anchor_wall_time = None
-        self.est_rtf = 0.5
+        self.est_rtf = 0.85
         self.last_eval_sim_time = 0.0
-        if self.task_mode == 'land':
+        self.operator_launch_approved = not self.hold_until_command
+        if self.task_mode in ('land', 'estop'):
             self.task_mode = 'line_wave'
         self.ignore_odom_until_wall = time.time() + 0.55
         self._publish_status_text('RESET: Waiting for ArUco ground settle...')
         self.get_logger().info('Swarm Reset received! Waiting 0.55s for ground settle before re-capturing scattered poses...')
+
+    def estop_cb(self, _msg: Empty):
+        self.task_mode = 'estop'
+        self.current_stage = None
+        self._log_stage_transition('EMERGENCY STOP (DISARMED)', 'Immediate motor kill commanded!')
 
     def _get_current_sim_time(self) -> float:
         if self.latest_sim_time is None:
@@ -222,7 +248,10 @@ class VirtualStructureGenerator(Node):
 
         if not self.initialized_swarm or self.latest_sim_time is None:
             self.task_mode = req_mode
-            self.get_logger().info(f'Task mode pre-selected before init: {self.task_mode}')
+            if req_mode in ('line_wave', 'circle_wave'):
+                self.operator_launch_approved = True
+                self._try_initialize_swarm(time.monotonic())
+            self.get_logger().info(f'Task mode selected before launch: {self.task_mode}')
             return
 
         t_now = self._get_current_sim_time()
@@ -243,7 +272,7 @@ class VirtualStructureGenerator(Node):
             return
 
         was_grounded = (
-            self.task_mode == 'land'
+            self.task_mode in ('land', 'estop')
             and max(self.latest_poses.get(i, (0.0, 0.0, 0.0))[2] for i in ids) < 0.25
         )
 
@@ -270,6 +299,13 @@ class VirtualStructureGenerator(Node):
 
     def _try_initialize_swarm(self, now_mono: float):
         if self.initialized_swarm or self.latest_sim_time is None or not self.initial_poses:
+            return
+        if not self.operator_launch_approved:
+            if (now_mono - self.last_status_pub_mono) > 0.5:
+                self._publish_status_text(
+                    f'STANDBY: {len(self.initial_poses)}/{self.num_drones} READY ON PAD (Click Task 1/2)'
+                )
+                self.last_status_pub_mono = now_mono
             return
         if self.first_detect_sim_time is None:
             self.first_detect_sim_time = self.latest_sim_time
@@ -318,19 +354,22 @@ class VirtualStructureGenerator(Node):
                     dt_w = now_mono - self.anchor_wall_time
                     if 0.01 < dt_w < 1.0 and 0.005 < dt_s < 0.5:
                         inst_rtf = min(1.15, max(0.15, dt_s / dt_w))
-                        self.est_rtf = 0.8 * self.est_rtf + 0.2 * inst_rtf
+                        self.est_rtf = 0.65 * self.est_rtf + 0.35 * inst_rtf
                 self.anchor_sim_time = t_sim
                 self.anchor_wall_time = now_mono
 
         self.latest_poses[drone_idx] = (p.x, p.y, p.z)
 
-        if drone_idx not in self.initial_poses and p.z < 0.35:
-            self.initial_poses[drone_idx] = (p.x, p.y, max(0.03, p.z))
-            self.stage2_start_z[drone_idx] = self.z_hover
-            if self.first_detect_sim_time is None and self.latest_sim_time is not None:
-                self.first_detect_sim_time = self.latest_sim_time
-            if self.first_detect_wall_time is None:
-                self.first_detect_wall_time = now_mono
+        if not self.initialized_swarm and p.z < self.max_init_z_m:
+            is_new = drone_idx not in self.initial_poses
+            if is_new or not self.operator_launch_approved:
+                self.initial_poses[drone_idx] = (p.x, p.y, max(0.03, p.z))
+                self.stage2_start_z[drone_idx] = self.z_hover
+            if is_new:
+                if self.first_detect_sim_time is None and self.latest_sim_time is not None:
+                    self.first_detect_sim_time = self.latest_sim_time
+                if self.first_detect_wall_time is None:
+                    self.first_detect_wall_time = now_mono
             self._try_initialize_swarm(now_mono)
 
     def _solve_optimal_assignment(self, starts_xy, targets_xy):
@@ -517,17 +556,26 @@ class VirtualStructureGenerator(Node):
             return x_form, y_form, self.z_hover, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
 
         t_in_wave = t - t3_end
-        t_ramp = 2.5
-        ramp_scale = min(1.0, t_in_wave / t_ramp)
-        dramp_dt = (1.0 / t_ramp) if t_in_wave < t_ramp else 0.0
+        t_ramp = 2.0
+        if t_in_wave < t_ramp:
+            u_r = max(0.0, t_in_wave / t_ramp)
+            ramp_scale, ds_r, d2s_r = quintic_scaling(u_r)
+            dramp_dt = ds_r / t_ramp
+            d2ramp_dt2 = d2s_r / (t_ramp ** 2)
+        else:
+            u_r = 1.0
+            ramp_scale, dramp_dt, d2ramp_dt2 = 1.0, 0.0, 0.0
 
         phase = self.omega * t_in_wave - phase_i
-        z_des = self.z_hover + ramp_scale * self.wave_amplitude * math.sin(phase)
+        sin_p = math.sin(phase)
+        cos_p = math.cos(phase)
+        z_des = self.z_hover + ramp_scale * self.wave_amplitude * sin_p
         vz_des = self.wave_amplitude * (
-            dramp_dt * math.sin(phase) + ramp_scale * self.omega * math.cos(phase)
+            dramp_dt * sin_p + ramp_scale * self.omega * cos_p
         )
         az_des = self.wave_amplitude * (
-            2.0 * dramp_dt * self.omega * math.cos(phase) - ramp_scale * (self.omega ** 2) * math.sin(phase)
+            (d2ramp_dt2 - ramp_scale * (self.omega ** 2)) * sin_p
+            + 2.0 * dramp_dt * self.omega * cos_p
         )
 
         if mode_name == 'circle_wave':
@@ -536,9 +584,10 @@ class VirtualStructureGenerator(Node):
             theta_dot = ramp_scale * self.circle_omega
             theta_ddot = dramp_dt * self.circle_omega
             if t_in_wave < t_ramp:
-                theta_i = theta0 + (0.5 * self.circle_omega / t_ramp) * (t_in_wave ** 2)
+                int_ramp = t_ramp * (2.5 * (u_r ** 4) - 3.0 * (u_r ** 5) + (u_r ** 6))
+                theta_i = theta0 + self.circle_omega * int_ramp
             else:
-                theta_i = theta0 + 0.5 * self.circle_omega * t_ramp + self.circle_omega * (t_in_wave - t_ramp)
+                theta_i = theta0 + self.circle_omega * (0.5 * t_ramp + (t_in_wave - t_ramp))
             x_des = self.eff_circle_radius * math.cos(theta_i)
             y_des = self.eff_circle_radius * math.sin(theta_i)
             vx_des = -self.eff_circle_radius * theta_dot * math.sin(theta_i)
@@ -639,7 +688,7 @@ class VirtualStructureGenerator(Node):
             raw_interp = self.anchor_sim_time + max(0.0, now_mono - self.anchor_wall_time) * self.est_rtf
             t_sim_smooth = max(
                 self.last_eval_sim_time,
-                min(self.anchor_sim_time + 0.085, raw_interp),
+                min(self.anchor_sim_time + 0.090, raw_interp),
             )
         else:
             t_sim_smooth = max(self.last_eval_sim_time, self.latest_sim_time)
@@ -647,6 +696,14 @@ class VirtualStructureGenerator(Node):
 
         stamp_out = self.latest_stamp_msg if self.latest_stamp_msg is not None else self.get_clock().now().to_msg()
         ids = self.active_drones if self.active_drones else list(range(self.num_drones))
+
+        # Instant Emergency Stop Mode
+        if self.task_mode == 'estop':
+            self._log_stage_transition('EMERGENCY STOP (DISARMED)', 'Motors immediately disarmed')
+            for i in ids:
+                lx0, ly0, _ = self.latest_poses.get(i, self.last_cmd_poses.get(i, (0.0, 0.0, 0.03)))
+                self._publish_desired(i, stamp_out, lx0, ly0, 0.030, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+            return
 
         # Safe Landing Mode
         if self.task_mode == 'land' and self.land_start_sim_time is not None:
@@ -735,13 +792,18 @@ class VirtualStructureGenerator(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = VirtualStructureGenerator()
+    ext_exc = getattr(rclpy.executors, 'ExternalShutdownException', KeyboardInterrupt)
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ext_exc):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        try:
+            if rclpy.ok():
+                rclpy.shutdown()
+        except Exception:
+            pass
 
 
 if __name__ == '__main__':

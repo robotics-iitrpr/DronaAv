@@ -22,10 +22,17 @@ RUN printf '#!/bin/bash\n\
 set -e\n\
 source /opt/ros/humble/setup.bash\n\
 source /ros2_ws/install/setup.bash\n\
-ros2 run drone_sim aruco_vision_localizer.py --ros-args -p show_gui:=false -p ceiling_height_m:=2.743 -p marker_size_m:=0.070 -p use_multi_cam:=false &\n\
-ros2 run drone_sim virtual_structure_generator.py &\n\
-ros2 run drone_sim pluto_drift_controller.py &\n\
-ros2 run drone_sim web_camera_hud_server.py --ros-args -p port:=8080 &\n\
+N_DRONES="${NUM_DRONES:-4}"\n\
+CEIL_H="${CEILING_HEIGHT_M:-2.743}"\n\
+MK_SZ="${MARKER_SIZE_M:-0.070}"\n\
+MULTI_CAM="${USE_MULTI_CAM:-false}"\n\
+WEB_PORT="${PORT:-8080}"\n\
+HOLD_CMD="${HOLD_UNTIL_COMMAND:-true}"\n\
+ros2 run drone_sim aruco_vision_localizer.py --ros-args -p num_drones:="${N_DRONES}" -p show_gui:=false -p ceiling_height_m:="${CEIL_H}" -p marker_size_m:="${MK_SZ}" -p use_multi_cam:="${MULTI_CAM}" &\n\
+ros2 run drone_sim virtual_structure_generator.py --ros-args -p num_drones:="${N_DRONES}" -p hold_until_command:="${HOLD_CMD}" &\n\
+ros2 run drone_sim pluto_drift_controller.py --ros-args -p num_drones:="${N_DRONES}" &\n\
+ros2 run drone_sim pluto_hardware_bridge.py --ros-args -p num_drones:="${N_DRONES}" &\n\
+ros2 run drone_sim web_camera_hud_server.py --ros-args -p port:="${WEB_PORT}" -p num_drones:="${N_DRONES}" -p marker_size_m:="${MK_SZ}" -p ceiling_height_m:="${CEIL_H}" &\n\
 wait\n' > /ros2_ws/entrypoint.sh && chmod +x /ros2_ws/entrypoint.sh
 
 EXPOSE 8080

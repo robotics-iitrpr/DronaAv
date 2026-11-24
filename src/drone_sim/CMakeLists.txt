@@ -30,6 +30,8 @@ install(
   scripts/pluto_to_gazebo_adapter.py
   scripts/aruco_vision_localizer.py
   scripts/web_camera_hud_server.py
+  scripts/pluto_hardware_bridge.py
+  scripts/evaluate_rubric_metrics.py
   scripts/generate_aruco_pdf.py
   scripts/generate_swarm_world.py
   DESTINATION lib/${PROJECT_NAME}
