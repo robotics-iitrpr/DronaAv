@@ -1,86 +1,86 @@
-# 4-Drone Circular Wave Formation
+# Multi-Drone Circular Rotating Wave Module (`circular_motion`)
 
-ROS 2 trajectory generator, pre-flight validator, and mock odometry bridge for the 4-drone circular rotating wave formation.
+ROS 2 Jazzy trajectory generator, dual-camera overhead ArUco localization + live HUD bridge, and offline pre-flight validator for a scalable multi-quadrotor **Circular Rotating Wave** formation (`X3_1` to `X3_N`, default `N = 4`).
 
-## Overview
+---
 
-- **Drones:** 4 (`X3_1`, `X3_2`, `X3_3`, `X3_4`)
-- **Subscribed Topics:** `/X3_1/odometry` to `/X3_4/odometry` (`nav_msgs/msg/Odometry` at 30 Hz)
-- **Published Topics (50 Hz):**
-  - `/X3_i/target_pose` (`geometry_msgs/msg/PoseStamped` with `header.stamp` and `frame_id = 'world'`)
-  - `/X3_i/cmd_vel` (`geometry_msgs/msg/Twist` feedforward velocity)
-- **State Machine:** `WAITING_ODOM -> TAKEOFF -> ALIGN_CIRCLE -> CIRCULAR_WAVE -> LAND`
+## Key Features
 
-## Trajectory Logic (4 Drones)
+1. **Decoupled Orbital + Vertical Wave Kinematics (`50 Hz`):**
+   - Planar orbital rotation (`theta_k(t) = phi_orb(t) + k * (2*pi/N)`) decoupled from vertical travelling sine wave oscillation (`z_k(t) = z_base + alpha(t) * A * sin(phi_wave(t) - k * (2*pi/N))`), with exact analytical feedforward velocities on `/<ns>/cmd_vel` and EKF-ready time-stamped world poses on `/<ns>/target_pose`.
+   - Incremental phase integration (`phi += omega_eff * dt`) prevents discontinuous jumps after any safety hold.
+2. **5-Stage Minimum-Jerk Finite State Machine:**
+   - `WAITING_ODOM -> TAKEOFF -> ALIGN_CIRCLE -> CIRCULAR_WAVE -> LAND` (`-> COMPLETED`).
+   - Uses 5th-order minimum-jerk splines (`10*tau^3 - 15*tau^4 + 6*tau^5`) for smooth transitions and symmetric quintic wave ramp-in and ramp-out envelopes.
+3. **Non-Crossing Optimal Circular Slot Assignment:**
+   - Sorts vehicles counterclockwise around the locked ground centroid `(x_c, y_c)` and selects the cyclic slot shift minimizing total squared chord travel to perimeter targets, preventing trajectory crossings from arbitrary or randomized spawns.
+4. **Dual-Mode Localization & Interactive Live HUD (`aruco_odometry_bridge.py`):**
+   - **Standalone Mock Mode:** Publishes `/<ns>/odometry` and `/<ns>/pose` at `30 Hz` with active timestamps, realistic diagonal 6x6 covariances, and first-order target responder physics for offline testing without Gazebo.
+   - **Gazebo Overhead Vision + HUD Mode:** Fuses dual 10 ft (`3.048 m`) overhead camera detections using `SOLVEPNP_IPPE_SQUARE` onto `/<ns>/vision/odom` and displays a live OpenCV HUD with `[RESTART (R)]`, `[RANDOMIZE (N)]`, and `[LAND (L)]` controls.
+5. **Continuous Safety & Auto-Reset Recovery:**
+   - `250 ms` per-drone odometry watchdog, `0.40 m` 3D Euclidean collision freeze, `10 ft` ceiling camera frustum check, `/swarm/reset` & `/swarm/land` topics, and automatic Gazebo `|<<` clock-rollback recovery.
 
-Each drone `i` in `{0, 1, 2, 3}` is spaced 90 degrees (`pi / 2` rad) apart around the formation center `(x_c, y_c)`:
+---
 
-- **Angle:** `theta_i(t) = omega_rot * t + i * (pi / 2)`
-- **Position:**
-  - `x_i(t) = x_c + R * cos(theta_i(t))`
-  - `y_i(t) = y_c + R * sin(theta_i(t))`
-  - `z_i(t) = z_0 + A * sin(omega_z * t - i * (pi / 2))`
-- **Feedforward Velocity:**
-  - `vx_i(t) = -R * omega_rot * sin(theta_i(t))`
-  - `vy_i(t) =  R * omega_rot * cos(theta_i(t))`
-  - `vz_i(t) =  A * omega_z * cos(omega_z * t - i * (pi / 2))`
+## Module Files
 
-## Default Parameters
+- `circular_structure_generator.py`: Main 50 Hz ROS 2 trajectory generator and safety state machine (registered executable: `circular_wave_generator`).
+- `aruco_odometry_bridge.py`: Mock odometry responder, dual-camera 6-DoF ArUco localizer, and interactive OpenCV HUD (registered executable: `aruco_odometry_bridge`).
+- `preflight_circular_wave_validator.py`: Offline NumPy/Matplotlib script verifying 3D separation (`>= 0.40 m`), velocity (`<= 1.50 m/s`), acceleration (`<= 2.00 m/s^2`), and arena frustum bounds; outputs `circular_wave_validation.png`.
+- `OVERVIEW_FOR_REVIEW.md`: Detailed architectural, mathematical, and control-law documentation.
 
-- `radius`: `0.80` m (fits within the 10 ft overhead camera FOV)
-- `z_base`: `1.30` m (center hover altitude)
-- `amplitude`: `0.30` m (vertical wave range from `1.00` m to `1.60` m)
-- `t_rot`: `12.0` s (full circle rotation period)
-- `t_wave`: `6.0` s (vertical sine wave period)
-- `rate_hz`: `50.0` Hz (control publishing rate)
-- `d_safe`: `0.40` m (minimum safe distance between drones)
+---
 
-## Files
+## Process to Build & Run
 
-- `circular_structure_generator.py`: Main ROS 2 node running the state machine, trajectory generator, and safety checks.
-- `preflight_circular_wave_validator.py`: Offline NumPy/Matplotlib script to check velocity limits, verify inter-drone separation, and save 3D trajectory plots.
-- `aruco_odometry_bridge.py`: Mock odometry publisher to test the state machine without Gazebo.
+### 1. Build the Package
 
-## How to Run
+```bash
+cd ~/DronaAv
+source /opt/ros/jazzy/setup.bash
+colcon build --symlink-install --packages-select drone_sim
+source install/setup.bash
+```
 
-### 1. Run Offline Pre-Flight Validation
+### 2. Run Offline Pre-Flight Validation
+
 ```bash
 python3 src/drone_sim/circular_motion/preflight_circular_wave_validator.py
 ```
 
-### 2. Run with Gazebo Simulation
-Terminal 1 (Launch Simulation):
+### 3. Run 4-Drone Gazebo Simulation + Live HUD
+
+**Terminal 1 — Launch Gazebo Harmonic (4 Drones + Bridge + Controller + Live HUD):**
 ```bash
-colcon build --symlink-install
-source install/setup.bash
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 launch drone_sim x3_sim.launch.py
 ```
 
-Terminal 2 (Run Circular Wave Node):
+**Terminal 2 — Run Circular Wave Trajectory Generator:**
 ```bash
-source /opt/ros/jazzy/setup.bash
-python3 src/drone_sim/circular_motion/circular_structure_generator.py
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+ros2 run drone_sim circular_wave_generator
 ```
 
-### 3. Run Standalone (Without Gazebo)
-Terminal 1 (Start Mock Odometry):
+*(Optional Vision-Feedback Mode)* Add `localization:=vision` in Terminal 1 and `--ros-args -p localization_source:=vision` in Terminal 2 to close the loop purely on overhead ArUco vision.
+
+### 4. Run Standalone Offline Test (Without Gazebo)
+
+**Terminal 1 — Start Mock Odometry Bridge:**
 ```bash
-source /opt/ros/jazzy/setup.bash
-python3 src/drone_sim/circular_motion/aruco_odometry_bridge.py
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+ros2 run drone_sim aruco_odometry_bridge
 ```
 
-Terminal 2 (Start Circular Wave Node):
+**Terminal 2 — Start Circular Wave Generator:**
 ```bash
-source /opt/ros/jazzy/setup.bash
-python3 src/drone_sim/circular_motion/circular_structure_generator.py
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+ros2 run drone_sim circular_wave_generator
 ```
 
-Terminal 3 (Check Output Topics):
+**Terminal 3 — Verify 50 Hz Setpoints:**
 ```bash
-source /opt/ros/jazzy/setup.bash
-ros2 topic echo /X3_1/target_pose
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+ros2 topic hz /X3_1/target_pose
+ros2 topic echo /X3_1/cmd_vel --once
 ```
-
-### 4. Run with Custom Parameters
-```bash
-python3 src/drone

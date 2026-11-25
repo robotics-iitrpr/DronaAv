@@ -1,22 +1,49 @@
 #!/usr/bin/env python3
 """
-Inter IIT Tech Meet 15.0 - Drona Aviation Swarm Localization Bridge
-Converts OpenCV ArUco detections into ROS 2 Odometry & PoseStamped topics.
+Multi-Drone ArUco Vision Localizer, Standalone Mock Odometry Bridge & Live HUD.
+
+Supports three operational modes:
+  1. Standalone Mock Mode (default: use_mock:=True, use_gazebo_vision:=False)
+     Publishes synthetic ground / closed-loop responder odometry on /<ns>/odometry
+     and /<ns>/pose at 30 Hz with active timestamps and diagonal covariances for
+     offline state-machine testing without Gazebo.
+  2. Dual-Camera Gazebo Overhead ArUco Vision + Live HUD (use_gazebo_vision:=True)
+     Subscribes to dual 10 ft (3.048 m) overhead cameras (/overhead_camera/image,
+     /overhead_camera_2/image), fuses 6-DoF SOLVEPNP_IPPE_SQUARE ArUco detections
+     into /<ns>/vision/odom and /<ns>/pose, auto-detects Gazebo '|<<' world resets,
+     and renders an interactive OpenCV HUD with live target bullseyes, Z-wave graph,
+     and clickable [RESTART (R)], [RANDOMIZE (N)], and [LAND (L)] buttons.
+  3. Live Physical USB Overhead Camera Mode (use_mock:=False, use_gazebo_vision:=False)
 """
 
+from collections import deque
+from functools import partial
 import math
-import cv2
-import cv2.aruco as aruco
-import numpy as np
+import random
+import subprocess
+import threading
+import time
+from typing import Dict, Optional, Tuple
 
+import numpy as np
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped, Quaternion
 from nav_msgs.msg import Odometry
+from sensor_msgs.msg import Image
+from std_msgs.msg import Empty, String
+
+try:
+    import cv2
+    import cv2.aruco as aruco
+except ImportError:
+    cv2 = None
+    aruco = None
 
 
 def euler_to_quaternion(roll: float, pitch: float, yaw: float) -> Quaternion:
-    """Convert Euler angles (rad) to geometry_msgs Quaternion."""
+    """Convert Euler angles (rad) to a geometry_msgs/msg/Quaternion."""
     cy = math.cos(yaw * 0.5)
     sy = math.sin(yaw * 0.5)
     cp = math.cos(pitch * 0.5)
@@ -33,94 +60,804 @@ def euler_to_quaternion(roll: float, pitch: float, yaw: float) -> Quaternion:
 
 
 class ArucoOdometryBridge(Node):
-    def __init__(self):
+    """Mock odometry publisher, dual-camera 6-DoF ArUco localizer, and live HUD."""
+
+    POSE_VARIANCE_DIAG = (
+        0.010 ** 2,  # x (m^2)
+        0.010 ** 2,  # y (m^2)
+        0.020 ** 2,  # z (m^2)
+        0.030 ** 2,  # roll (rad^2)
+        0.030 ** 2,  # pitch (rad^2)
+        0.050 ** 2,  # yaw (rad^2)
+    )
+    TWIST_VARIANCE_DIAG = (
+        0.020 ** 2,  # vx (m^2/s^2)
+        0.020 ** 2,  # vy (m^2/s^2)
+        0.030 ** 2,  # vz (m^2/s^2)
+        0.050 ** 2,  # wx (rad^2/s^2)
+        0.050 ** 2,  # wy (rad^2/s^2)
+        0.050 ** 2,  # wz (rad^2/s^2)
+    )
+
+    # Optical frame (X right, Y down, Z forward) -> World frame for pitch=+90 deg, yaw=0
+    R_WORLD_OPTICAL = np.array(
+        [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+        dtype=np.float64,
+    )
+    R_OPTICAL_WORLD = R_WORLD_OPTICAL.T
+    FUSION_WINDOW_SEC = 0.15
+
+    def __init__(self) -> None:
         super().__init__('aruco_odometry_bridge')
 
-        # Parameters
-        self.declare_parameter('use_mock', True)          # Set False for live camera
-        self.declare_parameter('camera_index', 0)
+        self.declare_parameter('num_drones', 4)
+        self.declare_parameter('drone_prefix', 'X3_')
         self.declare_parameter('publish_rate_hz', 30.0)
-        self.declare_parameter('pixels_per_meter', 200.0) # Calibrated scale factor
+        self.declare_parameter('use_mock', True)
+        self.declare_parameter('simulate_motion', True)
+        self.declare_parameter('use_gazebo_vision', False)
+        self.declare_parameter('show_gui', False)
+        self.declare_parameter('world_name', 'swarm_four')
+        self.declare_parameter('image_topics', ['/overhead_camera/image', '/overhead_camera_2/image'])
+        self.declare_parameter('camera_positions', [-0.30, 0.0, 3.048, 0.30, 0.0, 3.048])
+        self.declare_parameter('camera_hfov_rad', 1.221730)
+        self.declare_parameter('marker_size_m', 0.095319)
+        self.declare_parameter('marker_to_base_z_m', 0.022478)
+        self.declare_parameter('camera_index', 0)
+        self.declare_parameter('pixels_per_meter', 200.0)
 
-        self.use_mock = self.get_parameter('use_mock').get_parameter_value().bool_value
-        self.pixels_per_meter = self.get_parameter('pixels_per_meter').get_parameter_value().double_value
-        rate = self.get_parameter('publish_rate_hz').get_parameter_value().double_value
+        self.num_drones: int = int(self.get_parameter('num_drones').value)
+        if self.num_drones < 1:
+            raise ValueError('Parameter num_drones must be >= 1.')
 
-        # Mapping: ArUco Marker ID -> Drone Namespace in swarm controller
-        self.drone_map = {
-            0: 'X3_1',
-            1: 'X3_2',
-            2: 'X3_3',
-            3: 'X3_4'
+        self.drone_prefix: str = str(self.get_parameter('drone_prefix').value)
+        self.publish_rate_hz: float = float(self.get_parameter('publish_rate_hz').value)
+        if self.publish_rate_hz <= 0.0:
+            raise ValueError('Parameter publish_rate_hz must be > 0.')
+
+        self.use_mock: bool = bool(self.get_parameter('use_mock').value)
+        self.simulate_motion: bool = bool(self.get_parameter('simulate_motion').value)
+        self.use_gazebo_vision: bool = bool(self.get_parameter('use_gazebo_vision').value)
+        self.show_gui: bool = bool(self.get_parameter('show_gui').value)
+        self.world_name: str = str(self.get_parameter('world_name').value)
+        self.camera_hfov_rad: float = float(self.get_parameter('camera_hfov_rad').value)
+        self.marker_size_m: float = float(self.get_parameter('marker_size_m').value)
+        self.marker_to_base_z_m: float = float(self.get_parameter('marker_to_base_z_m').value)
+        self.pixels_per_meter: float = float(self.get_parameter('pixels_per_meter').value)
+        self.dt: float = 1.0 / self.publish_rate_hz
+
+        self.drone_map: Dict[int, str] = {
+            i: f'{self.drone_prefix}{i + 1}' for i in range(self.num_drones)
         }
 
-        # Initialize Dual Publishers for each drone
+        self.pose_cov = [0.0] * 36
+        self.twist_cov = [0.0] * 36
+        for idx, var in enumerate(self.POSE_VARIANCE_DIAG):
+            self.pose_cov[idx * 7] = float(var)
+        for idx, var in enumerate(self.TWIST_VARIANCE_DIAG):
+            self.twist_cov[idx * 7] = float(var)
+
+        # Publishers & subscribers per drone
         self.odom_publishers = {}
+        self.vision_odom_publishers = {}
         self.pose_publishers = {}
+        self.target_subs = {}
+        self.gt_subs = {}
 
-        for marker_id, drone_name in self.drone_map.items():
-            self.odom_publishers[drone_name] = self.create_publisher(
-                Odometry,
-                f'/{drone_name}/odometry',
-                10
+        spawn_radius = max(0.80, (self.num_drones * 0.65) / (2.0 * math.pi))
+        self.mock_states: Dict[str, Dict[str, np.ndarray]] = {}
+        self.target_setpoints: Dict[str, np.ndarray] = {}
+        self.gt_poses: Dict[str, np.ndarray] = {}
+        self.vision_filtered: Dict[str, Dict[str, object]] = {}
+        self.z_histories: Dict[str, deque] = {
+            ns: deque(maxlen=120) for ns in self.drone_map.values()
+        }
+
+        for marker_id, ns in self.drone_map.items():
+            angle = (2.0 * math.pi * marker_id) / float(self.num_drones)
+            init_pos = np.array(
+                [spawn_radius * math.cos(angle), spawn_radius * math.sin(angle), 0.05],
+                dtype=float,
             )
-            self.pose_publishers[drone_name] = self.create_publisher(
+            self.mock_states[ns] = {
+                'pos': init_pos.copy(),
+                'vel': np.zeros(3, dtype=float),
+            }
+
+            if not self.use_gazebo_vision:
+                self.odom_publishers[ns] = self.create_publisher(
+                    Odometry, f'/{ns}/odometry', 10
+                )
+            else:
+                self.gt_subs[ns] = self.create_subscription(
+                    Odometry,
+                    f'/{ns}/odometry',
+                    partial(self._gt_odom_callback, drone_ns=ns),
+                    10,
+                )
+
+            self.vision_odom_publishers[ns] = self.create_publisher(
+                Odometry, f'/{ns}/vision/odom', 10
+            )
+            self.pose_publishers[ns] = self.create_publisher(
+                PoseStamped, f'/{ns}/pose', 10
+            )
+            self.target_subs[ns] = self.create_subscription(
                 PoseStamped,
-                f'/{drone_name}/pose',
-                10
+                f'/{ns}/target_pose',
+                partial(self._target_pose_callback, drone_ns=ns),
+                10,
             )
 
-        # OpenCV Tracker Initialization with backward compatibility
+        self.fsm_state_str: str = 'WAITING_ODOM'
+        self.create_subscription(String, '/swarm/state', self._state_callback, 10)
+        self.reset_pub = self.create_publisher(Empty, '/swarm/reset', 10)
+        self.land_pub = self.create_publisher(Empty, '/swarm/land', 10)
+
+        self.cap = None
+        self.detector = None
+        self.aruco_dict = None
+        self.detector_params = None
+
+        # Multi-camera Gazebo vision & HUD state
+        self.cameras = []
+        self.camera_intrinsics: Dict[int, np.ndarray] = {}
+        self.dist_coeffs = np.zeros((5, 1), dtype=np.float64)
+        self.cam_estimates: Dict[int, Dict[int, Tuple[float, np.ndarray, float, float]]] = {}
+        self.cam_frames: Dict[int, Tuple[np.ndarray, Dict[int, np.ndarray]]] = {}
+        self.frame_lock = threading.Lock()
+        self.global_last_sim_time: float = 0.0
+        self.reset_in_progress: bool = False
+        self.banner_text: str = ''
+        self.banner_until: float = 0.0
+        self.gui_window_name = 'Overhead ArUco Vision & Circular Wave HUD'
+        self.gui_initialized = False
+
+        # HUD button rectangles (x1, y1, x2, y2)
+        self.btn_restart = (660, 595, 815, 640)
+        self.btn_randomize = (830, 595, 1015, 640)
+        self.btn_land = (1030, 595, 1155, 640)
+
+        half_m = self.marker_size_m * 0.5
+        self.object_points = np.array(
+            [
+                [-half_m, half_m, 0.0],
+                [half_m, half_m, 0.0],
+                [half_m, -half_m, 0.0],
+                [-half_m, -half_m, 0.0],
+            ],
+            dtype=np.float64,
+        )
+
+        if self.use_gazebo_vision:
+            self._init_aruco_detector()
+            topics = list(self.get_parameter('image_topics').value)
+            flat_pos = [float(v) for v in self.get_parameter('camera_positions').value]
+            if len(flat_pos) != 3 * len(topics):
+                raise ValueError('camera_positions requires 3 floats (x, y, z) per image_topic.')
+            for idx, topic in enumerate(topics):
+                cam_pos = np.array(flat_pos[3 * idx : 3 * idx + 3], dtype=np.float64)
+                self.cameras.append({'topic': topic, 'pos': cam_pos})
+                self.create_subscription(
+                    Image,
+                    topic,
+                    partial(self._gazebo_image_callback, cam_idx=idx),
+                    5,
+                )
+            if self.show_gui and cv2 is not None:
+                self.gui_timer = self.create_timer(1.0 / 25.0, self._render_hud)
+            self.get_logger().info(
+                f'Running Dual-Camera Gazebo ArUco Vision Localizer for {list(self.drone_map.values())} '
+                f'(HUD={"ON" if self.show_gui else "OFF"}).'
+            )
+        elif not self.use_mock:
+            self._init_usb_camera_tracker()
+            self.timer = self.create_timer(self.dt, self._update_and_publish)
+        else:
+            self.get_logger().info(
+                f'Running ArucoOdometryBridge in MOCK mode for {list(self.drone_map.values())} '
+                f'at {self.publish_rate_hz:.1f} Hz (simulate_motion={self.simulate_motion}).'
+            )
+            self.timer = self.create_timer(self.dt, self._update_and_publish)
+
+    def _init_aruco_detector(self) -> None:
+        """Configure sub-pixel OpenCV DICT_4X4_50 ArUco detector."""
+        if cv2 is None or aruco is None:
+            raise RuntimeError('OpenCV with cv2.aruco is required for Gazebo vision mode.')
+
         if hasattr(aruco, 'getPredefinedDictionary'):
             self.aruco_dict = aruco.getPredefinedDictionary(aruco.DICT_4X4_50)
         else:
             self.aruco_dict = aruco.Dictionary_get(aruco.DICT_4X4_50)
 
         if hasattr(aruco, 'DetectorParameters'):
-            self.parameters = aruco.DetectorParameters()
+            params = aruco.DetectorParameters()
         else:
-            self.parameters = aruco.DetectorParameters_create()
+            params = aruco.DetectorParameters_create()
 
-        # Handle OpenCV >= 4.7 vs OpenCV < 4.7
+        params.adaptiveThreshWinSizeMin = 3
+        params.adaptiveThreshWinSizeMax = 31
+        params.adaptiveThreshWinSizeStep = 4
+        params.minMarkerPerimeterRate = 0.012
+        params.cornerRefinementMethod = aruco.CORNER_REFINE_SUBPIX
+        params.cornerRefinementWinSize = 5
+        self.detector_params = params
+
         if hasattr(aruco, 'ArucoDetector'):
-            self.detector = aruco.ArucoDetector(self.aruco_dict, self.parameters)
+            self.detector = aruco.ArucoDetector(self.aruco_dict, self.detector_params)
+
+    def _init_usb_camera_tracker(self) -> None:
+        """Initialize physical USB camera ArUco tracker with mock fallback."""
+        if cv2 is None or aruco is None:
+            self.get_logger().warn('OpenCV/aruco unavailable; falling back to mock odometry mode.')
+            self.use_mock = True
+            return
+        self._init_aruco_detector()
+        cam_idx = int(self.get_parameter('camera_index').value)
+        self.cap = cv2.VideoCapture(cam_idx)
+        if not self.cap.isOpened():
+            self.get_logger().warn(
+                f'Cannot open camera index {cam_idx}; falling back to mock odometry mode.'
+            )
+            self.use_mock = True
+
+    def _state_callback(self, msg: String) -> None:
+        self.fsm_state_str = msg.data
+
+    def _target_pose_callback(self, msg: PoseStamped, drone_ns: str) -> None:
+        p = msg.pose.position
+        if math.isfinite(p.x) and math.isfinite(p.y) and math.isfinite(p.z):
+            self.target_setpoints[drone_ns] = np.array([p.x, p.y, p.z], dtype=float)
+
+    def _gt_odom_callback(self, msg: Odometry, drone_ns: str) -> None:
+        p = msg.pose.pose.position
+        if math.isfinite(p.x) and math.isfinite(p.y) and math.isfinite(p.z):
+            pos = np.array([p.x, p.y, p.z], dtype=float)
+            self.gt_poses[drone_ns] = pos
+            self.z_histories[drone_ns].append(float(p.z))
+
+    def _get_camera_matrix(self, cam_idx: int, width: int, height: int) -> np.ndarray:
+        """Compute pinhole camera matrix K from horizontal FOV and image resolution."""
+        cached = self.camera_intrinsics.get(cam_idx)
+        if cached is not None and int(cached[0, 2] * 2) == width and int(cached[1, 2] * 2) == height:
+            return cached
+        fx = float(width) / (2.0 * math.tan(self.camera_hfov_rad * 0.5))
+        K = np.array(
+            [[fx, 0.0, width * 0.5], [0.0, fx, height * 0.5], [0.0, 0.0, 1.0]],
+            dtype=np.float64,
+        )
+        self.camera_intrinsics[cam_idx] = K
+        return K
+
+    def _fuse_multi_camera(
+        self, marker_id: int, cam_idx: int, pos_w: np.ndarray, yaw_w: float, weight: float
+    ) -> Tuple[np.ndarray, float]:
+        """Weighted fusion of fresh ArUco pose estimates across overhead cameras."""
+        now = time.monotonic()
+        per_cam = self.cam_estimates.setdefault(marker_id, {})
+        per_cam[cam_idx] = (now, pos_w, yaw_w, weight)
+        fresh = [e for e in per_cam.values() if (now - e[0]) <= self.FUSION_WINDOW_SEC]
+        total_w = sum(e[3] for e in fresh)
+        fused_pos = sum(e[3] * e[1] for e in fresh) / total_w
+        fused_yaw = math.atan2(
+            sum(e[3] * math.sin(e[2]) for e in fresh),
+            sum(e[3] * math.cos(e[2]) for e in fresh),
+        )
+        return fused_pos, fused_yaw
+
+    def _gazebo_image_callback(self, msg: Image, cam_idx: int) -> None:
+        """Process Gazebo overhead camera image, run solvePnP, and publish /vision/odom."""
+        if msg.width == 0 or msg.height == 0:
+            return
+
+        t_sim = float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9
+        if (
+            self.global_last_sim_time > 1.0
+            and t_sim > 0.0
+            and t_sim < self.global_last_sim_time - 0.5
+            and not self.reset_in_progress
+        ):
+            self.get_logger().info('Detected Gazebo "|<<" world reset; broadcasting /swarm/reset.')
+            self._clear_vision_state()
+            self.reset_pub.publish(Empty())
+            self.banner_text = 'GAZEBO RESET DETECTED - RESTARTING SWARM'
+            self.banner_until = time.monotonic() + 2.2
+        if t_sim > 0.0:
+            self.global_last_sim_time = t_sim
+
+        channels = 3 if msg.encoding.lower() in ('rgb8', 'bgr8') else 4 if msg.encoding.lower() in ('rgba8', 'bgra8') else 0
+        row_bytes = msg.width * channels
+        if channels == 0 or len(msg.data) < msg.height * msg.step:
+            return
+
+        rows = np.frombuffer(msg.data, dtype=np.uint8).reshape((msg.height, msg.step))
+        img = rows[:, :row_bytes].reshape((msg.height, msg.width, channels))
+        enc = msg.encoding.lower()
+        if enc == 'rgb8':
+            bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+        elif enc == 'rgba8':
+            bgr = cv2.cvtColor(img, cv2.COLOR_RGBA2BGR)
+        elif enc == 'bgra8':
+            bgr = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
         else:
-            self.detector = None
+            bgr = img.copy()
 
-        if not self.use_mock:
-            cam_idx = self.get_parameter('camera_index').get_parameter_value().integer_value
-            self.cap = cv2.VideoCapture(cam_idx)
-            if not self.cap.isOpened():
-                self.get_logger().error(f"Cannot open camera index {cam_idx}. Switching to mock mode.")
-                self.use_mock = True
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        if self.detector is not None:
+            corners, ids, _ = self.detector.detectMarkers(gray)
         else:
-            self.cap = None
-            self.get_logger().info("Running in MOCK ODOMETRY MODE (publishing synthetic ground positions).")
+            corners, ids, _ = aruco.detectMarkers(
+                gray, self.aruco_dict, parameters=self.detector_params
+            )
 
-        self.timer = self.create_timer(1.0 / rate, self.update_and_publish)
-        self.get_logger().info("ArucoOdometryBridge initialized and publishing.")
+        K = self._get_camera_matrix(cam_idx, msg.width, msg.height)
+        cam_world = self.cameras[cam_idx]['pos']
+        detected_boxes: Dict[int, np.ndarray] = {}
 
-    def update_and_publish(self):
-        current_time = self.get_clock().now().to_msg()
+        if ids is not None and not self.reset_in_progress:
+            for marker_corners, raw_id in zip(corners, ids.flatten()):
+                marker_id = int(raw_id)
+                if marker_id not in self.drone_map:
+                    continue
+                pts_2d = marker_corners.reshape((4, 2)).astype(np.float64)
+                detected_boxes[marker_id] = pts_2d
 
+                ok, rvec, tvec = cv2.solvePnP(
+                    self.object_points,
+                    pts_2d,
+                    K,
+                    self.dist_coeffs,
+                    flags=cv2.SOLVEPNP_IPPE_SQUARE,
+                )
+                if not ok or not (np.all(np.isfinite(rvec)) and np.all(np.isfinite(tvec))):
+                    continue
+
+                R_cam_marker, _ = cv2.Rodrigues(rvec)
+                R_world_drone = self.R_WORLD_OPTICAL @ R_cam_marker
+                marker_world = cam_world + self.R_WORLD_OPTICAL @ tvec.reshape(3)
+                base_world = marker_world - R_world_drone @ np.array(
+                    [0.0, 0.0, self.marker_to_base_z_m], dtype=np.float64
+                )
+                yaw_w = math.atan2(R_world_drone[1, 0], R_world_drone[0, 0])
+
+                if not np.all(np.isfinite(base_world)) or not math.isfinite(yaw_w):
+                    continue
+
+                # Confidence weight inversely proportional to radial lens distance
+                cx, cy = pts_2d.mean(axis=0)
+                d2 = ((cx - msg.width * 0.5) / (msg.width * 0.5)) ** 2 + (
+                    (cy - msg.height * 0.5) / (msg.height * 0.5)
+                ) ** 2
+                fused_pos, fused_yaw = self._fuse_multi_camera(
+                    marker_id, cam_idx, base_world, yaw_w, 1.0 / (0.20 + d2)
+                )
+
+                ns = self.drone_map[marker_id]
+                now_mono = time.monotonic()
+                filt = self.vision_filtered.get(ns)
+                if filt is None or (now_mono - filt['t']) > 0.40:
+                    est_pos = fused_pos
+                    est_vel = np.zeros(3, dtype=np.float64)
+                else:
+                    dt_v = max(1e-3, now_mono - filt['t'])
+                    raw_vel = (fused_pos - filt['pos']) / dt_v
+                    est_pos = 0.72 * fused_pos + 0.28 * filt['pos']
+                    est_vel = 0.35 * np.clip(raw_vel, -2.5, 2.5) + 0.65 * filt['vel']
+
+                self.vision_filtered[ns] = {
+                    'pos': est_pos,
+                    'vel': est_vel,
+                    'yaw': fused_yaw,
+                    't': now_mono,
+                }
+                if ns not in self.gt_poses:
+                    self.z_histories[ns].append(float(est_pos[2]))
+
+                stamp = msg.header.stamp if t_sim > 0.0 else self.get_clock().now().to_msg()
+                self._emit_state(
+                    drone_ns=ns,
+                    stamp_msg=stamp,
+                    pos=(float(est_pos[0]), float(est_pos[1]), float(est_pos[2])),
+                    vel=(float(est_vel[0]), float(est_vel[1]), float(est_vel[2])),
+                    yaw=fused_yaw,
+                    vision_only=True,
+                )
+
+        if self.show_gui:
+            with self.frame_lock:
+                self.cam_frames[cam_idx] = (bgr, detected_boxes)
+
+    def _clear_vision_state(self) -> None:
+        self.cam_estimates.clear()
+        self.vision_filtered.clear()
+        self.target_setpoints.clear()
+        for hist in self.z_histories.values():
+            hist.clear()
+
+    def trigger_sim_restart(self, randomize_spawns: bool = False) -> None:
+        """Reset Gazebo world, optionally scatter drones on the floor, and reset ROS FSM."""
+        if self.reset_in_progress:
+            return
+        self.reset_in_progress = True
+        self.banner_text = (
+            'RANDOMIZING SPAWNS & RESTARTING...'
+            if randomize_spawns
+            else 'RESTARTING SIMULATION...'
+        )
+        self.banner_until = time.monotonic() + 2.4
+        self._clear_vision_state()
+        self.reset_pub.publish(Empty())
+
+        def _worker() -> None:
+            try:
+                subprocess.run(
+                    [
+                        'gz', 'service', '-s', f'/world/{self.world_name}/control',
+                        '--reqtype', 'gz.msgs.WorldControl',
+                        '--reptype', 'gz.msgs.Boolean',
+                        '--timeout', '2000',
+                        '--req', 'reset: {all: true}, pause: false',
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+
+                if randomize_spawns:
+                    pts = []
+                    for _ in range(self.num_drones):
+                        for _ in range(80):
+                            rx = round(random.uniform(-0.95, 0.95), 2)
+                            ry = round(random.uniform(-0.95, 0.95), 2)
+                            if all(math.hypot(rx - px, ry - py) >= 0.65 for px, py in pts):
+                                pts.append((rx, ry))
+                                break
+                        else:
+                            ang = (2.0 * math.pi * len(pts)) / float(self.num_drones)
+                            pts.append((round(0.75 * math.cos(ang), 2), round(0.75 * math.sin(ang), 2)))
+
+                    for idx, (rx, ry) in enumerate(pts):
+                        ns = self.drone_map[idx]
+                        yaw_r = round(random.uniform(-0.30, 0.30), 3)
+                        qz = math.sin(0.5 * yaw_r)
+                        qw = math.cos(0.5 * yaw_r)
+                        req = (
+                            f'name: "{ns}", '
+                            f'position: {{x: {rx}, y: {ry}, z: 0.08}}, '
+                            f'orientation: {{x: 0.0, y: 0.0, z: {qz:.4f}, w: {qw:.4f}}}'
+                        )
+                        subprocess.run(
+                            [
+                                'gz', 'service', '-s', f'/world/{self.world_name}/set_pose',
+                                '--reqtype', 'gz.msgs.Pose',
+                                '--reptype', 'gz.msgs.Boolean',
+                                '--timeout', '1500',
+                                '--req', req,
+                            ],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            check=False,
+                        )
+
+                subprocess.run(
+                    [
+                        'gz', 'service', '-s', f'/world/{self.world_name}/control',
+                        '--reqtype', 'gz.msgs.WorldControl',
+                        '--reptype', 'gz.msgs.Boolean',
+                        '--timeout', '1500',
+                        '--req', 'pause: false',
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+                time.sleep(0.15)
+                self._clear_vision_state()
+                self.global_last_sim_time = 0.0
+                self.reset_pub.publish(Empty())
+            finally:
+                self.reset_in_progress = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_hud_mouse(self, event: int, x: int, y: int, _flags: int, _param) -> None:
+        if event != cv2.EVENT_LBUTTONDOWN:
+            return
+        if self.btn_restart[0] <= x <= self.btn_restart[2] and self.btn_restart[1] <= y <= self.btn_restart[3]:
+            self.trigger_sim_restart(randomize_spawns=False)
+        elif self.btn_randomize[0] <= x <= self.btn_randomize[2] and self.btn_randomize[1] <= y <= self.btn_randomize[3]:
+            self.trigger_sim_restart(randomize_spawns=True)
+        elif self.btn_land[0] <= x <= self.btn_land[2] and self.btn_land[1] <= y <= self.btn_land[3]:
+            self.banner_text = 'SMOOTH LANDING SEQUENCE INITIATED'
+            self.banner_until = time.monotonic() + 2.2
+            self.land_pub.publish(Empty())
+
+    def _project_world_point(
+        self, cam_idx: int, p_world: np.ndarray, width: int, height: int
+    ) -> Optional[Tuple[int, int]]:
+        K = self._get_camera_matrix(cam_idx, width, height)
+        cam_w = self.cameras[cam_idx]['pos']
+        p_opt = self.R_OPTICAL_WORLD @ (p_world - cam_w)
+        if p_opt[2] <= 0.10:
+            return None
+        u = int(round(K[0, 0] * (p_opt[0] / p_opt[2]) + K[0, 2]))
+        v = int(round(K[1, 1] * (p_opt[1] / p_opt[2]) + K[1, 2]))
+        if 0 <= u < width and 0 <= v < height:
+            return u, v
+        return None
+
+    def _render_hud(self) -> None:
+        """Render interactive 1180x660 Overhead Camera & Circular Wave Telemetry HUD."""
+        if cv2 is None:
+            return
+        canvas = np.full((660, 1180, 3), (22, 24, 29), dtype=np.uint8)
+        palette = [
+            (255, 190, 50),
+            (90, 230, 120),
+            (90, 140, 255),
+            (50, 220, 255),
+            (220, 120, 255),
+            (120, 255, 220),
+        ]
+
+        with self.frame_lock:
+            frames_snapshot = dict(self.cam_frames)
+
+        # Left Pane (630 x 630): Dual Overhead Camera Feeds stacked vertically
+        num_cams = max(1, len(self.cameras))
+        pane_w = 620
+        cam_h = 305 if num_cams >= 2 else 620
+
+        for c_idx in range(min(2, num_cams)):
+            y_top = 15 + c_idx * 315
+            entry = frames_snapshot.get(c_idx)
+            if entry is None:
+                view = np.full((cam_h, pane_w, 3), (36, 40, 48), dtype=np.uint8)
+                cv2.putText(
+                    view,
+                    f'Overhead Camera {c_idx + 1}: awaiting feed...',
+                    (30, cam_h // 2),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.65,
+                    (180, 185, 195),
+                    2,
+                    cv2.LINE_AA,
+                )
+            else:
+                raw_bgr, boxes = entry
+                src_h, src_w = raw_bgr.shape[:2]
+                overlay = raw_bgr.copy()
+
+                # Draw detected ArUco bounding boxes
+                for mid, pts in boxes.items():
+                    col = palette[mid % len(palette)]
+                    pts_i = pts.astype(np.int32).reshape((-1, 1, 2))
+                    cv2.polylines(overlay, [pts_i], True, col, 3, cv2.LINE_AA)
+                    cx, cy = pts.mean(axis=0).astype(int)
+                    cv2.putText(
+                        overlay,
+                        f'{self.drone_map[mid]} (ID {mid})',
+                        (cx + 10, cy - 10),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7,
+                        col,
+                        2,
+                        cv2.LINE_AA,
+                    )
+
+                # Project desired target bullseyes and drift vectors
+                for mid, ns in self.drone_map.items():
+                    if ns in self.target_setpoints:
+                        col = palette[mid % len(palette)]
+                        uv_des = self._project_world_point(
+                            c_idx, self.target_setpoints[ns], src_w, src_h
+                        )
+                        if uv_des is not None:
+                            cv2.circle(overlay, uv_des, 14, col, 2, cv2.LINE_AA)
+                            cv2.circle(overlay, uv_des, 3, (255, 255, 255), -1, cv2.LINE_AA)
+                            act_p = self.gt_poses.get(ns)
+                            if act_p is None and ns in self.vision_filtered:
+                                act_p = self.vision_filtered[ns]['pos']
+                            if act_p is not None:
+                                uv_act = self._project_world_point(c_idx, act_p, src_w, src_h)
+                                if uv_act is not None:
+                                    cv2.arrowedLine(
+                                        overlay, uv_act, uv_des, (0, 255, 180), 2, tipLength=0.25
+                                    )
+
+                view = cv2.resize(overlay, (pane_w, cam_h), interpolation=cv2.INTER_AREA)
+
+            cam_pos = self.cameras[c_idx]['pos'] if c_idx < len(self.cameras) else np.zeros(3)
+            cv2.rectangle(view, (0, 0), (pane_w - 1, cam_h - 1), (85, 95, 110), 1)
+            cv2.putText(
+                view,
+                f'10ft Cam {c_idx + 1} ({cam_pos[0]:+.2f}, {cam_pos[1]:+.2f}, {cam_pos[2]:.2f}m)',
+                (12, 24),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                (235, 240, 245),
+                1,
+                cv2.LINE_AA,
+            )
+            canvas[y_top : y_top + cam_h, 15 : 15 + pane_w] = view
+
+        # Right Pane (x = 650 .. 1165): Mission Header, Live Z-Wave Plot, Drone Cards, Buttons
+        cv2.putText(
+            canvas,
+            'CIRCULAR ROTATING WAVE MONITOR',
+            (655, 36),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.72,
+            (245, 248, 255),
+            2,
+            cv2.LINE_AA,
+        )
+        state_col = (80, 225, 130) if self.fsm_state_str == 'CIRCULAR_WAVE' else (80, 195, 255)
+        cv2.putText(
+            canvas,
+            f'FSM Stage: {self.fsm_state_str}',
+            (655, 66),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.60,
+            state_col,
+            2,
+            cv2.LINE_AA,
+        )
+
+        # Live Z-Wave Elevation History Graph
+        gx1, gy1, gx2, gy2 = 655, 82, 1160, 235
+        cv2.rectangle(canvas, (gx1, gy1), (gx2, gy2), (34, 38, 46), -1)
+        cv2.rectangle(canvas, (gx1, gy1), (gx2, gy2), (75, 85, 100), 1)
+        cv2.putText(
+            canvas,
+            'Live Altitude Wave Profile Z(t) [0.0m - 2.0m]',
+            (gx1 + 10, gy1 + 20),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.46,
+            (190, 198, 210),
+            1,
+            cv2.LINE_AA,
+        )
+        for mid, ns in self.drone_map.items():
+            hist = list(self.z_histories[ns])
+            if len(hist) >= 2:
+                col = palette[mid % len(palette)]
+                pts_z = []
+                for k, zv in enumerate(hist):
+                    px = gx1 + 8 + int((gx2 - gx1 - 16) * (k / max(1, 119)))
+                    py = gy2 - 10 - int((gy2 - gy1 - 36) * np.clip(zv / 2.0, 0.0, 1.0))
+                    pts_z.append([px, py])
+                cv2.polylines(
+                    canvas, [np.array(pts_z, dtype=np.int32)], False, col, 2, cv2.LINE_AA
+                )
+
+        # Per-drone telemetry cards
+        card_y = 250
+        card_h = max(56, min(78, 325 // max(1, self.num_drones)))
+        for mid, ns in list(self.drone_map.items())[:5]:
+            col = palette[mid % len(palette)]
+            cy1 = card_y + mid * (card_h + 6)
+            cy2 = cy1 + card_h
+            cv2.rectangle(canvas, (655, cy1), (1160, cy2), (32, 36, 44), -1)
+            cv2.rectangle(canvas, (655, cy1), (661, cy2), col, -1)
+
+            vis_ok = (
+                ns in self.vision_filtered
+                and (time.monotonic() - self.vision_filtered[ns]['t']) < 0.45
+            )
+            p_act = (
+                self.vision_filtered[ns]['pos']
+                if vis_ok
+                else self.gt_poses.get(ns, np.zeros(3))
+            )
+            p_des = self.target_setpoints.get(ns)
+            err_str = (
+                f'Err={np.linalg.norm(p_des - p_act):.3f}m'
+                if p_des is not None
+                else 'Err=--'
+            )
+            tag = 'AR-LOCK' if vis_ok else 'SIM-GT'
+            cv2.putText(
+                canvas,
+                f'{ns} [{tag}]  Pos=({p_act[0]:+.2f}, {p_act[1]:+.2f}, {p_act[2]:.2f})m  {err_str}',
+                (672, cy1 + card_h // 2 + 5),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.47,
+                (230, 235, 242),
+                1,
+                cv2.LINE_AA,
+            )
+
+        # Interactive Buttons: [RESTART (R)], [RANDOMIZE (N)], [LAND (L)]
+        for rect, label, bg in (
+            (self.btn_restart, 'RESTART (R)', (50, 125, 210)),
+            (self.btn_randomize, 'RANDOMIZE (N)', (150, 95, 45)),
+            (self.btn_land, 'LAND (L)', (55, 60, 175)),
+        ):
+            cv2.rectangle(canvas, (rect[0], rect[1]), (rect[2], rect[3]), bg, -1)
+            cv2.rectangle(canvas, (rect[0], rect[1]), (rect[2], rect[3]), (210, 215, 225), 1)
+            cv2.putText(
+                canvas,
+                label,
+                (rect[0] + 12, rect[1] + 28),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.50,
+                (255, 255, 255),
+                1,
+                cv2.LINE_AA,
+            )
+
+        if time.monotonic() < self.banner_until and self.banner_text:
+            cv2.rectangle(canvas, (180, 295), (1000, 355), (25, 95, 195), -1)
+            cv2.rectangle(canvas, (180, 295), (1000, 355), (255, 255, 255), 2)
+            cv2.putText(
+                canvas,
+                self.banner_text,
+                (215, 333),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.72,
+                (255, 255, 255),
+                2,
+                cv2.LINE_AA,
+            )
+
+        try:
+            if not self.gui_initialized:
+                cv2.namedWindow(self.gui_window_name, cv2.WINDOW_NORMAL)
+                cv2.resizeWindow(self.gui_window_name, 1180, 660)
+                cv2.setMouseCallback(self.gui_window_name, self._on_hud_mouse)
+                self.gui_initialized = True
+            cv2.imshow(self.gui_window_name, canvas)
+            key = cv2.waitKey(1) & 0xFF
+            if key in (ord('r'), ord('R')):
+                self.trigger_sim_restart(randomize_spawns=False)
+            elif key in (ord('n'), ord('N')):
+                self.trigger_sim_restart(randomize_spawns=True)
+            elif key in (ord('l'), ord('L')):
+                self.banner_text = 'SMOOTH LANDING SEQUENCE INITIATED'
+                self.banner_until = time.monotonic() + 2.2
+                self.land_pub.publish(Empty())
+        except cv2.error:
+            self.show_gui = False
+
+    def _update_and_publish(self) -> None:
+        stamp_msg = self.get_clock().now().to_msg()
         if self.use_mock:
-            self.publish_mock_data(current_time)
+            self._publish_mock_step(stamp_msg)
         else:
-            self.process_camera_frame(current_time)
+            self._process_usb_camera_frame(stamp_msg)
 
-    def publish_mock_data(self, timestamp):
-        """Publishes static ground takeoff coordinates spaced 1.0m apart."""
-        mock_positions = {
-            'X3_1': (-1.5, 0.0, 0.0),
-            'X3_2': (-0.5, 0.0, 0.0),
-            'X3_3': ( 0.5, 0.0, 0.0),
-            'X3_4': ( 1.5, 0.0, 0.0),
-        }
+    def _publish_mock_step(self, stamp_msg) -> None:
+        """Publish synthetic ground or closed-loop first-order responder odometry."""
+        tau_resp = 0.12
+        alpha = min(1.0, self.dt / tau_resp)
 
-        for drone_name, (x, y, z) in mock_positions.items():
-            self.emit_state(drone_name, timestamp, x, y, z, yaw=0.0)
+        for ns, state in self.mock_states.items():
+            prev_pos = state['pos'].copy()
+            if self.simulate_motion and ns in self.target_setpoints:
+                goal = self.target_setpoints[ns]
+                new_pos = prev_pos + alpha * (goal - prev_pos)
+                vel = (new_pos - prev_pos) / self.dt
+                state['pos'] = new_pos
+                state['vel'] = vel
+            else:
+                state['vel'] = np.zeros(3, dtype=float)
 
-    def process_camera_frame(self, timestamp):
+            pos = state['pos']
+            vel = state['vel']
+            self._emit_state(
+                drone_ns=ns,
+                stamp_msg=stamp_msg,
+                pos=(float(pos[0]), float(pos[1]), float(pos[2])),
+                vel=(float(vel[0]), float(vel[1]), float(vel[2])),
+                yaw=0.0,
+                vision_only=False,
+            )
+
+    def _process_usb_camera_frame(self, stamp_msg) -> None:
+        """Detect ArUco markers from a physical USB camera and emit odometry."""
+        if self.cap is None:
+            return
         ret, frame = self.cap.read()
         if not ret:
             return
@@ -128,85 +865,107 @@ class ArucoOdometryBridge(Node):
         if self.detector is not None:
             corners, ids, _ = self.detector.detectMarkers(frame)
         else:
-            corners, ids, _ = aruco.detectMarkers(frame, self.aruco_dict, parameters=self.parameters)
+            corners, ids, _ = aruco.detectMarkers(
+                frame, self.aruco_dict, parameters=self.detector_params
+            )
 
-        h, w, _ = frame.shape
-        origin_x, origin_y = w // 2, h // 2
+        if ids is None:
+            return
 
-        detected_names = set()
+        h, w = frame.shape[:2]
+        origin_x, origin_y = float(w) * 0.5, float(h) * 0.5
+        ids_flat = ids.flatten()
 
-        if ids is not None:
-            ids_flat = ids.flatten()
+        if 100 in ids_flat:
+            idx_100 = int(np.where(ids_flat == 100)[0][0])
+            pts_100 = corners[idx_100][0]
+            origin_x = float(pts_100[:, 0].mean())
+            origin_y = float(pts_100[:, 1].mean())
 
-            # Check if ground origin marker (ID 100) is in frame
-            if 100 in ids_flat:
-                idx_100 = np.where(ids_flat == 100)[0][0]
-                pts_100 = corners[idx_100][0]
-                origin_x = float(pts_100[:, 0].mean())
-                origin_y = float(pts_100[:, 1].mean())
+        for idx, marker_id in enumerate(ids_flat):
+            mid = int(marker_id)
+            if mid not in self.drone_map:
+                continue
+            ns = self.drone_map[mid]
+            pts = corners[idx][0]
+            cx = float(pts[:, 0].mean()) - origin_x
+            cy = float(pts[:, 1].mean()) - origin_y
 
-            for i, marker_id in enumerate(ids_flat):
-                if marker_id in self.drone_map:
-                    drone_name = self.drone_map[marker_id]
-                    pts = corners[i][0]
+            metric_x = cx / self.pixels_per_meter
+            metric_y = -cy / self.pixels_per_meter
+            dx = float(pts[1, 0] - pts[0, 0])
+            dy = float(pts[1, 1] - pts[0, 1])
+            yaw = math.atan2(-dy, dx)
 
-                    # Center pixel relative to origin
-                    cx = float(pts[:, 0].mean()) - origin_x
-                    cy = float(pts[:, 1].mean()) - origin_y
+            self._emit_state(
+                drone_ns=ns,
+                stamp_msg=stamp_msg,
+                pos=(metric_x, metric_y, 0.0),
+                vel=(0.0, 0.0, 0.0),
+                yaw=yaw,
+                vision_only=False,
+            )
 
-                    # Metric coordinates (X right, Y forward)
-                    metric_x = cx / self.pixels_per_meter
-                    metric_y = -cy / self.pixels_per_meter
-                    metric_z = 0.0
-
-                    # Estimate planar yaw from top two marker corners
-                    dx = pts[1, 0] - pts[0, 0]
-                    dy = pts[1, 1] - pts[0, 1]
-                    yaw = math.atan2(-dy, dx)
-
-                    self.emit_state(drone_name, timestamp, metric_x, metric_y, metric_z, yaw)
-                    detected_names.add(drone_name)
-
-    def emit_state(self, drone_name: str, timestamp, x: float, y: float, z: float, yaw: float):
+    def _emit_state(
+        self,
+        drone_ns: str,
+        stamp_msg,
+        pos: Tuple[float, float, float],
+        vel: Tuple[float, float, float],
+        yaw: float,
+        vision_only: bool = False,
+    ) -> None:
+        """Publish time-stamped Odometry (with diagonal covariance) and PoseStamped."""
         q = euler_to_quaternion(0.0, 0.0, yaw)
 
-        # 1. Publish Odometry
         odom_msg = Odometry()
-        odom_msg.header.stamp = timestamp
+        odom_msg.header.stamp = stamp_msg
         odom_msg.header.frame_id = 'world'
-        odom_msg.child_frame_id = f'{drone_name}/base_link'
+        odom_msg.child_frame_id = f'{drone_ns}/base_link'
 
-        odom_msg.pose.pose.position.x = float(x)
-        odom_msg.pose.pose.position.y = float(y)
-        odom_msg.pose.pose.position.z = float(z)
+        odom_msg.pose.pose.position.x = pos[0]
+        odom_msg.pose.pose.position.y = pos[1]
+        odom_msg.pose.pose.position.z = pos[2]
         odom_msg.pose.pose.orientation = q
+        odom_msg.pose.covariance = list(self.pose_cov)
 
-        self.odom_publishers[drone_name].publish(odom_msg)
+        odom_msg.twist.twist.linear.x = vel[0]
+        odom_msg.twist.twist.linear.y = vel[1]
+        odom_msg.twist.twist.linear.z = vel[2]
+        odom_msg.twist.covariance = list(self.twist_cov)
 
-        # 2. Publish PoseStamped
+        if not vision_only and drone_ns in self.odom_publishers:
+            self.odom_publishers[drone_ns].publish(odom_msg)
+        self.vision_odom_publishers[drone_ns].publish(odom_msg)
+
         pose_msg = PoseStamped()
-        pose_msg.header.stamp = timestamp
+        pose_msg.header.stamp = stamp_msg
         pose_msg.header.frame_id = 'world'
         pose_msg.pose = odom_msg.pose.pose
+        self.pose_publishers[drone_ns].publish(pose_msg)
 
-        self.pose_publishers[drone_name].publish(pose_msg)
-
-    def destroy_node(self):
+    def destroy_node(self) -> None:
         if self.cap is not None and self.cap.isOpened():
             self.cap.release()
+        if self.gui_initialized and cv2 is not None:
+            try:
+                cv2.destroyAllWindows()
+            except cv2.error:
+                pass
         super().destroy_node()
 
 
-def main(args=None):
+def main(args: Optional[list] = None) -> None:
     rclpy.init(args=args)
     node = ArucoOdometryBridge()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

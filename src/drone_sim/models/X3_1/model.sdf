@@ -1,0 +1,638 @@
+<?xml version="1.0" encoding="utf-8"?>
+<sdf version="1.9">
+  <model name="X3_1">
+    <static>false</static>
+    <!-- Model-level <pose> removed: not supported by sdformat_urdf (robot_state_publisher). Offset baked into base_link. -->
+    <link name="X3_1/base_link">
+      <pose>0 0 0.018145 0 0 0</pose>
+      <inertial>
+        <pose>0 0 0 0 0 0</pose>
+        <mass>0.059</mass>
+        <inertia>
+          <ixx>0.000158</ixx>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyy>0.000318</iyy>
+          <iyz>0</iyz>
+          <izz>0.000444</izz>
+        </inertia>
+      </inertial>
+      <collision name="X3_1/base_link_inertia_collision">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>0.16 0.16 0.037447</size>
+          </box>
+        </geometry>
+      </collision>
+      <visual name="X3_1/base_link_inertia_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry>
+          <mesh>
+            <uri>model://X3_1/meshes/x3.dae</uri>
+            <scale>0.340426 0.340426 0.340426</scale>
+          </mesh>
+        </geometry>
+      </visual>
+      <visual name="aruco_marker_0_backing">
+        <pose>0 0 0.022128 0 0 0</pose>
+        <geometry><box><size>0.102128 0.102128 0.0005</size></box></geometry>
+        <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_0_0">
+        <pose>-0.039716 0.039716 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_0_1">
+        <pose>-0.023830 0.039716 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_0_2">
+        <pose>-0.007943 0.039716 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_0_3">
+        <pose>0.007943 0.039716 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_0_4">
+        <pose>0.023830 0.039716 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_0_5">
+        <pose>0.039716 0.039716 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_1_0">
+        <pose>-0.039716 0.023830 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_1_2">
+        <pose>-0.007943 0.023830 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_1_5">
+        <pose>0.039716 0.023830 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_2_0">
+        <pose>-0.039716 0.007943 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_2_1">
+        <pose>-0.023830 0.007943 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_2_3">
+        <pose>0.007943 0.007943 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_2_5">
+        <pose>0.039716 0.007943 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_3_0">
+        <pose>-0.039716 -0.007943 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_3_1">
+        <pose>-0.023830 -0.007943 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_3_2">
+        <pose>-0.007943 -0.007943 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_3_5">
+        <pose>0.039716 -0.007943 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_4_0">
+        <pose>-0.039716 -0.023830 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_4_1">
+        <pose>-0.023830 -0.023830 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_4_2">
+        <pose>-0.007943 -0.023830 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_4_4">
+        <pose>0.023830 -0.023830 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_4_5">
+        <pose>0.039716 -0.023830 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_5_0">
+        <pose>-0.039716 -0.039716 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_5_1">
+        <pose>-0.023830 -0.039716 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_5_2">
+        <pose>-0.007943 -0.039716 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_5_3">
+        <pose>0.007943 -0.039716 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_5_4">
+        <pose>0.023830 -0.039716 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <visual name="aruco_marker_0_cell_5_5">
+        <pose>0.039716 -0.039716 0.022478 0 0 0</pose>
+        <geometry><box><size>0.015887 0.015887 0.0002</size></box></geometry>
+        <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
+        <cast_shadows>false</cast_shadows>
+      </visual>
+      <sensor name="imu_sensor" type="imu">
+        <always_on>1</always_on>
+        <update_rate>200</update_rate>
+        <visualize>false</visualize>
+        <topic>imu</topic>
+        <frame>X3_1/base_link</frame>
+        <imu>
+          <angular_velocity>
+            <x>
+              <noise type="gaussian">
+                <mean>0.0</mean>
+                <stddev>0.0002</stddev>
+              </noise>
+            </x>
+            <y>
+              <noise type="gaussian">
+                <mean>0.0</mean>
+                <stddev>0.0002</stddev>
+              </noise>
+            </y>
+            <z>
+              <noise type="gaussian">
+                <mean>0.0</mean>
+                <stddev>0.0002</stddev>
+              </noise>
+            </z>
+          </angular_velocity>
+          <linear_acceleration>
+            <x>
+              <noise type="gaussian">
+                <mean>0.0</mean>
+                <stddev>0.017</stddev>
+              </noise>
+            </x>
+            <y>
+              <noise type="gaussian">
+                <mean>0.0</mean>
+                <stddev>0.017</stddev>
+              </noise>
+            </y>
+            <z>
+              <noise type="gaussian">
+                <mean>0.0</mean>
+                <stddev>0.017</stddev>
+              </noise>
+            </z>
+          </linear_acceleration>
+        </imu>
+      </sensor>
+    </link>
+
+    <link name="X3_1/rotor_0">
+      <pose> 0.04258 -0.07459 0.0259 0 0 0</pose>
+      <inertial>
+        <mass>0.0002</mass>
+        <inertia>
+          <ixx>1.0e-07</ixx>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyy>1.0e-07</iyy>
+          <iyz>0</iyz>
+          <izz>2.0e-07</izz>
+        </inertia>
+      </inertial>
+      <collision name="X3_1/rotor_0_collision">
+        <geometry>
+          <cylinder>
+            <length>0.001702</length>
+            <radius>0.034043</radius>
+          </cylinder>
+        </geometry>
+      </collision>
+      <visual name="X3_1/rotor_0_visual">
+        <geometry>
+          <mesh>
+            <uri>model://X3_1/meshes/propeller_ccw.dae</uri>
+            <scale>0.034043 0.034043 0.034043</scale>
+          </mesh>
+        </geometry>
+      </visual>
+      <gravity>1</gravity>
+      <velocity_decay/>
+    </link>
+    <joint name="X3_1/rotor_0_joint" type="revolute">
+      <parent>X3_1/base_link</parent>
+      <child>X3_1/rotor_0</child>
+      <axis>
+        <xyz>0 0 1</xyz>
+        <limit>
+          <lower>-1e16</lower>
+          <upper>1e16</upper>
+        </limit>
+        <dynamics>
+          <spring_reference>0</spring_reference>
+          <spring_stiffness>0</spring_stiffness>
+        </dynamics>
+        <use_parent_model_frame>1</use_parent_model_frame>
+      </axis>
+    </joint>
+
+    <link name="X3_1/rotor_1">
+      <pose>-0.04708  0.07016 0.0259 0 0 0</pose>
+      <inertial>
+        <mass>0.0002</mass>
+        <inertia>
+          <ixx>1.0e-07</ixx>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyy>1.0e-07</iyy>
+          <iyz>0</iyz>
+          <izz>2.0e-07</izz>
+        </inertia>
+      </inertial>
+      <collision name="X3_1/rotor_1_collision">
+        <geometry>
+          <cylinder>
+            <length>0.001702</length>
+            <radius>0.034043</radius>
+          </cylinder>
+        </geometry>
+      </collision>
+      <visual name="X3_1/rotor_1_visual">
+        <geometry>
+          <mesh>
+            <uri>model://X3_1/meshes/propeller_ccw.dae</uri>
+            <scale>0.034043 0.034043 0.034043</scale>
+          </mesh>
+        </geometry>
+      </visual>
+      <gravity>1</gravity>
+      <velocity_decay/>
+    </link>
+    <joint name="X3_1/rotor_1_joint" type="revolute">
+      <parent>X3_1/base_link</parent>
+      <child>X3_1/rotor_1</child>
+      <axis>
+        <xyz>0 0 1</xyz>
+        <limit>
+          <lower>-1e16</lower>
+          <upper>1e16</upper>
+        </limit>
+        <dynamics>
+          <spring_reference>0</spring_reference>
+          <spring_stiffness>0</spring_stiffness>
+        </dynamics>
+        <use_parent_model_frame>1</use_parent_model_frame>
+      </axis>
+    </joint>
+
+    <link name="X3_1/rotor_2">
+      <pose> 0.04258  0.07576 0.0259 0 0 0</pose>
+      <inertial>
+        <mass>0.0002</mass>
+        <inertia>
+          <ixx>1.0e-07</ixx>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyy>1.0e-07</iyy>
+          <iyz>0</iyz>
+          <izz>2.0e-07</izz>
+        </inertia>
+      </inertial>
+      <collision name="X3_1/rotor_2_collision">
+        <geometry>
+          <cylinder>
+            <length>0.001702</length>
+            <radius>0.034043</radius>
+          </cylinder>
+        </geometry>
+      </collision>
+      <visual name="X3_1/rotor_2_visual">
+        <geometry>
+          <mesh>
+            <uri>model://X3_1/meshes/propeller_cw.dae</uri>
+            <scale>0.034043 0.034043 0.034043</scale>
+          </mesh>
+        </geometry>
+      </visual>
+      <gravity>1</gravity>
+      <velocity_decay/>
+    </link>
+    <joint name="X3_1/rotor_2_joint" type="revolute">
+      <parent>X3_1/base_link</parent>
+      <child>X3_1/rotor_2</child>
+      <axis>
+        <xyz>0 0 1</xyz>
+        <limit>
+          <lower>-1e16</lower>
+          <upper>1e16</upper>
+        </limit>
+        <dynamics>
+          <spring_reference>0</spring_reference>
+          <spring_stiffness>0</spring_stiffness>
+        </dynamics>
+        <use_parent_model_frame>1</use_parent_model_frame>
+      </axis>
+    </joint>
+
+    <link name="X3_1/rotor_3">
+      <pose>-0.04708 -0.06899 0.0259 0 0 0</pose>
+      <inertial>
+        <mass>0.0002</mass>
+        <inertia>
+          <ixx>1.0e-07</ixx>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyy>1.0e-07</iyy>
+          <iyz>0</iyz>
+          <izz>2.0e-07</izz>
+        </inertia>
+      </inertial>
+      <collision name="X3_1/rotor_3_collision">
+        <geometry>
+          <cylinder>
+            <length>0.001702</length>
+            <radius>0.034043</radius>
+          </cylinder>
+        </geometry>
+      </collision>
+      <visual name="X3_1/rotor_3_visual">
+        <geometry>
+          <mesh>
+            <uri>model://X3_1/meshes/propeller_cw.dae</uri>
+            <scale>0.034043 0.034043 0.034043</scale>
+          </mesh>
+        </geometry>
+      </visual>
+      <gravity>1</gravity>
+      <velocity_decay/>
+    </link>
+    <joint name="X3_1/rotor_3_joint" type="revolute">
+      <parent>X3_1/base_link</parent>
+      <child>X3_1/rotor_3</child>
+      <axis>
+        <xyz>0 0 1</xyz>
+        <limit>
+          <lower>-1e16</lower>
+          <upper>1e16</upper>
+        </limit>
+        <dynamics>
+          <spring_reference>0</spring_reference>
+          <spring_stiffness>0</spring_stiffness>
+        </dynamics>
+        <use_parent_model_frame>1</use_parent_model_frame>
+      </axis>
+    </joint>
+
+    <!-- Camera link (extrinsics: imu^T_cam, imu^R_cam from VINS config; pose = camera in base/IMU frame) -->
+    <link name="X3_1/camera_link">
+      <pose>-0.0005 0.00205 0.0212 0.0 -0.523599 0.0</pose>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia>
+          <ixx>1e-08</ixx>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyy>1e-08</iyy>
+          <iyz>0</iyz>
+          <izz>1e-08</izz>
+        </inertia>
+      </inertial>
+      <visual name="X3_1/camera_visual">
+        <geometry>
+          <box>
+            <size>0.0068 0.0136 0.0068</size>
+          </box>
+        </geometry>
+      </visual>
+      <sensor name="camera" type="camera">
+        <camera>
+          <horizontal_fov>1.309</horizontal_fov>
+          <vertical_fov>1.0472</vertical_fov>
+          <image>
+            <width>1280</width>
+            <height>720</height>
+          </image>
+          <clip>
+            <near>0.1</near>
+            <far>100</far>
+          </clip>
+          <distortion>
+            <k1>-0.25390268</k1>
+            <k2>0.06240127</k2>
+            <k3>0</k3>
+            <p1>-0.00113674</p1>
+            <p2>0.00213326</p2>
+          </distortion>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>30</update_rate>
+        <topic>image_raw</topic>
+        <frame>X3_1/camera_link</frame>
+      </sensor>
+    </link>
+    <joint name="X3_1/camera_joint" type="fixed">
+      <parent>X3_1/base_link</parent>
+      <child>X3_1/camera_link</child>
+    </joint>
+
+    <plugin
+      filename="gz-sim-multicopter-motor-model-system"
+      name="gz::sim::systems::MulticopterMotorModel">
+      <robotNamespace>X3_1</robotNamespace>
+      <jointName>X3_1/rotor_0_joint</jointName>
+      <linkName>X3_1/rotor_0</linkName>
+      <turningDirection>ccw</turningDirection>
+      <timeConstantUp>0.0125</timeConstantUp>
+      <timeConstantDown>0.025</timeConstantDown>
+      <maxRotVelocity>800.0</maxRotVelocity>
+      <motorConstant>3.359e-07</motorConstant>
+      <momentConstant>0.00544</momentConstant>
+      <commandSubTopic>gazebo/command/motor_speed</commandSubTopic>
+      <motorNumber>0</motorNumber>
+      <rotorDragCoefficient>1.07e-06</rotorDragCoefficient>
+      <rollingMomentCoefficient>1.33e-08</rollingMomentCoefficient>
+      <motorSpeedPubTopic>motor_speed/0</motorSpeedPubTopic>
+      <rotorVelocitySlowdownSim>10</rotorVelocitySlowdownSim>
+      <motorType>velocity</motorType>
+    </plugin>
+    <plugin
+      filename="gz-sim-multicopter-motor-model-system"
+      name="gz::sim::systems::MulticopterMotorModel">
+      <robotNamespace>X3_1</robotNamespace>
+      <jointName>X3_1/rotor_1_joint</jointName>
+      <linkName>X3_1/rotor_1</linkName>
+      <turningDirection>ccw</turningDirection>
+      <timeConstantUp>0.0125</timeConstantUp>
+      <timeConstantDown>0.025</timeConstantDown>
+      <maxRotVelocity>800.0</maxRotVelocity>
+      <motorConstant>3.359e-07</motorConstant>
+      <momentConstant>0.00544</momentConstant>
+      <commandSubTopic>gazebo/command/motor_speed</commandSubTopic>
+      <motorNumber>1</motorNumber>
+      <rotorDragCoefficient>1.07e-06</rotorDragCoefficient>
+      <rollingMomentCoefficient>1.33e-08</rollingMomentCoefficient>
+      <motorSpeedPubTopic>motor_speed/1</motorSpeedPubTopic>
+      <rotorVelocitySlowdownSim>10</rotorVelocitySlowdownSim>
+      <motorType>velocity</motorType>
+    </plugin>
+    <plugin
+      filename="gz-sim-multicopter-motor-model-system"
+      name="gz::sim::systems::MulticopterMotorModel">
+      <robotNamespace>X3_1</robotNamespace>
+      <jointName>X3_1/rotor_2_joint</jointName>
+      <linkName>X3_1/rotor_2</linkName>
+      <turningDirection>cw</turningDirection>
+      <timeConstantUp>0.0125</timeConstantUp>
+      <timeConstantDown>0.025</timeConstantDown>
+      <maxRotVelocity>800.0</maxRotVelocity>
+      <motorConstant>3.359e-07</motorConstant>
+      <momentConstant>0.00544</momentConstant>
+      <commandSubTopic>gazebo/command/motor_speed</commandSubTopic>
+      <motorNumber>2</motorNumber>
+      <rotorDragCoefficient>1.07e-06</rotorDragCoefficient>
+      <rollingMomentCoefficient>1.33e-08</rollingMomentCoefficient>
+      <motorSpeedPubTopic>motor_speed/2</motorSpeedPubTopic>
+      <rotorVelocitySlowdownSim>10</rotorVelocitySlowdownSim>
+      <motorType>velocity</motorType>
+    </plugin>
+    <plugin
+      filename="gz-sim-multicopter-motor-model-system"
+      name="gz::sim::systems::MulticopterMotorModel">
+      <robotNamespace>X3_1</robotNamespace>
+      <jointName>X3_1/rotor_3_joint</jointName>
+      <linkName>X3_1/rotor_3</linkName>
+      <turningDirection>cw</turningDirection>
+      <timeConstantUp>0.0125</timeConstantUp>
+      <timeConstantDown>0.025</timeConstantDown>
+      <maxRotVelocity>800.0</maxRotVelocity>
+      <motorConstant>3.359e-07</motorConstant>
+      <momentConstant>0.00544</momentConstant>
+      <commandSubTopic>gazebo/command/motor_speed</commandSubTopic>
+      <motorNumber>3</motorNumber>
+      <rotorDragCoefficient>1.07e-06</rotorDragCoefficient>
+      <rollingMomentCoefficient>1.33e-08</rollingMomentCoefficient>
+      <motorSpeedPubTopic>motor_speed/3</motorSpeedPubTopic>
+      <rotorVelocitySlowdownSim>10</rotorVelocitySlowdownSim>
+      <motorType>velocity</motorType>
+    </plugin>
+    <plugin
+      filename="gz-sim-multicopter-control-system"
+      name="gz::sim::systems::MulticopterVelocityControl">
+      <robotNamespace>X3_1</robotNamespace>
+      <commandSubTopic>gazebo/command/twist</commandSubTopic>
+      <enableSubTopic>enable</enableSubTopic>
+      <comLinkName>X3_1/base_link</comLinkName>
+      <velocityGain>0.25 0.25 0.25</velocityGain>
+      <attitudeGain>0.12 0.16 0.02</attitudeGain>
+      <angularRateGain>0.02 0.025 0.01</angularRateGain>
+      <maximumLinearAcceleration>2.0 2.0 2.0</maximumLinearAcceleration>
+
+      <rotorConfiguration>
+        <rotor>
+          <jointName>X3_1/rotor_0_joint</jointName>
+          <forceConstant>3.359e-07</forceConstant>
+          <momentConstant>0.00544</momentConstant>
+          <direction>1</direction>
+        </rotor>
+        <rotor>
+          <jointName>X3_1/rotor_1_joint</jointName>
+          <forceConstant>3.359e-07</forceConstant>
+          <momentConstant>0.00544</momentConstant>
+          <direction>1</direction>
+        </rotor>
+        <rotor>
+          <jointName>X3_1/rotor_2_joint</jointName>
+          <forceConstant>3.359e-07</forceConstant>
+          <momentConstant>0.00544</momentConstant>
+          <direction>-1</direction>
+        </rotor>
+        <rotor>
+          <jointName>X3_1/rotor_3_joint</jointName>
+          <forceConstant>3.359e-07</forceConstant>
+          <momentConstant>0.00544</momentConstant>
+          <direction>-1</direction>
+        </rotor>
+      </rotorConfiguration>
+    </plugin>
+    <plugin
+      filename="gz-sim-odometry-publisher-system"
+      name="gz::sim::systems::OdometryPublisher">
+      <odom_frame>world</odom_frame>
+      <robot_base_frame>X3_1/base_link</robot_base_frame>
+      <odom_publish_frequency>50</odom_publish_frequency>
+      <dimensions>3</dimensions>
+    </plugin>
+  </model>
+</sdf>
