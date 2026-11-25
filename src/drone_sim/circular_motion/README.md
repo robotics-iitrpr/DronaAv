@@ -16,7 +16,7 @@ ROS 2 Jazzy trajectory generator, dual-camera overhead ArUco localization + live
    - Sorts vehicles counterclockwise around the locked ground centroid `(x_c, y_c)` and selects the cyclic slot shift minimizing total squared chord travel to perimeter targets, preventing trajectory crossings from arbitrary or randomized spawns.
 4. **Dual-Mode Localization & Interactive Live HUD (`aruco_odometry_bridge.py`):**
    - **Standalone Mock Mode:** Publishes `/<ns>/odometry` and `/<ns>/pose` at `30 Hz` with active timestamps, realistic diagonal 6x6 covariances, and first-order target responder physics for offline testing without Gazebo.
-   - **Gazebo Overhead Vision + HUD Mode:** Fuses dual 10 ft (`3.048 m`) overhead camera detections using `SOLVEPNP_IPPE_SQUARE` onto `/<ns>/vision/odom` and displays a live OpenCV HUD with `[RESTART (R)]`, `[RANDOMIZE (N)]`, and `[LAND (L)]` controls.
+   - **Gazebo Overhead Vision + HUD Mode:** Fuses dual 10 ft (`3.048 m`) overhead camera detections using `SOLVEPNP_IPPE_SQUARE` (compatible with OpenCV 4.6 and 4.7+) onto `/<ns>/vision/odom` and displays a live OpenCV HUD with `[RESTART (R)]`, `[RANDOMIZE (N)]`, and `[LAND (L)]` controls.
 5. **Continuous Safety & Auto-Reset Recovery:**
    - `250 ms` per-drone odometry watchdog, `0.40 m` 3D Euclidean collision freeze, `10 ft` ceiling camera frustum check, `/swarm/reset` & `/swarm/land` topics, and automatic Gazebo `|<<` clock-rollback recovery.
 
@@ -26,17 +26,19 @@ ROS 2 Jazzy trajectory generator, dual-camera overhead ArUco localization + live
 
 - `circular_structure_generator.py`: Main 50 Hz ROS 2 trajectory generator and safety state machine (registered executable: `circular_wave_generator`).
 - `aruco_odometry_bridge.py`: Mock odometry responder, dual-camera 6-DoF ArUco localizer, and interactive OpenCV HUD (registered executable: `aruco_odometry_bridge`).
-- `preflight_circular_wave_validator.py`: Offline NumPy/Matplotlib script verifying 3D separation (`>= 0.40 m`), velocity (`<= 1.50 m/s`), acceleration (`<= 2.00 m/s^2`), and arena frustum bounds; outputs `circular_wave_validation.png`.
+- `preflight_circular_wave_validator.py`: Offline NumPy/Matplotlib script verifying 3D separation (`>= 0.40 m`), velocity (`<= 1.50 m/s`), acceleration (`<= 2.00 m/s^2`), and arena frustum bounds; outputs `circular_wave_validation.png` (registered executable: `preflight_circular_wave_validator`).
 - `OVERVIEW_FOR_REVIEW.md`: Detailed architectural, mathematical, and control-law documentation.
 
 ---
 
 ## Process to Build & Run
 
+Every snippet automatically resolves the `DronaAv` workspace directory from any terminal.
+
 ### 1. Build the Package
 
 ```bash
-cd ~/DronaAv
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash
 colcon build --symlink-install --packages-select drone_sim
 source install/setup.bash
@@ -45,19 +47,23 @@ source install/setup.bash
 ### 2. Run Offline Pre-Flight Validation
 
 ```bash
-python3 src/drone_sim/circular_motion/preflight_circular_wave_validator.py
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+ros2 run drone_sim preflight_circular_wave_validator
 ```
 
 ### 3. Run 4-Drone Gazebo Simulation + Live HUD
 
 **Terminal 1 — Launch Gazebo Harmonic (4 Drones + Bridge + Controller + Live HUD):**
 ```bash
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 launch drone_sim x3_sim.launch.py
 ```
 
 **Terminal 2 — Run Circular Wave Trajectory Generator:**
 ```bash
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 run drone_sim circular_wave_generator
 ```
@@ -68,18 +74,21 @@ ros2 run drone_sim circular_wave_generator
 
 **Terminal 1 — Start Mock Odometry Bridge:**
 ```bash
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 run drone_sim aruco_odometry_bridge
 ```
 
 **Terminal 2 — Start Circular Wave Generator:**
 ```bash
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 run drone_sim circular_wave_generator
 ```
 
 **Terminal 3 — Verify 50 Hz Setpoints:**
 ```bash
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 topic hz /X3_1/target_pose
 ros2 topic echo /X3_1/cmd_vel --once

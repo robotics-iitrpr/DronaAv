@@ -261,18 +261,20 @@ class ArucoOdometryBridge(Node):
             self.timer = self.create_timer(self.dt, self._update_and_publish)
 
     def _init_aruco_detector(self) -> None:
-        """Configure sub-pixel OpenCV DICT_4X4_50 ArUco detector."""
+        """Configure sub-pixel OpenCV DICT_4X4_50 ArUco detector across OpenCV 4.6 and 4.7+."""
         if cv2 is None or aruco is None:
             raise RuntimeError('OpenCV with cv2.aruco is required for Gazebo vision mode.')
 
-        if hasattr(aruco, 'getPredefinedDictionary'):
+        # Prefer legacy C++ factory functions when present (OpenCV <= 4.6 segfaults on DetectorParameters())
+        if hasattr(aruco, 'ArucoDetector'):
             self.aruco_dict = aruco.getPredefinedDictionary(aruco.DICT_4X4_50)
-        else:
-            self.aruco_dict = aruco.Dictionary_get(aruco.DICT_4X4_50)
-
-        if hasattr(aruco, 'DetectorParameters'):
             params = aruco.DetectorParameters()
         else:
+            self.aruco_dict = (
+                aruco.Dictionary_get(aruco.DICT_4X4_50)
+                if hasattr(aruco, 'Dictionary_get')
+                else aruco.getPredefinedDictionary(aruco.DICT_4X4_50)
+            )
             params = aruco.DetectorParameters_create()
 
         params.adaptiveThreshWinSizeMin = 3
@@ -285,6 +287,8 @@ class ArucoOdometryBridge(Node):
 
         if hasattr(aruco, 'ArucoDetector'):
             self.detector = aruco.ArucoDetector(self.aruco_dict, self.detector_params)
+        else:
+            self.detector = None
 
     def _init_usb_camera_tracker(self) -> None:
         """Initialize physical USB camera ArUco tracker with mock fallback."""

@@ -54,7 +54,7 @@ DronaAv/
 
 4. **Dual 10 ft (`3.048 m`) Overhead ArUco Vision Localization & Weighted Sensor Fusion**
    - Two overlapping overhead ceiling cameras (`(-0.30, 0, 3.048)` and `(+0.30, 0, 3.048)`) ensure 100% arena frustum visibility even at the `z = 1.60 m` wave crest.
-   - Runs `cv2.solvePnP(..., SOLVEPNP_IPPE_SQUARE)` on top-mounted `DICT_4X4_50` markers, compensates for 3D `base_link` marker offsets, and fuses multi-camera poses using inverse radial-distance weights `1 / (0.20 + d^2)` on `/<ns>/vision/odom`.
+   - Runs `cv2.solvePnP(..., SOLVEPNP_IPPE_SQUARE)` on top-mounted `DICT_4X4_50` markers (compatible with both OpenCV 4.6 and OpenCV 4.7+), compensates for 3D `base_link` marker offsets, and fuses multi-camera poses using inverse radial-distance weights `1 / (0.20 + d^2)` on `/<ns>/vision/odom`.
    - Runtime toggle (`localization:=sim|vision`) switches seamlessly between Gazebo ground truth and overhead camera vision.
 
 5. **Interactive OpenCV Vision & Wave Telemetry HUD**
@@ -77,16 +77,18 @@ DronaAv/
 - **OS:** Ubuntu 24.04 LTS
 - **Middleware:** ROS 2 Jazzy Jalisco (`ros-jazzy-desktop`, `ros-jazzy-ros-gz-bridge`)
 - **Simulator:** Gazebo Harmonic (`gz-sim` 8.x)
-- **Python Libraries:** `numpy`, `matplotlib`, `opencv-python` (`cv2.aruco`)
+- **Python Libraries:** `python3-numpy`, `python3-matplotlib`, `python3-opencv`
 
 ---
 
 ## 4. Build & Run Instructions
 
+Every block below automatically locates and enters the `DronaAv` repository root, so you can paste any block directly into a brand-new terminal window.
+
 ### Step 1: Build the Workspace
 
 ```bash
-cd ~/DronaAv
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash
 colcon build --symlink-install --packages-select drone_sim
 source install/setup.bash
@@ -97,15 +99,20 @@ source install/setup.bash
 Verifies minimum 3D inter-drone distance, velocity/acceleration limits, and 10 ft camera frustum geometry, and saves `src/drone_sim/circular_motion/circular_wave_validation.png`:
 
 ```bash
-python3 src/drone_sim/circular_motion/preflight_circular_wave_validator.py
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+ros2 run drone_sim preflight_circular_wave_validator
 ```
+
+*(Or directly via Python from the repository root: `python3 src/drone_sim/circular_motion/preflight_circular_wave_validator.py`)*
 
 ### Step 3: Launch 4-Drone Gazebo Simulation + Circular Wave
 
-Open **two terminals** inside the workspace:
+Open **two terminals**:
 
 **Terminal 1 — Launch 4-Drone Gazebo Harmonic Simulation & Live HUD:**
 ```bash
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash
 source install/setup.bash
 ros2 launch drone_sim x3_sim.launch.py
@@ -113,6 +120,7 @@ ros2 launch drone_sim x3_sim.launch.py
 
 **Terminal 2 — Start the Circular Rotating Wave Trajectory Generator:**
 ```bash
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash
 source install/setup.bash
 ros2 run drone_sim circular_wave_generator
@@ -127,10 +135,12 @@ Fly all 4 quadrotors using 6-DoF ArUco pose estimates fused from the dual 10 ft 
 
 ```bash
 # Terminal 1:
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 launch drone_sim x3_sim.launch.py localization:=vision
 
 # Terminal 2:
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 run drone_sim circular_wave_generator --ros-args -p localization_source:=vision
 ```
@@ -140,10 +150,12 @@ Automatically generates `N` ArUco-tagged models, world SDF, and bridge mappings,
 
 ```bash
 # Terminal 1:
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 launch drone_sim x3_sim.launch.py num_drones:=6
 
 # Terminal 2:
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 run drone_sim circular_wave_generator --ros-args -p num_drones:=6 -p radius:=-1.0
 ```
@@ -153,14 +165,17 @@ Test the 50 Hz trajectory generator and FSM transitions headlessly using the moc
 
 ```bash
 # Terminal 1 (Mock Odometry Publisher at 30 Hz):
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 run drone_sim aruco_odometry_bridge
 
 # Terminal 2 (Circular Wave Generator at 50 Hz):
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 run drone_sim circular_wave_generator
 
 # Terminal 3 (Inspect Published Setpoints & Rate):
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 topic hz /X3_1/target_pose
 ros2 topic echo /X3_1/cmd_vel --once

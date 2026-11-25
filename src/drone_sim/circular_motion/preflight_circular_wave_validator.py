@@ -238,8 +238,17 @@ class ScalableCircularWaveValidator:
         return True
 
 
+def _default_output_plot() -> Path:
+    script_path = Path(__file__).resolve()
+    for parent in script_path.parents:
+        candidate_dir = parent / 'src' / 'drone_sim' / 'circular_motion'
+        if candidate_dir.is_dir():
+            return candidate_dir / 'circular_wave_validation.png'
+    return script_path.parent / 'circular_wave_validation.png'
+
+
 def main() -> None:
-    default_plot = Path(__file__).resolve().parent / 'circular_wave_validation.png'
+    default_plot = _default_output_plot()
     parser = argparse.ArgumentParser(description='Validate N-drone circular rotating wave kinematics.')
     parser.add_argument('--num-drones', type=int, default=4)
     parser.add_argument('--radius', type=float, default=0.80)

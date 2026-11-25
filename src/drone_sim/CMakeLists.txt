@@ -47,4 +47,10 @@ install(
   RENAME aruco_odometry_bridge
 )
 
+install(
+  PROGRAMS circular_motion/preflight_circular_wave_validator.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME preflight_circular_wave_validator
+)
+
 ament_package()

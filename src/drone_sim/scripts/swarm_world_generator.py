@@ -159,7 +159,11 @@ def main() -> None:
 
     models_dir = args.output_dir / 'models'
     models_dir.mkdir(parents=True, exist_ok=True)
-    dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    dictionary = (
+        cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+        if hasattr(cv2.aruco, 'ArucoDetector')
+        else cv2.aruco.Dictionary_get(cv2.aruco.DICT_4X4_50)
+    )
 
     for idx in range(args.num_drones):
         create_drone_model(args.model_template, models_dir, idx, dictionary)
