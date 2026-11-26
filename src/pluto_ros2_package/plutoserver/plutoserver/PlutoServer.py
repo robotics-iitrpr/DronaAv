@@ -1,11 +1,19 @@
 import rclpy
 from rclpy.node import Node
 from custom_msgs.srv import PlutoPilot
+from custom_msgs.msg import SensorMsg
 
 class PlutoServer(Node):
     def __init__(self):
         super().__init__('pluto_service')
-        self.srv = self.create_service(PlutoPilot, 'pluto_service', self.handle_request)
+
+        self.declare_parameter('drone_id', 1)
+        self.drone_id = self.get_parameter('drone_id').value
+        service_name = f'/d{self.drone_id}_pluto_service'
+        sensor_data_topic = f'/d{self.drone_id}_sensor_data'
+
+        self.srv = self.create_service(PlutoPilot, service_name, self.handle_request)
+        self.sensor_data_pub = self.create_publisher(SensorMsg, sensor_data_topic, 10)
         self.get_logger().info('Ready to Provide Pluto Service')
 
     def handle_request(self, request, response):
@@ -17,6 +25,25 @@ class PlutoServer(Node):
         self.get_logger().info('Roll=%i, Pitch=%i, Yaw=%i' % (request.roll, request.pitch, request.yaw))
         self.get_logger().info('Altitude=%f' % request.alt)
         self.get_logger().info('Battery=%f RSSI=%i' % (request.battery, request.rssi))
+
+        sensor_msg = SensorMsg()
+        sensor_msg.acc_x = request.acc_x
+        sensor_msg.acc_y = request.acc_y
+        sensor_msg.acc_z = request.acc_z
+        sensor_msg.gyro_x = request.gyro_x
+        sensor_msg.gyro_y = request.gyro_y
+        sensor_msg.gyro_z = request.gyro_z
+        sensor_msg.mag_x = request.mag_x
+        sensor_msg.mag_y = request.mag_y
+        sensor_msg.mag_z = request.mag_z
+        sensor_msg.roll = request.roll
+        sensor_msg.pitch = request.pitch
+        sensor_msg.yaw = request.yaw
+        sensor_msg.altitude = request.alt
+        sensor_msg.battery = request.battery
+        sensor_msg.rssi = request.rssi
+
+        self.sensor_data_pub.publish(sensor_msg)
 
         # Populate the response fields
         response.rc_aux1 = 1800

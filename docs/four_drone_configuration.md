@@ -1,0 +1,70 @@
+# Four-Drone ROS 2 Configuration
+
+This guide covers running one `PlutoNode` and one `PlutoServer` for each of four Pluto drones. Each drone is assigned an ID from 1 to 4. The ID determines that drone's command topics, sensor topic, and telemetry service name.
+
+## Build
+
+From the workspace root, source the installed ROS 2 distribution and build the packages:
+
+```bash
+source /opt/ros/<ros_distro>/setup.bash
+colcon build --packages-up-to plutodrone plutoserver
+source install/setup.bash
+```
+
+Replace `<ros_distro>` with the installed distribution, such as `humble` or `jazzy`.
+
+## Launch the four drone connections
+
+In a second sourced terminal, provide each drone's IP address:
+
+```bash
+ros2 launch plutodrone plutodrone.launch.py \
+  drone1_ip_address:=192.168.1.101 \
+  drone2_ip_address:=192.168.1.102 \
+  drone3_ip_address:=192.168.1.103 \
+  drone4_ip_address:=192.168.1.104
+```
+
+The IP arguments are optional. If omitted, all four default to `192.168.1.143`. Override them when the drones have different addresses. `PlutoNode` uses TCP port `23` to connect to the supplied IP.
+
+The launch file starts `pluto_node_d1` through `pluto_node_d4`, setting each node's `drone_id` and `ip_address` parameters. When running a node directly instead of through the launch file, `drone_id` defaults to `1`, and `ip_address` defaults to `192.168.1.143`.
+
+## Launch the four servers
+
+In one sourced terminal:
+
+```bash
+ros2 launch plutoserver plutoserver.launch.py
+```
+
+This starts four server nodes: `pluto_server_d1` through `pluto_server_d4`. Each server provides its matching telemetry service and publishes its matching sensor topic.
+
+## Per-drone ROS interfaces
+
+For drone ID `N`, where `N` is 1, 2, 3, or 4:
+
+| Interface | Name | Type | Direction |
+|---|---|---|---|
+| Manual command | `/dN_drone_command` | `custom_msgs/msg/PlutoMsg` | `PlutoNode` subscribes |
+| Autopilot command | `/dN_drone_ap_command` | `custom_msgs/msg/PlutoMsgAP` | `PlutoNode` subscribes |
+| Telemetry service | `/dN_pluto_service` | `custom_msgs/srv/PlutoPilot` | `PlutoNode` calls; `PlutoServer` provides |
+| Sensor data | `/dN_sensor_data` | `custom_msgs/msg/SensorMsg` | `PlutoServer` publishes |
+
+For example, drone 2 uses `/d2_drone_command`, `/d2_drone_ap_command`, `/d2_pluto_service`, and `/d2_sensor_data`.
+
+The existing keyboard handler publishes to the unprefixed `/drone_command` topic. It will not reach these per-drone subscriptions unless that publisher is updated or remapped. Likewise, an autopilot command source must publish to the corresponding `/dN_drone_ap_command` topic.
+
+## Check the running interfaces
+
+After launching, inspect the nodes, topics, and services:
+
+```bash
+ros2 node list
+ros2 topic list
+ros2 service list
+```
+
+Expect node names `pluto_node_d1` through `pluto_node_d4` and `pluto_server_d1` through `pluto_server_d4`. Per-drone service and topic names should follow the table above.
+
+If a drone connection fails, verify that the computer and drone are on the same network, confirm the drone's current IP address, and check that TCP port `23` is reachable.

@@ -38,6 +38,13 @@ class PlutoNode(Node):
     def __init__(self):
         super().__init__('pluto_node')
 
+        self.declare_parameter('drone_id', 1)
+        self.drone_id = self.get_parameter('drone_id').value
+        self.declare_parameter('ip_address', '192.168.1.143')
+        self.ip_address = self.get_parameter('ip_address').value
+        command_topic = f'/d{self.drone_id}_drone_command'
+        ap_command_topic = f'/d{self.drone_id}_drone_ap_command'
+
         self.is_socket_created = False
         self.is_auto_pilot_on = False
         self.command_type = NONE_COMMAND
@@ -50,13 +57,16 @@ class PlutoNode(Node):
         self.pro = Protocol()
 
         # Create ROS 2 service client
-        self.service_client = self.create_client(PlutoPilot, 'pluto_service')
+        self.service_client = self.create_client(
+            PlutoPilot,
+            f'/d{self.drone_id}_pluto_service',
+        )
         # while not self.service_client.wait_for_service(timeout_sec=1.0):
         #     self.get_logger().info('Service not available, waiting...')
 
         # Subscribe to topics
-        self.sub = self.create_subscription(PlutoMsg, '/drone_command', self.read_drone_command, 10)
-        self.sub_auto_pilot = self.create_subscription(PlutoMsgAP, '/drone_ap_command', self.read_drone_ap_command, 10)
+        self.sub = self.create_subscription(PlutoMsg, command_topic, self.read_drone_command, 10)
+        self.sub_auto_pilot = self.create_subscription(PlutoMsgAP, ap_command_topic, self.read_drone_ap_command, 10)
 
         self.lock_user_rc = threading.Lock()
         self.lock_command_type = threading.Lock()
@@ -112,7 +122,7 @@ class PlutoNode(Node):
                     self.command_type_ap = msg.command_type
 
     def create_socket(self):
-        is_socket_created = connectSock()
+        is_socket_created = connectSock(self.ip_address)
         self.is_socket_created = is_socket_created
 
         if is_socket_created:

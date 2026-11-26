@@ -3,18 +3,17 @@ import errno
 import select
 
 PORT = 23
-IP_ADDRESS = "192.168.1.143"
 CAMERA_PORT = 9060
 CAMERA_IP_ADDRESS = "192.168.0.1"
 
 sock = None
 
-def connectSock():
+def connectSock(ip_address):
     global sock
     sockID = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sockID.setblocking(0)  # Set socket to non-blocking
 
-    addr = (IP_ADDRESS, PORT)
+    addr = (ip_address, PORT)
     try:
         sockID.connect(addr)
     except socket.error as e:

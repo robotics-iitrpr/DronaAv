@@ -24,6 +24,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/PlutoMsg.msg"
   "msg/PlutoMsgAP.msg"
   "srv/PlutoPilot.srv"
+  "msg/SensorMsg.msg"
 )
 # uncomment the following section in order to fill in
 # further dependencies manually.
