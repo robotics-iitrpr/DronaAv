@@ -1,0 +1,18 @@
+# ROS 2 build files
+build/
+install/
+log/
+
+# Python generated files
+__pycache__/
+*.pyc
+
+# Colcon
+.colcon/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
