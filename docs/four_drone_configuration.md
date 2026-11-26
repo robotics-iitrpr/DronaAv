@@ -40,12 +40,23 @@ ros2 launch plutoserver plutoserver.launch.py
 
 This starts four server nodes: `pluto_server_d1` through `pluto_server_d4`. Each server provides its matching telemetry service and publishes its matching sensor topic.
 
+## Launch keyboard control for one drone
+
+The keyboard launch file accepts a `drone_id` argument, which defaults to `1`. For example, to send keyboard commands to drone 2:
+
+```bash
+ros2 launch plutoserver drone_comb.launch.py drone_id:=2
+```
+
+The keyboard nodes use `/d2_input_key` between them and publish manual commands to `/d2_drone_command`. Run only one keyboard listener at a time; multiple listeners on the same computer may all react to the same keystrokes.
+
 ## Per-drone ROS interfaces
 
 For drone ID `N`, where `N` is 1, 2, 3, or 4:
 
 | Interface | Name | Type | Direction |
 |---|---|---|---|
+| Keyboard input | `/dN_input_key` | `std_msgs/msg/Int16` | `key_command` publishes; `key_handling` subscribes |
 | Manual command | `/dN_drone_command` | `custom_msgs/msg/PlutoMsg` | `PlutoNode` subscribes |
 | Autopilot command | `/dN_drone_ap_command` | `custom_msgs/msg/PlutoMsgAP` | `PlutoNode` subscribes |
 | Telemetry service | `/dN_pluto_service` | `custom_msgs/srv/PlutoPilot` | `PlutoNode` calls; `PlutoServer` provides |
@@ -53,7 +64,7 @@ For drone ID `N`, where `N` is 1, 2, 3, or 4:
 
 For example, drone 2 uses `/d2_drone_command`, `/d2_drone_ap_command`, `/d2_pluto_service`, and `/d2_sensor_data`.
 
-The existing keyboard handler publishes to the unprefixed `/drone_command` topic. It will not reach these per-drone subscriptions unless that publisher is updated or remapped. Likewise, an autopilot command source must publish to the corresponding `/dN_drone_ap_command` topic.
+An autopilot command source must publish to the corresponding `/dN_drone_ap_command` topic.
 
 ## Check the running interfaces
 

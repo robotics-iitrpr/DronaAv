@@ -32,7 +32,10 @@ class KeyCommand(Node):
 
     def __init__(self):
         super().__init__('key_command')
-        self.pub = self.create_publisher(Int16, '/input_key', 1)
+        self.declare_parameter('drone_id', 1)
+        self.drone_id = self.get_parameter('drone_id').value
+        input_key_topic = f'/d{self.drone_id}_input_key'
+        self.pub = self.create_publisher(Int16, input_key_topic, 1)
         self.rate = self.create_rate(100)
         self.msg_pub = 0
         self.keyboard_control = {

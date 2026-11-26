@@ -7,7 +7,11 @@ class SendData(Node):
     def __init__(self):
         super().__init__('key_handling')
         self.get_logger().info("Initiliazed node")
-        self.command_pub = self.create_publisher(PlutoMsg, '/drone_command', 1)
+        self.declare_parameter('drone_id', 1)
+        self.drone_id = self.get_parameter('drone_id').value
+        input_key_topic = f'/d{self.drone_id}_input_key'
+        command_topic = f'/d{self.drone_id}_drone_command'
+        self.command_pub = self.create_publisher(PlutoMsg, command_topic, 1)
 
         self.key_value = 0
         self.cmd = PlutoMsg()
@@ -25,7 +29,7 @@ class SendData(Node):
         self.cmd.trim_pitch = 0
         self.cmd.is_auto_pilot_on = False
 
-        self.create_subscription(Int16, '/input_key', self.identify_key, 1)
+        self.create_subscription(Int16, input_key_topic, self.identify_key, 1)
 
     def arm(self):
         self.cmd.rc_roll = 1500
