@@ -1,6 +1,10 @@
 # DronaAv – Pluto ROS 2 Integration
 
-ROS 2-based communication and control interface for the **Drona Aviation Pluto drone**. This repository integrates the Pluto ROS 2 package with DronaAv, providing Wi-Fi configuration, drone communication, custom ROS 2 interfaces and keyboard-based control.
+This repository contains the ROS 2 integration for the **Drona Aviation Pluto drone**, including drone communication, Wi-Fi configuration, custom ROS 2 messages and keyboard-based control.
+
+The repository includes the Pluto ROS 2 package along with a custom Wi-Fi configuration utility that allows users to configure the drone's connection to an external Wi-Fi network using a ROS 2 executable.
+
+---
 
 ## 1. Repository Structure
 
@@ -33,176 +37,55 @@ DronaAv/
 | Package | Description |
 |---|---|
 | `custom_msgs` | Custom ROS 2 messages and services |
-| `plutodrone` | Pluto drone communication and control interface |
-| `plutoserver` | Server-side communication and keyboard input handling |
+| `plutodrone` | Drone communication and control interface |
+| `plutoserver` | Server-side communication and keyboard control |
 
 ---
 
-## 2. Requirements
+## 2. PC Setup and Dependencies
 
-### Hardware
-- Drona Aviation Pluto drone.
-- Ubuntu-based computer with Wi-Fi connectivity.
-- Pluto drone battery.
+Follow these steps when setting up the repository on a new PC.
 
-### Software
-- Ubuntu Linux.
-- ROS 2.
-- Python 3.
-- Git.
-- Colcon build tools.
-- Telnet client.
+### 2.1 Operating System
 
-Install the required tools:
+The development environment uses Ubuntu Linux.
 
-```bash
-sudo apt update
-sudo apt install git telnet python3-pip python3-colcon-common-extensions
-```
+### 2.2 Install ROS 2
 
-Source your ROS 2 installation. The following example uses ROS 2 Jazzy:
+Install ROS 2 on your system by following the official installation instructions:
+
+[ROS 2 Installation Guide](https://docs.ros.org/en/jazzy/Installation.html)
+
+The commands below assume ROS 2 Jazzy.
+
+Source the ROS 2 environment:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
 ```
 
----
-
-## 3. Pluto Wi-Fi Configuration
-
-The Pluto drone supports different Wi-Fi operating modes:
-
-| Mode | Description |
-|---|---|
-| AP Mode | Pluto creates its own Wi-Fi network. |
-| STA Mode | Pluto connects to an external Wi-Fi network or hotspot. |
-| AP + STA Mode | Pluto operates in both modes simultaneously. |
-
-### 3.1 Access Point (AP) Mode
-
-In AP mode, the Pluto drone creates its own Wi-Fi network.
-
-**Steps:**
-
-1. Power on the Pluto drone.
-2. Connect your computer to the Pluto Wi-Fi network.
-3. Open a terminal and establish a Telnet connection.
-
-Default connection details:
-
-| Parameter | Value |
-|---|---|
-| SSID | `Pluto_XXXX` |
-| Password | `dronaaviation` |
-| IP Address | `192.168.4.1` |
-| Port | `23` |
-
-Connect using:
+### 2.3 Install Required Tools
 
 ```bash
-telnet 192.168.4.1 23
+sudo apt update
+
+sudo apt install -y \
+    git \
+    python3-pip \
+    python3-colcon-common-extensions \
+    python3-rosdep
 ```
 
-Test the AT command interface:
-
-```text
-+++AT
-```
-
-Expected response:
-
-```text
-OK
-```
-
-Set AP mode:
-
-```text
-+++AT MODE 2
-```
-
-### 3.2 Station (STA) Mode
-
-In STA mode, the Pluto drone connects to an external Wi-Fi network, such as a laptop or mobile hotspot.
-
-**Step 1: Configure Wi-Fi credentials**
-
-```text
-+++AT STA <SSID> <PASSWORD>
-```
-
-Example:
-
-```text
-+++AT STA MyHotspot MyPassword123
-```
-
-**Step 2: Enable STA mode**
-
-```text
-+++AT MODE 1
-```
-
-**Step 3: Restart the Wi-Fi module**
-
-```text
-+++AT RESET
-```
-
-After restarting, the Pluto drone attempts to connect to the configured Wi-Fi network.
-
-Check the connected devices list on your router or hotspot to identify the IP address assigned to Pluto.
-
-### 3.3 AP + STA Mode
-
-To enable simultaneous Access Point and Station operation:
-
-```text
-+++AT MODE 3
-```
-
-### 3.4 Check Current Wi-Fi Mode
-
-```text
-+++AT MODE
-```
-
-This command displays the current Wi-Fi operating mode.
-
-**Note:** AT command availability and exact syntax may vary with the installed Pluto Wi-Fi firmware. Refer to the official documentation before changing firmware-specific settings.
-
----
-
-## 4. Configure Drone IP Address
-
-After establishing Wi-Fi connectivity, update the drone IP address in:
-
-```text
-src/pluto_ros2_package/plutodrone/plutodrone/Common.py
-```
-
-The current development configuration uses:
-
-```text
-IP Address: 192.168.1.143
-Port: 23
-```
-
-The IP address must match the address assigned to your Pluto drone.
-
-If using STA mode, ensure that both the computer and Pluto are connected to the same network.
-
-Test connectivity:
+Initialize rosdep if it has not already been initialized:
 
 ```bash
-ping 192.168.1.143
+sudo rosdep init
+rosdep update
 ```
-
-Replace the IP address with the actual address of your drone if it changes.
 
 ---
 
-## 5. Clone the Repository
+## 3. Clone the Repository
 
 Create a ROS 2 workspace:
 
@@ -211,10 +94,16 @@ mkdir -p ~/DronaAv_ws/src
 cd ~/DronaAv_ws/src
 ```
 
-Clone the required branch:
+Clone the required repository branch:
 
 ```bash
 git clone -b pluto_hardware https://github.com/robotics-iitrpr/DronaAv.git
+```
+
+The repository will be available at:
+
+```text
+~/DronaAv_ws/src/DronaAv/
 ```
 
 Navigate to the workspace:
@@ -225,18 +114,23 @@ cd ~/DronaAv_ws
 
 ---
 
-## 6. Build the ROS 2 Workspace
+## 4. Install Dependencies and Build
 
-Source ROS 2:
+Source the ROS 2 environment:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
 ```
 
+Install dependencies:
+
+```bash
+rosdep install --from-paths src --ignore-src -r -y
+```
+
 Build the workspace:
 
 ```bash
-cd ~/DronaAv_ws
 colcon build --symlink-install
 ```
 
@@ -246,98 +140,98 @@ Source the workspace:
 source install/setup.bash
 ```
 
-Verify the installed packages:
+Verify that the packages are available:
 
 ```bash
 ros2 pkg list | grep -E 'plutodrone|plutoserver|custom_msgs'
 ```
 
-For convenience, add the following commands to `~/.bashrc`:
+### Automatically Source the Workspace
+
+To avoid sourcing the ROS 2 environment manually every time, add the following commands to your `~/.bashrc`:
 
 ```bash
 echo "source /opt/ros/jazzy/setup.bash" >> ~/.bashrc
 echo "source ~/DronaAv_ws/install/setup.bash" >> ~/.bashrc
 ```
 
----
-
-## 7. Running Pluto ROS 2 Nodes
-
-Before starting the nodes, ensure:
-
-- Pluto is powered on.
-- The computer is connected to the correct Wi-Fi network.
-- The drone IP address in `Common.py` is correct.
-- The ROS 2 workspace has been built and sourced.
-
-Open three separate terminals.
-
-### Terminal 1 – Pluto Drone Communication
+Reload the terminal configuration:
 
 ```bash
-source /opt/ros/jazzy/setup.bash
-source ~/DronaAv_ws/install/setup.bash
-
-ros2 run plutodrone plutonode
+source ~/.bashrc
 ```
-
-This starts the main Pluto communication node.
-
-### Terminal 2 – Pluto Server
-
-```bash
-source /opt/ros/jazzy/setup.bash
-source ~/DronaAv_ws/install/setup.bash
-
-ros2 run plutoserver plutoserver
-```
-
-This starts the server-side ROS 2 interface.
-
-### Terminal 3 – Keyboard Control
-
-```bash
-source /opt/ros/jazzy/setup.bash
-source ~/DronaAv_ws/install/setup.bash
-
-ros2 launch plutoserver drone_comb.launch.py
-```
-
-This launches the keyboard-based control interface.
 
 ---
 
-## 8. Wi-Fi Configuration Utility
+## 5. Pluto Drone Wi-Fi Configuration
 
-The package also contains a Wi-Fi configuration utility:
+The Pluto drone communicates with the PC over Wi-Fi.
+
+This repository includes a custom ROS 2 executable:
+
+```text
+pluto_config_wifi
+```
+
+It is provided through:
+
+```text
+plutodrone/plutodrone/pluto_config_wifi.py
+```
+
+The utility is intended to configure the Pluto drone's Wi-Fi connection in Station (STA) mode, allowing the drone to connect to an external Wi-Fi network.
+
+### 5.1 Connect to Pluto's Wi-Fi
+
+1. Power on the Pluto drone.
+2. Connect your PC to the Pluto drone's Wi-Fi network.
+3. Ensure that the PC can communicate with the drone over the network.
+
+### 5.2 Run the Wi-Fi Configuration Utility
+
+Open a terminal and source the required environments:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source ~/DronaAv_ws/install/setup.bash
+```
+
+Run the configuration utility:
 
 ```bash
 ros2 run plutodrone pluto_config_wifi
 ```
 
-This utility is registered as a ROS 2 executable in `plutodrone/setup.py`.
+Use the utility to configure the Wi-Fi credentials for the external network.
 
----
+Once configured, the Pluto drone can connect to the external Wi-Fi network.
 
-## 9. Keyboard Controls
+### 5.3 Connect the PC to the Same Network
 
-The keyboard interface provides manual control of the Pluto drone.
+After configuring STA mode:
 
-Refer to the official ROS Wiki keyboard documentation for the supported controls and key mappings:
+1. Connect the PC to the same Wi-Fi network or hotspot.
+2. Ensure that both the PC and Pluto drone are on the same network.
+3. Identify the IP address assigned to the Pluto drone.
 
-[ROS Wiki – Pluto Drone Keyboard Control](https://wiki.ros.org/pluto_drone#Keyboard)
+### 5.4 Configure the Drone IP Address
 
----
+Open:
 
-## 10. Troubleshooting
+```text
+src/pluto_ros2_package/plutodrone/plutodrone/Common.py
+```
 
-### Pluto is not connecting
+Update the drone IP address to match the IP assigned by the network.
 
-Check:
-- Pluto is powered on.
-- The computer is connected to the correct Wi-Fi network.
-- The configured drone IP address is correct.
-- The computer and drone are on the same network.
+The current development configuration uses:
+
+```text
+IP Address: 192.168.1.143
+Port: 23
+```
+
+**Important:** The IP address may change depending on the network and DHCP configuration. Always verify the current IP address before running the communication node.
 
 Test connectivity:
 
@@ -345,15 +239,60 @@ Test connectivity:
 ping <PLUTO_IP_ADDRESS>
 ```
 
-### Telnet connection fails
+Replace `<PLUTO_IP_ADDRESS>` with the actual address of the drone.
 
-Check:
-- Correct Wi-Fi network.
-- Correct IP address.
-- Port 23 accessibility.
-- Wi-Fi module status.
+---
 
-### ROS 2 package not found
+## 6. Running the Pluto ROS 2 Package
+
+Before running the ROS 2 nodes, ensure that:
+
+- The Pluto drone is powered on.
+- The PC and drone are connected to the same Wi-Fi network.
+- The IP address in `Common.py` is correct.
+- The ROS 2 workspace has been built and sourced.
+
+The following commands should be executed in separate terminals.
+
+### Terminal 1 – Pluto Communication Node
+
+```bash
+ros2 run plutodrone plutonode
+```
+
+This starts the main Pluto drone communication node.
+
+### Terminal 2 – Pluto Server
+
+```bash
+ros2 run plutoserver plutoserver
+```
+
+This starts the Pluto server interface.
+
+### Terminal 3 – Drone Control Launch
+
+```bash
+ros2 launch plutoserver drone_comb.launch.py
+```
+
+This launches the combined drone control interface, including keyboard-based control.
+
+---
+
+## 7. Keyboard-Based Control
+
+The Pluto ROS 2 package supports keyboard-based drone control through the server interface.
+
+Refer to the following documentation for the keyboard controls and corresponding key mappings:
+
+[ROS Wiki – Pluto Drone Keyboard Control](https://wiki.ros.org/pluto_drone#Keyboard)
+
+---
+
+## 8. Troubleshooting
+
+### ROS 2 Package Not Found
 
 Source both environments:
 
@@ -362,47 +301,76 @@ source /opt/ros/jazzy/setup.bash
 source ~/DronaAv_ws/install/setup.bash
 ```
 
-### Rebuild after code changes
+### Drone Not Connecting
+
+Check the following:
+
+- The drone is powered on.
+- The PC and drone are connected to the same network.
+- The IP address in `Common.py` is correct.
+- The drone is reachable over the network.
+
+Test the connection:
+
+```bash
+ping <PLUTO_IP_ADDRESS>
+```
+
+### Build Errors
+
+Try rebuilding the workspace:
 
 ```bash
 cd ~/DronaAv_ws
+
+rm -rf build install log
 
 colcon build --symlink-install
 
 source install/setup.bash
 ```
 
+### Wi-Fi Configuration Issues
+
+- Ensure that the PC is connected to the Pluto Wi-Fi network before running the configuration utility.
+- Verify that the Wi-Fi credentials are correct.
+- Ensure that the drone successfully connects to the external network.
+- Verify the drone's assigned IP address before starting the communication node.
+
 ---
 
-## 11. References and Documentation
-
-The following resources were used for understanding and integrating the Pluto ROS 2 package and its control interface.
+## 9. References and Documentation
 
 ### Pluto ROS 2 Package
+
 [Drona Aviation – Pluto ROS 2 GitHub Repository](https://github.com/DronaAviation/pluto_ros2_package)
 
-Original ROS 2 implementation, package structure, communication interface and setup instructions.
+Original ROS 2 implementation, package structure and communication interface.
 
 ### Pluto Drone Keyboard Control
+
 [ROS Wiki – Pluto Drone](https://wiki.ros.org/pluto_drone#Keyboard)
 
-Keyboard-based drone control and operation reference.
+Keyboard-based drone control and operation instructions.
+
+### ROS 2 Documentation
+
+[ROS 2 Documentation](https://docs.ros.org/)
+
+Installation, workspace configuration, package development and execution.
 
 ---
 
-## 12. Safety Precautions
+## 10. Safety Precautions
 
 - Verify Wi-Fi connectivity before issuing drone commands.
-- Check the configured IP address before starting communication.
-- Test communication and motor commands with propellers removed.
-- Ensure adequate battery charge before hardware testing.
+- Verify the drone IP address before starting the communication node.
+- Test communication with propellers removed before attempting flight.
+- Ensure sufficient battery charge.
 - Perform initial flight tests in a safe, open area.
 
 ---
 
 **Project:** DronaAv – Pluto ROS 2 Integration  
-**Branch:** `pluto_hardware`  
-**Repository:** [robotics-iitrpr/DronaAv](https://github.com/robotics-iitrpr/DronaAv)
-```
-
-**Important before publishing:** The AP/STA command syntax, keyboard mappings and Jazzy compatibility should be verified against the actual firmware and package. I've retained the commands from our setup discussion rather than claiming they've all been independently tested.
+**Repository:** [robotics-iitrpr/DronaAv](https://github.com/robotics-iitrpr/DronaAv)  
+**Branch:** `pluto_hardware`
