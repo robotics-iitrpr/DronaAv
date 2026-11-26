@@ -149,6 +149,9 @@ class ArucoOdometryBridge(Node):
         self.target_setpoints: Dict[str, np.ndarray] = {}
         self.gt_poses: Dict[str, np.ndarray] = {}
         self.vision_filtered: Dict[str, Dict[str, object]] = {}
+        self.lost_frames: Dict[str, int] = {
+            ns: 0 for ns in self.drone_map.values()
+        }
         self.z_histories: Dict[str, deque] = {
             ns: deque(maxlen=120) for ns in self.drone_map.values()
         }
@@ -349,8 +352,86 @@ class ArucoOdometryBridge(Node):
         )
         return fused_pos, fused_yaw
 
+    def _solve_upright_pose(
+        self,
+        pts_2d: np.ndarray,
+        K: np.ndarray,
+        cam_world: np.ndarray,
+        prev_pos: Optional[np.ndarray],
+        allow_reacquire: bool,
+    ) -> Tuple[bool, Optional[np.ndarray], float]:
+        """Solve planar ArUco pose via solvePnPGeneric with upright-normal anti-flip gating."""
+        if hasattr(cv2, 'solvePnPGeneric'):
+            num_sols, rvecs, tvecs, _ = cv2.solvePnPGeneric(
+                self.object_points,
+                pts_2d,
+                K,
+                self.dist_coeffs,
+                flags=cv2.SOLVEPNP_IPPE_SQUARE,
+            )
+            if num_sols == 0:
+                return False, None, 0.0
+        else:
+            ok, rvec_s, tvec_s = cv2.solvePnP(
+                self.object_points,
+                pts_2d,
+                K,
+                self.dist_coeffs,
+                flags=cv2.SOLVEPNP_IPPE_SQUARE,
+            )
+            if not ok:
+                return False, None, 0.0
+            rvecs, tvecs = [rvec_s], [tvec_s]
+
+        best_score = float('inf')
+        best_base_world: Optional[np.ndarray] = None
+        best_yaw_w: float = 0.0
+        best_jump: float = 0.0
+
+        for rvec, tvec in zip(rvecs, tvecs):
+            if not (np.all(np.isfinite(rvec)) and np.all(np.isfinite(tvec))):
+                continue
+
+            R_cam_marker, _ = cv2.Rodrigues(rvec)
+            R_world_drone = self.R_WORLD_OPTICAL @ R_cam_marker
+            marker_world = cam_world + self.R_WORLD_OPTICAL @ tvec.reshape(3)
+            cand_base = marker_world - R_world_drone @ np.array(
+                [0.0, 0.0, self.marker_to_base_z_m], dtype=np.float64
+            )
+            cand_yaw = math.atan2(R_world_drone[1, 0], R_world_drone[0, 0])
+
+            if not np.all(np.isfinite(cand_base)) or not math.isfinite(cand_yaw):
+                continue
+            if not (-0.25 <= float(cand_base[2]) <= float(cam_world[2])):
+                continue
+
+            jump = (
+                float(np.linalg.norm(cand_base - prev_pos))
+                if prev_pos is not None
+                else 0.0
+            )
+            # Upright top-mounted marker has +Z_marker facing the overhead camera (R_cam[2,2] < 0).
+            # Penalize the mirror-flipped IPPE twin candidate where R_cam[2,2] > 0.
+            flip_penalty = 2.0 if float(R_cam_marker[2, 2]) > 0.0 else 0.0
+            score = jump + flip_penalty
+
+            if score < best_score:
+                best_score = score
+                best_base_world = cand_base
+                best_yaw_w = cand_yaw
+                best_jump = jump
+
+        if best_base_world is None:
+            return False, None, 0.0
+
+        if prev_pos is not None and best_jump > 0.50 and not allow_reacquire:
+            return False, None, 0.0
+
+        best_base_world[2] = max(0.0, float(best_base_world[2]))
+        return True, best_base_world, best_yaw_w
+
     def _gazebo_image_callback(self, msg: Image, cam_idx: int) -> None:
-        """Process Gazebo overhead camera image, run solvePnP, and publish /vision/odom."""
+        """Process Gazebo overhead camera image, run anti-flip solvePnPGeneric, and publish /vision/odom."""
         if msg.width == 0 or msg.height == 0:
             return
 
@@ -397,35 +478,32 @@ class ArucoOdometryBridge(Node):
         K = self._get_camera_matrix(cam_idx, msg.width, msg.height)
         cam_world = self.cameras[cam_idx]['pos']
         detected_boxes: Dict[int, np.ndarray] = {}
+        seen_namespaces = set()
 
         if ids is not None and not self.reset_in_progress:
             for marker_corners, raw_id in zip(corners, ids.flatten()):
                 marker_id = int(raw_id)
                 if marker_id not in self.drone_map:
                     continue
+                ns = self.drone_map[marker_id]
                 pts_2d = marker_corners.reshape((4, 2)).astype(np.float64)
                 detected_boxes[marker_id] = pts_2d
 
-                ok, rvec, tvec = cv2.solvePnP(
-                    self.object_points,
-                    pts_2d,
-                    K,
-                    self.dist_coeffs,
-                    flags=cv2.SOLVEPNP_IPPE_SQUARE,
+                filt = self.vision_filtered.get(ns)
+                prev_pos = filt['pos'] if filt is not None else None
+                reacquire = (filt is None) or (self.lost_frames.get(ns, 0) > 15)
+
+                ok, base_world, yaw_w = self._solve_upright_pose(
+                    pts_2d=pts_2d,
+                    K=K,
+                    cam_world=cam_world,
+                    prev_pos=prev_pos,
+                    allow_reacquire=reacquire,
                 )
-                if not ok or not (np.all(np.isfinite(rvec)) and np.all(np.isfinite(tvec))):
+                if not ok or base_world is None:
                     continue
 
-                R_cam_marker, _ = cv2.Rodrigues(rvec)
-                R_world_drone = self.R_WORLD_OPTICAL @ R_cam_marker
-                marker_world = cam_world + self.R_WORLD_OPTICAL @ tvec.reshape(3)
-                base_world = marker_world - R_world_drone @ np.array(
-                    [0.0, 0.0, self.marker_to_base_z_m], dtype=np.float64
-                )
-                yaw_w = math.atan2(R_world_drone[1, 0], R_world_drone[0, 0])
-
-                if not np.all(np.isfinite(base_world)) or not math.isfinite(yaw_w):
-                    continue
+                seen_namespaces.add(ns)
 
                 # Confidence weight inversely proportional to radial lens distance
                 cx, cy = pts_2d.mean(axis=0)
@@ -436,24 +514,37 @@ class ArucoOdometryBridge(Node):
                     marker_id, cam_idx, base_world, yaw_w, 1.0 / (0.20 + d2)
                 )
 
-                ns = self.drone_map[marker_id]
                 now_mono = time.monotonic()
-                filt = self.vision_filtered.get(ns)
-                if filt is None or (now_mono - filt['t']) > 0.40:
+                if filt is None or (now_mono - filt['t']) > 0.40 or reacquire:
                     est_pos = fused_pos
                     est_vel = np.zeros(3, dtype=np.float64)
+                    est_yaw = fused_yaw
                 else:
                     dt_v = max(1e-3, now_mono - filt['t'])
-                    raw_vel = (fused_pos - filt['pos']) / dt_v
+                    raw_vel = np.clip((fused_pos - filt['pos']) / dt_v, -3.0, 3.0)
                     est_pos = 0.72 * fused_pos + 0.28 * filt['pos']
-                    est_vel = 0.35 * np.clip(raw_vel, -2.5, 2.5) + 0.65 * filt['vel']
+                    est_vel = 0.25 * raw_vel + 0.75 * filt['vel']
+                    prev_yaw = float(filt['yaw'])
+                    yaw_diff = math.atan2(
+                        math.sin(fused_yaw - prev_yaw),
+                        math.cos(fused_yaw - prev_yaw),
+                    )
+                    est_yaw = (
+                        math.atan2(
+                            math.sin(prev_yaw + 0.35 * yaw_diff),
+                            math.cos(prev_yaw + 0.35 * yaw_diff),
+                        )
+                        if abs(yaw_diff) < 0.45
+                        else prev_yaw
+                    )
 
                 self.vision_filtered[ns] = {
                     'pos': est_pos,
                     'vel': est_vel,
-                    'yaw': fused_yaw,
+                    'yaw': est_yaw,
                     't': now_mono,
                 }
+                self.lost_frames[ns] = 0
                 if ns not in self.gt_poses:
                     self.z_histories[ns].append(float(est_pos[2]))
 
@@ -463,9 +554,13 @@ class ArucoOdometryBridge(Node):
                     stamp_msg=stamp,
                     pos=(float(est_pos[0]), float(est_pos[1]), float(est_pos[2])),
                     vel=(float(est_vel[0]), float(est_vel[1]), float(est_vel[2])),
-                    yaw=fused_yaw,
+                    yaw=est_yaw,
                     vision_only=True,
                 )
+
+        for ns in self.drone_map.values():
+            if ns not in seen_namespaces:
+                self.lost_frames[ns] = self.lost_frames.get(ns, 0) + 1
 
         if self.show_gui:
             with self.frame_lock:
@@ -475,6 +570,8 @@ class ArucoOdometryBridge(Node):
         self.cam_estimates.clear()
         self.vision_filtered.clear()
         self.target_setpoints.clear()
+        for ns in self.lost_frames:
+            self.lost_frames[ns] = 0
         for hist in self.z_histories.values():
             hist.clear()
 

@@ -133,7 +133,26 @@ vy_body = -sin(psi) * vx_w + cos(psi) * vy_w
 ```
 clamps horizontal/vertical speeds to actuator bounds (`1.5 m/s` XY, `1.2 m/s` Z), adds proportional yaw hold `wz = Kp_yaw * wrap_pi(psi_target - psi)`, and publishes `/<ns>/gazebo/command/twist`.
 
-### 4.3 `preflight_circular_wave_validator.py` — Offline Mathematical Verification
+### 4.3 `pluto_cascaded_rc_controller.py` — 2-Stage Cascaded Thrust-Vectoring & MagisV2 RC
+For physical 56–59 g nano-quadrotors running MagisV2 `ANGLE`-mode firmware (and PX4 attitude bridges), runs at `50 Hz`:
+1. **Position-Only IIR Velocity Estimator (`alpha = 0.20`):** Filters backward finite-difference camera velocities to suppress pixel differentiation jitter.
+2. **Stage 1 Outer Position PI + Velocity FF + APF Repulsion:**
+   `v_cmd = clip(v_d + Kp_pos * e_p + Ki_pos * clip(I_p) + v_APF, -1.5, 1.5)`
+3. **Stage 2 Inner Velocity PID + Acceleration FF:**
+   `a_cmd = acc_ff + Kp_vel * e_v + Ki_vel * clip(I_v) + Kd_vel * de_v/dt`
+   (Velocity integral `I_v` rejects steady 1S LiPo battery voltage sag and aerodynamic drag.)
+4. **Exact Nonlinear 3D Thrust-Vectoring Inversion (`W -> C -> B`):**
+   - Rotates `(ax, ay)` into yaw-aligned level Frame C (`a_fwd`, `a_left`) and clamps `az_eff = max(az, -0.8*g)`.
+   - Computes `D = sqrt(a_fwd^2 + a_left^2 + (az_eff + g)^2)`, `T_d = m * D`, `theta_d = arcsin(a_fwd / D)`, `phi_d = atan2(-a_left, az_eff + g)` (clamped to `+-25 deg`).
+5. **Outputs:** Publishes `(roll_rad, pitch_rad, thrust_N)` on `/<ns>/attitude_thrust_sp`, 8-channel `[1000..2000]` MSP RC on `/<ns>/magis_rc`, and native `/drone_command` (`PlutoMsg`) whenever `custom_msgs` is present.
+
+### 4.4 `px4_rpyt_bridge.py` — ENU/FLU to PX4 NED/FRD Offboard Attitude Bridge
+Converts `/<ns>/attitude_thrust_sp` and ENU yaw into PX4's **World NED / Body FRD** convention:
+- `phi_FRD = +phi_FLU`, `theta_FRD = -theta_FLU`, `psi_NED = wrap_pi(pi/2 - psi_ENU)`
+- `thrust_body_FRD = [0.0, 0.0, -clip(hover_throttle * T_d / (m * g), 0.0, 1.0)]`
+- Streams `OffboardControlMode(attitude=True)` and `VehicleAttitudeSetpoint` with `BEST_EFFORT` + `TRANSIENT_LOCAL` QoS and executes `1.5 s` pre-arm streaming before sending `DO_SET_MODE(OFFBOARD)` and `ARM` when `px4_msgs` is sourced, while always mirroring standard ROS 2 topics `/<ns>/px4_ned/attitude_setpoint` and `/<ns>/px4_ned/thrust_z`.
+
+### 4.5 `preflight_circular_wave_validator.py` — Offline Mathematical Verification
 Simulates `24.0 s` (`2` full orbital revolutions, `4` wave periods) analytically and verifies:
 - Minimum 3D pairwise separation: **`1.131 m`** (`>= 0.40 m` threshold — nearly `3x` safety margin)
 - Peak linear speed: **`0.524 m/s`** (`<= 1.50 m/s` limit)

@@ -19,6 +19,10 @@ def _launch_setup(context, *args, **kwargs):
     localization = LaunchConfiguration('localization').perform(context).lower()
     show_hud_raw = LaunchConfiguration('show_hud').perform(context).lower()
     show_hud = (show_hud_raw in ('true', '1', 'yes')) and (not headless)
+    enable_hw_bridges = (
+        LaunchConfiguration('enable_hardware_bridges').perform(context).lower()
+        in ('true', '1', 'yes')
+    )
 
     models_dir = os.path.join(package_dir, 'models')
     resource_dirs = [models_dir]
@@ -110,6 +114,30 @@ def _launch_setup(context, *args, **kwargs):
             )
         )
 
+    if enable_hw_bridges:
+        actions.extend([
+            Node(
+                package='drone_sim',
+                executable='pluto_cascaded_rc_controller',
+                name='pluto_cascaded_rc_controller',
+                parameters=[{
+                    'num_drones': num_drones,
+                    'localization_source': localization,
+                }],
+                output='screen',
+            ),
+            Node(
+                package='drone_sim',
+                executable='px4_rpyt_bridge',
+                name='px4_rpyt_bridge',
+                parameters=[{
+                    'num_drones': num_drones,
+                    'localization_source': localization,
+                }],
+                output='screen',
+            ),
+        ])
+
     return actions
 
 
@@ -134,6 +162,11 @@ def generate_launch_description():
             'show_hud',
             default_value='true',
             description='Open the live Overhead ArUco Camera & Circular Wave HUD window.',
+        ),
+        DeclareLaunchArgument(
+            'enable_hardware_bridges',
+            default_value='true',
+            description='Run cascaded MagisV2 RC controller and PX4 NED attitude bridge alongside Gazebo.',
         ),
         OpaqueFunction(function=_launch_setup),
     ])

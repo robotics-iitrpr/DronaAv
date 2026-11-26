@@ -1,6 +1,6 @@
-# Multi-Quadrotor Circular Rotating Wave Simulation (ROS 2 Jazzy + Gazebo Harmonic)
+# Multi-Quadrotor Circular Rotating Wave Simulation & Hardware Control Stack
 
-A scalable ROS 2 Jazzy and Gazebo Harmonic multi-UAV simulation, overhead ArUco vision localization, trajectory generation, and closed-loop control stack for coordinated **3D Circular Rotating Wave** swarm flight (`X3_1` to `X3_N`, default `N = 4`).
+A scalable ROS 2 Jazzy and Gazebo Harmonic multi-UAV simulation, anti-flip overhead ArUco vision localization, trajectory generation, closed-loop Gazebo control, **Cascaded Thrust-Vectoring MagisV2 RC hardware control**, and **PX4 NED/FRD Attitude Offboard bridge** stack for coordinated **3D Circular Rotating Wave** swarm flight (`X3_1` to `X3_N`, default `N = 4`).
 
 ---
 
@@ -12,7 +12,9 @@ DronaAv/
     └── drone_sim/
         ├── circular_motion/
         │   ├── circular_structure_generator.py     # 50 Hz FSM & decoupled circular wave planner
-        │   ├── aruco_odometry_bridge.py            # Dual-cam 6-DoF ArUco PnP + Live HUD + Mock bridge
+        │   ├── aruco_odometry_bridge.py            # Dual-cam anti-flip solvePnPGeneric + HUD + Mock bridge
+        │   ├── pluto_cascaded_rc_controller.py     # 2-stage Cascaded PI-PID + 3D thrust vectoring + MagisV2 RC
+        │   ├── px4_rpyt_bridge.py                  # ENU/FLU -> PX4 NED/FRD Offboard Attitude Setpoint bridge
         │   ├── preflight_circular_wave_validator.py# Offline kinematic, separation & frustum verifier
         │   ├── circular_wave_validation.png        # Generated 3D trajectory & safety verification plot
         │   ├── OVERVIEW_FOR_REVIEW.md              # Deep-dive mathematical & architectural reference
@@ -20,7 +22,7 @@ DronaAv/
         ├── config/
         │   └── gz_bridge_swarm.yaml                # ROS 2 <-> Gazebo Harmonic topic bridge mapping
         ├── launch/
-        │   └── x3_sim.launch.py                    # 4-drone (or dynamic N-drone) Gazebo + HUD launcher
+        │   └── x3_sim.launch.py                    # Multi-drone Gazebo + HUD + RC/PX4 bridges launcher
         ├── models/
         │   ├── X3_1/ .. X3_4/                      # Pluto-scaled (16 cm, 59 g) quadrotors + ArUco IDs 0..3
         │   ├── X3/                                 # Base quadrotor model assets
@@ -52,23 +54,20 @@ DronaAv/
    - Locks the formation center `(x_c, y_c)` to the initial ground centroid, sorts drones counterclockwise by polar angle `atan2(y_0 - y_c, x_0 - x_c)`, and selects the cyclic slot shift minimizing total squared chord travel to perimeter slots `theta_k = k * (2*pi/N)`.
    - Guarantees zero path intersections during `ALIGN_CIRCLE`, even from randomized scattered ground spawns.
 
-4. **Dual 10 ft (`3.048 m`) Overhead ArUco Vision Localization & Weighted Sensor Fusion**
+4. **Dual 10 ft (`3.048 m`) Overhead Anti-Flip ArUco Vision Localization & Fusion**
    - Two overlapping overhead ceiling cameras (`(-0.30, 0, 3.048)` and `(+0.30, 0, 3.048)`) ensure 100% arena frustum visibility even at the `z = 1.60 m` wave crest.
-   - Runs `cv2.solvePnP(..., SOLVEPNP_IPPE_SQUARE)` on top-mounted `DICT_4X4_50` markers (compatible with both OpenCV 4.6 and OpenCV 4.7+), compensates for 3D `base_link` marker offsets, and fuses multi-camera poses using inverse radial-distance weights `1 / (0.20 + d^2)` on `/<ns>/vision/odom`.
-   - Runtime toggle (`localization:=sim|vision`) switches seamlessly between Gazebo ground truth and overhead camera vision.
+   - Uses `cv2.solvePnPGeneric(..., SOLVEPNP_IPPE_SQUARE)` with an **upright-normal gate (`R_cam[2, 2] <= 0`)** to eliminate planar ArUco mirror-flip ambiguity, a `0.50 m` outlier jump gate with `> 15`-frame dropout re-acquisition, and inverse radial-distance multi-camera fusion on `/<ns>/vision/odom`.
 
-5. **Interactive OpenCV Vision & Wave Telemetry HUD**
-   - Displays live dual-camera overhead feeds with ArUco bounding boxes, projected 3D target bullseyes, and tracking drift vectors alongside a scrolling `Z(t)` wave graph and per-drone telemetry cards.
-   - Includes clickable **`[RESTART (R)]`**, **`[RANDOMIZE (N)]`**, and **`[LAND (L)]`** controls (also bound to keys `R`, `N`, `L`) to reset Gazebo physics or scatter drones to random floor coordinates and restart the mission without restarting any terminal.
+5. **Cascaded Thrust-Vectoring & Physical MagisV2 RC Output (`pluto_cascaded_rc_controller`)**
+   - Implements a 50 Hz **2-stage Cascaded Position PI + Velocity PID** loop with IIR low-pass velocity estimation (`alpha = 0.20`), analytical acceleration feedforward, and **exact nonlinear 3D Thrust-Vectoring Inversion (`Frame W -> Frame C -> Frame B`)**.
+   - Outputs desired `(roll, pitch, thrust)` on `/<ns>/attitude_thrust_sp` and 8-channel `1000–2000` MagisV2 MSP RC commands on `/<ns>/magis_rc` (plus `/drone_command` `PlutoMsg` automatically when `custom_msgs` is built).
 
-6. **Closed-Loop 3D PID + Feedforward + APF Repulsion Controller**
-   - Combines analytical feedforward velocities (`/<ns>/cmd_vel`) with 3D PID position feedback (`/<ns>/target_pose`), yaw-compensated world-to-body velocity rotation, and pairwise **Artificial Potential Field (APF)** repulsion (`d_ij < 0.55 m`).
+6. **PX4 NED/FRD Attitude Offboard Bridge (`px4_rpyt_bridge`)**
+   - Transforms ENU/FLU attitude & thrust setpoints into PX4's **World NED / Body FRD** convention (`phi_FRD = +phi_FLU`, `theta_FRD = -theta_FLU`, `psi_NED = pi/2 - psi_ENU`, `thrust_body = [0, 0, -u_thr]`).
+   - Streams `OffboardControlMode(attitude=True)` and `VehicleAttitudeSetpoint` with `BEST_EFFORT` + `TRANSIENT_LOCAL` QoS and performs automatic `1.5 s` pre-arm streaming before switching PX4 into Offboard mode and arming (while always mirroring standard ROS 2 topics `/<ns>/px4_ned/attitude_setpoint` and `/<ns>/px4_ned/thrust_z`).
 
-7. **Multi-Layer 50 Hz Safety Architecture & Auto-Reset Recovery**
-   - **250 ms Telemetry Watchdog:** Holds last commanded hover setpoints with zero velocity if odometry drops on any vehicle.
-   - **3D Pairwise Collision Guard (`d_safe = 0.40 m`):** Freezes orbital and wave phase accumulators on separation breach and resumes cleanly without phase jumps once clear.
-   - **10 ft Camera Frustum Check & Offline Pre-Flight Validator:** Verifies separation (`min d_ij = 1.131 m >= 0.40 m`), speed (`0.524 m/s <= 1.50 m/s`), acceleration (`0.395 m/s^2 <= 2.00 m/s^2`), and ceiling clearance before flight.
-   - **Gazebo Clock-Rollback Detection:** Automatically detects Gazebo's native `|<<` reset button and re-initializes all stateful ROS 2 nodes cleanly.
+7. **Interactive OpenCV HUD, APF Repulsion & Multi-Layer 50 Hz Safety Guards**
+   - Live OpenCV HUD with clickable **`[RESTART (R)]`**, **`[RANDOMIZE (N)]`**, and **`[LAND (L)]`** controls, `250 ms` telemetry watchdog, `0.40 m` 3D collision-freeze guard, pairwise APF repulsion (`d_ij < 0.55 m`), and automatic Gazebo `|<<` clock-rollback recovery.
 
 ---
 
@@ -104,13 +103,11 @@ source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 run drone_sim preflight_circular_wave_validator
 ```
 
-*(Or directly via Python from the repository root: `python3 src/drone_sim/circular_motion/preflight_circular_wave_validator.py`)*
-
 ### Step 3: Launch 4-Drone Gazebo Simulation + Circular Wave
 
 Open **two terminals**:
 
-**Terminal 1 — Launch 4-Drone Gazebo Harmonic Simulation & Live HUD:**
+**Terminal 1 — Launch 4-Drone Gazebo Harmonic, Live HUD, MagisV2 RC & PX4 Bridges:**
 ```bash
 cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash
@@ -128,10 +125,10 @@ ros2 run drone_sim circular_wave_generator
 
 ---
 
-## 5. Advanced Execution Modes
+## 5. Advanced Execution Modes & Hardware Telemetry Inspection
 
 ### A. Pure Vision-Localized Closed-Loop Flight (`localization:=vision`)
-Fly all 4 quadrotors using 6-DoF ArUco pose estimates fused from the dual 10 ft overhead Gazebo cameras:
+Fly all 4 quadrotors using anti-flip 6-DoF ArUco pose estimates fused from the dual 10 ft overhead Gazebo cameras:
 
 ```bash
 # Terminal 1:
@@ -145,9 +142,25 @@ source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 run drone_sim circular_wave_generator --ros-args -p localization_source:=vision
 ```
 
-### B. Dynamic `N`-Drone Swarm Scaling (`num_drones:=N`, `1..50`)
-Automatically generates `N` ArUco-tagged models, world SDF, and bridge mappings, and auto-scales the safe circle radius (`radius:=-1.0`):
+### B. Inspect Live MagisV2 RC (`1000–2000`) & PX4 NED/FRD Setpoints
+While the simulation (or offline bridge) is running, inspect the live hardware-ready controller streams:
 
+```bash
+cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+
+# 8-channel MagisV2 MSP RC [roll, pitch, throttle, yaw, aux1..aux4]:
+ros2 topic echo /X3_1/magis_rc --once
+
+# Desired ENU/FLU (roll_rad, pitch_rad, thrust_N) from nonlinear 3D thrust vectoring:
+ros2 topic echo /X3_1/attitude_thrust_sp --once
+
+# PX4 NED attitude quaternion & FRD upward thrust (-Z):
+ros2 topic echo /X3_1/px4_ned/attitude_setpoint --once
+ros2 topic echo /X3_1/px4_ned/thrust_z --once
+```
+
+### C. Dynamic `N`-Drone Swarm Scaling (`num_drones:=N`, `1..50`)
 ```bash
 # Terminal 1:
 cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
@@ -160,9 +173,7 @@ source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 run drone_sim circular_wave_generator --ros-args -p num_drones:=6 -p radius:=-1.0
 ```
 
-### C. Standalone Offline Testing (Without Gazebo)
-Test the 50 Hz trajectory generator and FSM transitions headlessly using the mock odometry responder:
-
+### D. Standalone Offline Testing (Without Gazebo)
 ```bash
 # Terminal 1 (Mock Odometry Publisher at 30 Hz):
 cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
@@ -173,34 +184,14 @@ ros2 run drone_sim aruco_odometry_bridge
 cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
 source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 run drone_sim circular_wave_generator
-
-# Terminal 3 (Inspect Published Setpoints & Rate):
-cd "$(git rev-parse --show-toplevel 2>/dev/null || find "$HOME" -maxdepth 4 -type d -name DronaAv -print -quit)"
-source /opt/ros/jazzy/setup.bash && source install/setup.bash
-ros2 topic hz /X3_1/target_pose
-ros2 topic echo /X3_1/cmd_vel --once
 ```
 
 ---
 
-## 6. Interactive Controls & Mission Topics
+## 6. Interactive Controls & Key Parameters
 
-- **HUD Keyboard / Mouse Shortcuts** (when the HUD window is focused):
-  - **`R` / `RESTART (R)`:** Resets Gazebo world to default spawns and restarts the FSM from `WAITING_ODOM`.
-  - **`N` / `RANDOMIZE (N)`:** Scatters all drones to random collision-free ground poses inside the camera FOV and restarts non-crossing circle formation.
-  - **`L` / `LAND (L)`:** Smoothly ramps wave amplitude to zero (`z_base`) and lands all drones.
-- **CLI Mission Triggers:**
-  ```bash
-  # Trigger smooth wave ramp-down and landing:
-  ros2 topic pub --once /swarm/land std_msgs/msg/Empty "{}"
-
-  # Reset the trajectory FSM:
-  ros2 topic pub --once /swarm/reset std_msgs/msg/Empty "{}"
-  ```
-
----
-
-## 7. Key Parameters (`circular_wave_generator`)
+- **HUD Keyboard / Mouse Shortcuts:** `R` (`RESTART`), `N` (`RANDOMIZE`), `L` (`LAND`).
+- **CLI Mission Triggers:** `ros2 topic pub --once /swarm/land std_msgs/msg/Empty "{}"` and `ros2 topic pub --once /swarm/reset std_msgs/msg/Empty "{}"`.
 
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
@@ -213,6 +204,4 @@ ros2 topic echo /X3_1/cmd_vel --once
 | `t_wave` | `6.0` | Vertical travelling sine wave period (s) |
 | `rate_hz` | `50.0` | Control loop and setpoint publish frequency (Hz) |
 | `d_safe` | `0.40` | Hard 3D Euclidean collision-freeze threshold (m) |
-| `align_duration` | `5.0` | Quintic minimum-jerk circle entry duration (s) |
-| `wave_ramp_duration` | `2.0` | Symmetric quintic wave ramp-in / ramp-out duration (s) |
 | `watchdog_timeout` | `0.25` | Per-drone odometry timeout before hover hold (`250 ms`) |

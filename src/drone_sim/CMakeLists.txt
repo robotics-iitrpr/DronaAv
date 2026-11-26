@@ -29,6 +29,8 @@ install(
   circular_motion/circular_structure_generator.py
   circular_motion/aruco_odometry_bridge.py
   circular_motion/preflight_circular_wave_validator.py
+  circular_motion/pluto_cascaded_rc_controller.py
+  circular_motion/px4_rpyt_bridge.py
   scripts/x3_swarm_gazebo_controller.py
   scripts/swarm_world_generator.py
   scripts/start_gazebo.sh
@@ -51,6 +53,18 @@ install(
   PROGRAMS circular_motion/preflight_circular_wave_validator.py
   DESTINATION lib/${PROJECT_NAME}
   RENAME preflight_circular_wave_validator
+)
+
+install(
+  PROGRAMS circular_motion/pluto_cascaded_rc_controller.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME pluto_cascaded_rc_controller
+)
+
+install(
+  PROGRAMS circular_motion/px4_rpyt_bridge.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME px4_rpyt_bridge
 )
 
 ament_package()
