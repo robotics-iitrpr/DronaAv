@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Offboard cascaded position-velocity trajectory controller for Pluto 1.2 (MagisV2).
+
+Subscribes to per-drone localization odometry (position + velocity), raw IMU yaw
+(relative to Magnetic North), and trajectory setpoints; runs the cascaded
+Position-PI -> Velocity-PID -> 3D thrust-vectoring inversion; and publishes
+1000-2000 us RC PWM commands via custom_msgs/msg/PlutoMsg to the official
+Pluto ROS 2 interface.
+"""
+
+import math
+import numpy as np
+
+import rclpy
+from rclpy.node import Node
+from nav_msgs.msg import Odometry
+from std_msgs.msg import Bool
+from std_srvs.srv import SetBool
+from custom_msgs.msg import PlutoMsg, SensorMsg
+
+
+GRAVITY = 9.81
+
+
+def wrap_angle_rad(angle: float) -> float:
+    """Wrap an angle in radians to [-pi, pi]."""
+    return float(math.atan2(math.sin(angle), math.cos(angle)))
+
+
+def yaw_from_quaternion(q) -> float:
+    """Extract yaw (radians) from a geometry_msgs/Quaternion."""
+    siny_cosp = 2.0 * (q.w * q.z + q.x * q.y)
+    cosy_cosp = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
+    return float(math.atan2(siny_cosp, cosy_cosp))
+
+
+class PlutoTrajectoryController(Node):
+    """Per-drone cascaded trajectory controller publishing MagisV2 RC PWM."""
+
+    def __init__(self):
+        super().__init__('pluto_trajectory_controller')
+
+        # --- Drone & loop parameters ---
+        self.declare_parameter('drone_id', 1)
+        self.declare_parameter('control_rate_hz', 50.0)
+        self.declare_parameter('mass_kg', 0.058)
+
+        # --- Cascaded PID gains (from Controller_design) ---
+        self.declare_parameter('kp_pos', [2.0, 2.0, 3.2])
+        self.declare_parameter('ki_pos', [0.08, 0.08, 0.15])
+        self.declare_parameter('kp_vel', [3.2, 3.2, 4.5])
+        self.declare_parameter('ki_vel', [0.30, 0.30, 0.60])
+        self.declare_parameter('kd_vel', [0.02, 0.02, 0.04])
+
+        # --- MagisV2 ANGLE mode (BARO_MODE OFF) RC scaling ---
+        # desiredAngle = 2 * rcCommand (deci-deg) => 0.2 deg/us => 5.0 us/deg
+        # max_angle_inclination = 200 deci-deg => +/-20.0 deg (1400..1600 us)
+        self.declare_parameter('rc_per_deg', 5.0)
+        self.declare_parameter('max_angle_deg', 20.0)
+        self.declare_parameter('rc_hover', 1500)
+        self.declare_parameter('k_thrust', 550.0)
+        self.declare_parameter('kp_yaw', 4.0)
+
+        # --- AUX channel values (matching key_handling.py / MagisV2) ---
+        self.declare_parameter('rc_aux1', 1500)
+        self.declare_parameter('rc_aux2', 1500)
+        self.declare_parameter('rc_aux3', 1500)
+        self.declare_parameter('rc_aux4_arm', 1500)
+        self.declare_parameter('rc_aux4_disarm', 1200)
+
+        # --- Safety timeouts (seconds) ---
+        self.declare_parameter('odom_timeout_sec', 0.30)
+        self.declare_parameter('imu_timeout_sec', 0.50)
+        self.declare_parameter('setpoint_timeout_sec', 1.00)
+
+        self.drone_id = int(self.get_parameter('drone_id').value)
+        rate_hz = float(self.get_parameter('control_rate_hz').value)
+        self.dt = 1.0 / max(rate_hz, 1.0)
+        self.m = float(self.get_parameter('mass_kg').value)
+
+        self.kp_pos = np.array(self.get_parameter('kp_pos').value, dtype=np.float64)
+        self.ki_pos = np.array(self.get_parameter('ki_pos').value, dtype=np.float64)
+        self.kp_vel = np.array(self.get_parameter('kp_vel').value, dtype=np.float64)
+        self.ki_vel = np.array(self.get_parameter('ki_vel').value, dtype=np.float64)
+        self.kd_vel = np.array(self.get_parameter('kd_vel').value, dtype=np.float64)
+
+        self.rc_per_deg = float(self.get_parameter('rc_per_deg').value)
+        self.max_angle_deg = float(self.get_parameter('max_angle_deg').value)
+        self.rc_hover = int(self.get_parameter('rc_hover').value)
+        self.k_thrust = float(self.get_parameter('k_thrust').value)
+        self.kp_yaw = float(self.get_parameter('kp_yaw').value)
+
+        self.rc_aux1 = int(self.get_parameter('rc_aux1').value)
+        self.rc_aux2 = int(self.get_parameter('rc_aux2').value)
+        self.rc_aux3 = int(self.get_parameter('rc_aux3').value)
+        self.rc_aux4_arm = int(self.get_parameter('rc_aux4_arm').value)
+        self.rc_aux4_disarm = int(self.get_parameter('rc_aux4_disarm').value)
+
+        self.odom_timeout = float(self.get_parameter('odom_timeout_sec').value)
+        self.imu_timeout = float(self.get_parameter('imu_timeout_sec').value)
+        self.setpoint_timeout = float(self.get_parameter('setpoint_timeout_sec').value)
+
+        # --- Controller internal state ---
+        self.is_armed = False
+        self.int_pos = np.zeros(3, dtype=np.float64)
+        self.int_vel = np.zeros(3, dtype=np.float64)
+        self.prev_err_vel = np.zeros(3, dtype=np.float64)
+
+        self.pos_meas = np.zeros(3, dtype=np.float64)
+        self.vel_meas = np.zeros(3, dtype=np.float64)
+        self.yaw_meas = 0.0  # radians (raw Magnetic North from SensorMsg.yaw)
+
+        self.pos_d = np.zeros(3, dtype=np.float64)
+        self.vel_d = np.zeros(3, dtype=np.float64)
+        self.yaw_d = 0.0
+
+        self.last_odom_time = None
+        self.last_imu_time = None
+        self.last_setpoint_time = None
+        self.sensor_loss_start = None
+
+        # --- Topic & service names ---
+        prefix = f'/d{self.drone_id}'
+        self.odom_topic = f'{prefix}_odom'
+        self.imu_topic = f'{prefix}_sensor_data'
+        self.setpoint_topic = f'{prefix}_trajectory_setpoint'
+        self.cmd_topic = f'{prefix}_drone_command'
+        self.arm_name = f'{prefix}_arm'
+
+        self.sub_odom = self.create_subscription(
+            Odometry, self.odom_topic, self._odom_cb, 10
+        )
+        self.sub_imu = self.create_subscription(
+            SensorMsg, self.imu_topic, self._imu_cb, 10
+        )
+        self.sub_setpoint = self.create_subscription(
+            Odometry, self.setpoint_topic, self._setpoint_cb, 10
+        )
+        self.sub_arm = self.create_subscription(
+            Bool, self.arm_name, self._arm_topic_cb, 10
+        )
+        self.srv_arm = self.create_service(
+            SetBool, self.arm_name, self._arm_srv_cb
+        )
+        self.pub_cmd = self.create_publisher(PlutoMsg, self.cmd_topic, 10)
+
+        self.timer = self.create_timer(self.dt, self._control_loop)
+        self.get_logger().info(
+            f'PlutoTrajectoryController started for drone_id={self.drone_id} | '
+            f'odom={self.odom_topic}, imu={self.imu_topic}, '
+            f'setpoint={self.setpoint_topic} -> cmd={self.cmd_topic} '
+            f'(DISARMED, call {self.arm_name} to arm)'
+        )
+
+    def _now_sec(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def _reset_integrators(self):
+        self.int_pos.fill(0.0)
+        self.int_vel.fill(0.0)
+        self.prev_err_vel.fill(0.0)
+
+    def _set_armed(self, arm: bool):
+        if arm and not self.is_armed:
+            self._reset_integrators()
+            self.sensor_loss_start = None
+            if self.last_odom_time is not None:
+                self.pos_d = self.pos_meas.copy()
+                self.vel_d.fill(0.0)
+            self.is_armed = True
+            self.get_logger().info(f'Drone {self.drone_id} ARMED')
+        elif not arm and self.is_armed:
+            self.is_armed = False
+            self._reset_integrators()
+            self.get_logger().info(f'Drone {self.drone_id} DISARMED')
+
+    def _arm_topic_cb(self, msg: Bool):
+        self._set_armed(bool(msg.data))
+
+    def _arm_srv_cb(self, request: SetBool.Request, response: SetBool.Response):
+        self._set_armed(bool(request.data))
+        response.success = True
+        response.message = f'Drone {self.drone_id} {"armed" if self.is_armed else "disarmed"}'
+        return response
+
+    def _odom_cb(self, msg: Odometry):
+        p = msg.pose.pose.position
+        v = msg.twist.twist.linear
+        self.pos_meas = np.array([p.x, p.y, p.z], dtype=np.float64)
+        self.vel_meas = np.array([v.x, v.y, v.z], dtype=np.float64)
+        self.last_odom_time = self._now_sec()
+
+    def _imu_cb(self, msg: SensorMsg):
+        # SensorMsg.yaw is raw heading in degrees (0..359) relative to Magnetic North
+        self.yaw_meas = wrap_angle_rad(math.radians(float(msg.yaw)))
+        self.last_imu_time = self._now_sec()
+
+    def _setpoint_cb(self, msg: Odometry):
+        p = msg.pose.pose.position
+        v = msg.twist.twist.linear
+        self.pos_d = np.array([p.x, p.y, p.z], dtype=np.float64)
+        self.vel_d = np.array([v.x, v.y, v.z], dtype=np.float64)
+        self.yaw_d = yaw_from_quaternion(msg.pose.pose.orientation)
+        self.last_setpoint_time = self._now_sec()
+
+    def _compute_attitude_thrust(self):
+        """Cascaded Position-PI -> Velocity-PID -> 3D thrust-vectoring inversion."""
+        # 1. Outer Position PI + Feedforward Velocity (World Frame)
+        err_pos = self.pos_d - self.pos_meas
+        self.int_pos = np.clip(self.int_pos + err_pos * self.dt, -0.6, 0.6)
+        v_cmd = self.vel_d + self.kp_pos * err_pos + self.ki_pos * self.int_pos
+
+        # 2. Inner Velocity PID -> Global Acceleration
+        err_vel = v_cmd - self.vel_meas
+        self.int_vel = np.clip(self.int_vel + err_vel * self.dt, -1.2, 1.2)
+        der_vel = (err_vel - self.prev_err_vel) / self.dt
+        self.prev_err_vel = err_vel
+
+        ax, ay, az = (
+            self.kp_vel * err_vel
+            + self.ki_vel * self.int_vel
+            + self.kd_vel * der_vel
+        )
+
+        # Singularity guard on downward acceleration
+        az_eff = max(float(az), -0.8 * GRAVITY)
+
+        # 3. Rotate horizontal acceleration by live IMU Yaw into Yaw-aligned Frame C
+        c_yaw = math.cos(self.yaw_meas)
+        s_yaw = math.sin(self.yaw_meas)
+        a_fwd = ax * c_yaw + ay * s_yaw
+        a_left = -ax * s_yaw + ay * c_yaw
+
+        # 4. Nonlinear 3D Thrust-Vectoring Inversion
+        D = max(math.sqrt(a_fwd**2 + a_left**2 + (az_eff + GRAVITY)**2), 1e-6)
+        theta_d = math.asin(max(-1.0, min(1.0, a_fwd / D)))
+        phi_d = math.atan2(-a_left, az_eff + GRAVITY)
+        thrust_d = self.m * D
+
+        return phi_d, theta_d, thrust_d
+
+    def _to_magis_rc(self, phi_d: float, theta_d: float, thrust_d: float):
+        """Map physical attitude (rad) & thrust (N) to MagisV2 1000-2000 us RC PWM."""
+        if not np.all(np.isfinite([phi_d, theta_d, thrust_d, self.yaw_meas])):
+            return 1500, 1500, self.rc_hover, 1500
+
+        phi_deg = max(-self.max_angle_deg, min(self.max_angle_deg, math.degrees(phi_d)))
+        theta_deg = max(-self.max_angle_deg, min(self.max_angle_deg, math.degrees(theta_d)))
+
+        rc_roll = int(np.clip(round(1500.0 - phi_deg * self.rc_per_deg), 1000, 2000))
+        rc_pitch = int(np.clip(round(1500.0 + theta_deg * self.rc_per_deg), 1000, 2000))
+        rc_throttle = int(
+            np.clip(round(self.rc_hover + self.k_thrust * (thrust_d - self.m * GRAVITY)), 1000, 2000)
+        )
+
+        yaw_err_deg = math.degrees(wrap_angle_rad(self.yaw_d - self.yaw_meas))
+        rc_yaw = int(np.clip(round(1500.0 - self.kp_yaw * yaw_err_deg), 1000, 2000))
+
+        return rc_roll, rc_pitch, rc_throttle, rc_yaw
+
+    def _publish_pluto_msg(self, rc_roll: int, rc_pitch: int, rc_throttle: int, rc_yaw: int, armed: bool):
+        msg = PlutoMsg()
+        msg.rc_roll = int(rc_roll)
+        msg.rc_pitch = int(rc_pitch)
+        msg.rc_yaw = int(rc_yaw)
+        msg.rc_throttle = int(rc_throttle)
+        msg.rc_aux1 = self.rc_aux1
+        msg.rc_aux2 = self.rc_aux2
+        msg.rc_aux3 = self.rc_aux3
+        msg.rc_aux4 = self.rc_aux4_arm if armed else self.rc_aux4_disarm
+        msg.pluto_index = self.drone_id
+        msg.command_type = 0
+        msg.trim_roll = 0
+        msg.trim_pitch = 0
+        msg.is_auto_pilot_on = False
+        self.pub_cmd.publish(msg)
+
+    def _control_loop(self):
+        if not self.is_armed:
+            self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
+            return
+
+        now = self._now_sec()
+        odom_ok = self.last_odom_time is not None and (now - self.last_odom_time) <= self.odom_timeout
+        imu_ok = self.last_imu_time is not None and (now - self.last_imu_time) <= self.imu_timeout
+
+        if not (odom_ok and imu_ok):
+            self._reset_integrators()
+            if self.sensor_loss_start is None:
+                self.sensor_loss_start = now
+                self.get_logger().warn(
+                    f'Drone {self.drone_id}: waiting/lost odom_ok={odom_ok}, imu_ok={imu_ok}; holding safe throttle'
+                )
+            loss_dur = now - self.sensor_loss_start
+            safe_throttle = self.rc_hover if loss_dur < 0.5 else max(1000, self.rc_hover - 60)
+            self._publish_pluto_msg(1500, 1500, safe_throttle, 1500, armed=True)
+            return
+
+        self.sensor_loss_start = None
+
+        # If setpoints have timed out or not yet arrived, hold current position with zero velocity
+        setpoint_ok = (
+            self.last_setpoint_time is not None
+            and (now - self.last_setpoint_time) <= self.setpoint_timeout
+        )
+        if not setpoint_ok:
+            self.vel_d.fill(0.0)
+
+        phi_d, theta_d, thrust_d = self._compute_attitude_thrust()
+        rc_r, rc_p, rc_t, rc_y = self._to_magis_rc(phi_d, theta_d, thrust_d)
+        self._publish_pluto_msg(rc_r, rc_p, rc_t, rc_y, armed=True)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = PlutoTrajectoryController()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+        pass
+    finally:
+        node._set_armed(False)
+        if rclpy.ok():
+            node._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
+            node.destroy_node()
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
