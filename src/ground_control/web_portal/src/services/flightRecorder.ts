@@ -8,6 +8,11 @@ import type {
   SystemEventLog,
 } from '../types/swarm';
 
+function fmtOrNull(v: number | null | undefined, digits: number): number | null {
+  if (v === null || v === undefined || !Number.isFinite(v)) return null;
+  return Number(v.toFixed(digits));
+}
+
 export class FlightTelemetryRecorder {
   private active = false;
   private startPerfMs = 0;
@@ -34,7 +39,7 @@ export class FlightTelemetryRecorder {
 
   public sampleTick(
     mode: SwarmTaskMode,
-    fsmStage: FsmStage,
+    fsmStage: FsmStage | null,
     drones: DroneLiveSnapshot[],
     kpis: SwarmKpiSummary
   ): void {
@@ -44,22 +49,22 @@ export class FlightTelemetryRecorder {
       this.rows.push({
         tSec,
         mode,
-        fsmStage,
+        fsmStage: fsmStage ?? 'N/A',
         droneId: d.namespace,
-        x: Number(d.position.x.toFixed(4)),
-        y: Number(d.position.y.toFixed(4)),
-        z: Number(d.position.z.toFixed(4)),
-        tx: Number(d.targetPosition.x.toFixed(4)),
-        ty: Number(d.targetPosition.y.toFixed(4)),
-        tz: Number(d.targetPosition.z.toFixed(4)),
-        dx: Number(d.driftDelta.x.toFixed(4)),
-        dy: Number(d.driftDelta.y.toFixed(4)),
-        dz: Number(d.driftDelta.z.toFixed(4)),
-        err3d: Number(d.drift3dM.toFixed(4)),
-        yawDeg: Number(d.yawDeg.toFixed(2)),
-        batteryV: Number(d.batteryV.toFixed(3)),
-        minSepM: Number(kpis.minSeparationM.toFixed(4)),
-        locOk: d.locLost ? 0 : 1,
+        x: fmtOrNull(d.position?.x, 4),
+        y: fmtOrNull(d.position?.y, 4),
+        z: fmtOrNull(d.position?.z, 4),
+        tx: fmtOrNull(d.targetPosition?.x, 4),
+        ty: fmtOrNull(d.targetPosition?.y, 4),
+        tz: fmtOrNull(d.targetPosition?.z, 4),
+        dx: fmtOrNull(d.driftDelta?.x, 4),
+        dy: fmtOrNull(d.driftDelta?.y, 4),
+        dz: fmtOrNull(d.driftDelta?.z, 4),
+        err3d: fmtOrNull(d.drift3dM, 4),
+        yawDeg: fmtOrNull(d.yawDeg, 2),
+        batteryV: fmtOrNull(d.batteryV, 3),
+        minSepM: fmtOrNull(kpis.minSeparationM, 4),
+        locOk: d.hasOdom && !d.locLost ? 1 : 0,
       });
     }
   }
@@ -75,38 +80,55 @@ export class FlightTelemetryRecorder {
       this.rows.length > 0 ? this.rows[this.rows.length - 1].tSec : 0;
 
     let sumSqErr = 0;
+    let errCount = 0;
     let peakErrM = 0;
     let minSep = Infinity;
     let locOkCount = 0;
+    let anyOdomRows = 0;
 
     for (const r of this.rows) {
-      sumSqErr += r.err3d * r.err3d;
-      if (r.err3d > peakErrM) peakErrM = r.err3d;
-      if (r.minSepM > 0 && r.minSepM < minSep) minSep = r.minSepM;
-      if (r.locOk === 1) locOkCount += 1;
+      if (r.err3d !== null) {
+        sumSqErr += r.err3d * r.err3d;
+        errCount += 1;
+        if (r.err3d > peakErrM) peakErrM = r.err3d;
+      }
+      if (r.minSepM !== null && r.minSepM < minSep) {
+        minSep = r.minSepM;
+      }
+      if (r.x !== null) {
+        anyOdomRows += 1;
+        if (r.locOk === 1) locOkCount += 1;
+      }
     }
 
-    const total = this.rows.length;
-    const rmsDriftCm = total > 0 ? Math.sqrt(sumSqErr / total) * 100 : 0;
-    const peakDriftCm = peakErrM * 100;
-    const localizationUptimePct = total > 0 ? (locOkCount / total) * 100 : 100;
+    const rmsDriftCm =
+      errCount > 0 ? Number((Math.sqrt(sumSqErr / errCount) * 100).toFixed(2)) : null;
+    const peakDriftCm =
+      errCount > 0 ? Number((peakErrM * 100).toFixed(2)) : null;
+    const localizationUptimePct =
+      anyOdomRows > 0 ? Number(((locOkCount / anyOdomRows) * 100).toFixed(1)) : null;
 
     const summary: PostFlightSummary = {
       startedAtIso: this.startedAtIso,
       endedAtIso,
       durationSec,
-      sampleCount: total,
+      sampleCount: this.rows.length,
       droneCount,
       mode,
-      rmsDriftCm: Number(rmsDriftCm.toFixed(2)),
-      peakDriftCm: Number(peakDriftCm.toFixed(2)),
-      minSeparationM: Number.isFinite(minSep) ? Number(minSep.toFixed(3)) : 0,
-      localizationUptimePct: Number(localizationUptimePct.toFixed(1)),
+      rmsDriftCm,
+      peakDriftCm,
+      minSeparationM: Number.isFinite(minSep) ? Number(minSep.toFixed(3)) : null,
+      localizationUptimePct,
       totalFaultAlerts: Math.max(0, currentAlertCount - this.alertCountAtStart),
     };
 
     return { rows: [...this.rows], summary };
   }
+}
+
+function csvCell(val: string | number | null): string {
+  if (val === null || val === undefined) return 'N/A';
+  return String(val);
 }
 
 export function buildCsvContent(rows: FlightSampleRow[]): string {
@@ -133,24 +155,24 @@ export function buildCsvContent(rows: FlightSampleRow[]): string {
 
   const body = rows.map((r) =>
     [
-      r.tSec,
-      r.mode,
-      r.fsmStage,
-      r.droneId,
-      r.x,
-      r.y,
-      r.z,
-      r.tx,
-      r.ty,
-      r.tz,
-      r.dx,
-      r.dy,
-      r.dz,
-      r.err3d,
-      r.yawDeg,
-      r.batteryV,
-      r.minSepM,
-      r.locOk,
+      csvCell(r.tSec),
+      csvCell(r.mode),
+      csvCell(r.fsmStage),
+      csvCell(r.droneId),
+      csvCell(r.x),
+      csvCell(r.y),
+      csvCell(r.z),
+      csvCell(r.tx),
+      csvCell(r.ty),
+      csvCell(r.tz),
+      csvCell(r.dx),
+      csvCell(r.dy),
+      csvCell(r.dz),
+      csvCell(r.err3d),
+      csvCell(r.yawDeg),
+      csvCell(r.batteryV),
+      csvCell(r.minSepM),
+      csvCell(r.locOk),
     ].join(',')
   );
 

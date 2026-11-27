@@ -7,19 +7,25 @@ export const SwarmHealthPanel: React.FC = () => {
   const kpis = useSwarmStore((s) => s.kpis);
   const dSafe = useSwarmStore((s) => s.formationParams.dSafe);
 
-  const rmsSeverity =
-    kpis.rmsDriftCm < 5
+  const hasRms = kpis.rmsDriftCm !== null;
+  const rmsSeverity = !hasRms
+    ? 'text-[#475569]'
+    : kpis.rmsDriftCm! < 5
       ? 'text-emerald-600'
-      : kpis.rmsDriftCm <= 15
+      : kpis.rmsDriftCm! <= 15
         ? 'text-amber-600'
         : 'text-[#E11D48]';
 
-  const sepBreach = kpis.totalDrones >= 2 && kpis.minSeparationM < dSafe;
+  const hasSep = kpis.minSeparationM !== null;
+  const sepBreach = hasSep && kpis.minSeparationM! < dSafe;
   const sepWarn =
-    !sepBreach && kpis.totalDrones >= 2 && kpis.minSeparationM < dSafe * 1.2;
+    hasSep && !sepBreach && kpis.minSeparationM! < dSafe * 1.2;
 
   const boundarySafe = !kpis.geofenceBreached && !kpis.fovBreached;
-  const allTracked = kpis.trackedCount === kpis.totalDrones && kpis.originTagLocked;
+  const allTracked =
+    kpis.receivedAnyOdomCount > 0 &&
+    kpis.trackedCount === kpis.totalDrones &&
+    kpis.originTagLocked !== false;
 
   return (
     <div className="rounded-xl border border-[#D6E6F7] bg-white p-3 shadow-studio">
@@ -28,7 +34,10 @@ export const SwarmHealthPanel: React.FC = () => {
           Swarm Health & Safety KPIs
         </h2>
         <span className="font-mono tabular-nums text-[11px] font-semibold text-[#475569]">
-          Peak Err: {kpis.peakDriftCm.toFixed(1)} cm
+          Peak Err:{' '}
+          {kpis.peakDriftCm !== null
+            ? `${kpis.peakDriftCm.toFixed(1)} cm`
+            : 'N/A'}
         </span>
       </div>
 
@@ -42,10 +51,10 @@ export const SwarmHealthPanel: React.FC = () => {
           <div
             className={`mt-1 font-mono tabular-nums text-lg font-extrabold ${rmsSeverity}`}
           >
-            {kpis.rmsDriftCm.toFixed(1)} cm
+            {hasRms ? `${kpis.rmsDriftCm!.toFixed(1)} cm` : 'N/A'}
           </div>
           <div className="text-[10px] text-[#475569]">
-            Target &lt; 5.0 cm nominal
+            {hasRms ? 'Target < 5.0 cm nominal' : 'Awaiting odom + target pose'}
           </div>
         </div>
 
@@ -65,24 +74,28 @@ export const SwarmHealthPanel: React.FC = () => {
           </div>
           <div
             className={`mt-1 font-mono tabular-nums text-lg font-extrabold ${
-              sepBreach
-                ? 'text-[#E11D48]'
-                : sepWarn
-                  ? 'text-amber-600'
-                  : 'text-emerald-600'
+              !hasSep
+                ? 'text-[#475569]'
+                : sepBreach
+                  ? 'text-[#E11D48]'
+                  : sepWarn
+                    ? 'text-amber-600'
+                    : 'text-emerald-600'
             }`}
           >
-            {kpis.totalDrones >= 2 ? `${kpis.minSeparationM.toFixed(2)} m` : 'N/A'}
+            {hasSep ? `${kpis.minSeparationM!.toFixed(2)} m` : 'N/A'}
           </div>
           <div className="truncate font-mono text-[10px] text-[#475569]">
-            {kpis.closestPairLabel} (d_safe {dSafe.toFixed(2)}m)
+            {hasSep
+              ? `${kpis.closestPairLabel} (d_safe ${dSafe.toFixed(2)}m)`
+              : kpis.closestPairLabel}
           </div>
         </div>
 
         {/* Tile 3: Geofence & Camera FOV */}
         <div
           className={`rounded-lg border p-2.5 ${
-            boundarySafe
+            !kpis.hasBoundaryData || boundarySafe
               ? 'border-[#E2EDF8] bg-[#F8FBFF]'
               : 'border-rose-300 bg-rose-50'
           }`}
@@ -93,20 +106,30 @@ export const SwarmHealthPanel: React.FC = () => {
           </div>
           <div
             className={`mt-1 font-mono text-base font-extrabold ${
-              boundarySafe ? 'text-emerald-600' : 'text-[#E11D48]'
+              !kpis.hasBoundaryData
+                ? 'text-[#475569]'
+                : boundarySafe
+                  ? 'text-emerald-600'
+                  : 'text-[#E11D48]'
             }`}
           >
-            {boundarySafe ? 'SAFE IN BOUNDS' : 'BREACH ALERT'}
+            {!kpis.hasBoundaryData
+              ? 'N/A'
+              : boundarySafe
+                ? 'SAFE IN BOUNDS'
+                : 'BREACH ALERT'}
           </div>
           <div className="truncate text-[10px] text-[#475569]">
-            {kpis.breachReason ?? 'All drones inside camera frustum'}
+            {!kpis.hasBoundaryData
+              ? 'Awaiting live odometry'
+              : (kpis.breachReason ?? 'All drones inside camera frustum')}
           </div>
         </div>
 
         {/* Tile 4: Tracking & Origin Lock */}
         <div
           className={`rounded-lg border p-2.5 ${
-            allTracked
+            kpis.receivedAnyOdomCount === 0 || allTracked
               ? 'border-[#E2EDF8] bg-[#F8FBFF]'
               : 'border-rose-300 bg-rose-50'
           }`}
@@ -117,15 +140,26 @@ export const SwarmHealthPanel: React.FC = () => {
           </div>
           <div
             className={`mt-1 font-mono tabular-nums text-base font-extrabold ${
-              allTracked ? 'text-emerald-600' : 'text-[#E11D48]'
+              kpis.receivedAnyOdomCount === 0
+                ? 'text-[#475569]'
+                : allTracked
+                  ? 'text-emerald-600'
+                  : 'text-[#E11D48]'
             }`}
           >
             {kpis.trackedCount}/{kpis.totalDrones} OK (
-            {kpis.localizationUptimePct.toFixed(0)}%)
+            {kpis.localizationUptimePct !== null
+              ? `${kpis.localizationUptimePct.toFixed(0)}%`
+              : 'N/A'}
+            )
           </div>
           <div className="font-mono text-[10px] text-[#475569]">
             Origin ID {SAFETY_THRESHOLDS.originArucoTagId}:{' '}
-            {kpis.originTagLocked ? 'LOCKED' : 'UNSET'}
+            {kpis.originTagLocked === null
+              ? 'N/A'
+              : kpis.originTagLocked
+                ? 'LOCKED'
+                : 'UNSET'}
           </div>
         </div>
       </div>

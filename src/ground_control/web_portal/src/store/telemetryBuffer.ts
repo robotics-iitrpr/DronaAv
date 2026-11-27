@@ -1,5 +1,4 @@
 import {
-  SAFETY_THRESHOLDS,
   TRAIL_HISTORY_POINTS,
   Z_WAVEFORM_HISTORY_POINTS,
 } from '../config/constants';
@@ -13,8 +12,8 @@ import type {
 
 export interface ZWaveformPoint {
   tSec: number;
-  zActual: number;
-  zTarget: number;
+  zActual: number | null;
+  zTarget: number | null;
 }
 
 export interface MutableDroneTelemetry {
@@ -23,18 +22,22 @@ export interface MutableDroneTelemetry {
   label: string;
   arucoId: number;
   color: string;
-  armed: boolean;
+  hasOdom: boolean;
+  hasTarget: boolean;
+  hasBattery: boolean;
+  hasArmed: boolean;
+  armed: boolean | null;
   armedSinceMs: number | null;
   position: Vec3;
   velocity: Vec3;
-  yawDeg: number;
+  yawDeg: number | null;
   targetPosition: Vec3;
-  targetYawDeg: number;
-  cmdVel: Vec3;
-  cmdYawRate: number;
+  targetYawDeg: number | null;
+  cmdVel: Vec3 | null;
+  cmdYawRate: number | null;
   rcPwm: RcPwmReadout | null;
   hasCmdFeedback: boolean;
-  batteryV: number;
+  batteryV: number | null;
   lastOdomMs: number;
   rxTimestampsMs: number[];
   totalHealthSamples: number;
@@ -42,6 +45,9 @@ export interface MutableDroneTelemetry {
   trailRing: Float32Array;
   trailHead: number;
   trailCount: number;
+  targetTrailRing: Float32Array;
+  targetTrailHead: number;
+  targetTrailCount: number;
   zHistory: ZWaveformPoint[];
   lastZSampleMs: number;
 }
@@ -56,12 +62,50 @@ interface MutableTopicEntry {
   lastPayload: Record<string, unknown> | null;
 }
 
+function createEmptyDroneTelemetry(slot: DroneSlotConfig): MutableDroneTelemetry {
+  return {
+    id: slot.id,
+    namespace: slot.namespace,
+    label: slot.label,
+    arucoId: slot.arucoId,
+    color: slot.color,
+    hasOdom: false,
+    hasTarget: false,
+    hasBattery: false,
+    hasArmed: false,
+    armed: null,
+    armedSinceMs: null,
+    position: { x: 0, y: 0, z: 0 },
+    velocity: { x: 0, y: 0, z: 0 },
+    yawDeg: null,
+    targetPosition: { x: 0, y: 0, z: 0 },
+    targetYawDeg: null,
+    cmdVel: null,
+    cmdYawRate: null,
+    rcPwm: null,
+    hasCmdFeedback: false,
+    batteryV: null,
+    lastOdomMs: 0,
+    rxTimestampsMs: [],
+    totalHealthSamples: 0,
+    validHealthSamples: 0,
+    trailRing: new Float32Array(TRAIL_HISTORY_POINTS * 3),
+    trailHead: 0,
+    trailCount: 0,
+    targetTrailRing: new Float32Array(TRAIL_HISTORY_POINTS * 3),
+    targetTrailHead: 0,
+    targetTrailCount: 0,
+    zHistory: [],
+    lastZSampleMs: 0,
+  };
+}
+
 class HighRateTelemetryBuffer {
   public drones: Map<string, MutableDroneTelemetry> = new Map();
   public orderedIds: string[] = [];
   public topics: Map<string, MutableTopicEntry> = new Map();
-  public originTagLocked = true;
-  public rawFsmState = 'WAVE';
+  public originTagLocked: boolean | null = null;
+  public rawFsmState: string | null = null;
   private startEpochMs = performance.now();
 
   public syncSlots(slots: DroneSlotConfig[]): void {
@@ -78,34 +122,7 @@ class HighRateTelemetryBuffer {
         existing.arucoId = slot.arucoId;
         existing.color = slot.color;
       } else {
-        this.drones.set(slot.id, {
-          id: slot.id,
-          namespace: slot.namespace,
-          label: slot.label,
-          arucoId: slot.arucoId,
-          color: slot.color,
-          armed: false,
-          armedSinceMs: null,
-          position: { x: 0, y: 0, z: 0 },
-          velocity: { x: 0, y: 0, z: 0 },
-          yawDeg: 0,
-          targetPosition: { x: 0, y: 0, z: 0 },
-          targetYawDeg: 0,
-          cmdVel: { x: 0, y: 0, z: 0 },
-          cmdYawRate: 0,
-          rcPwm: null,
-          hasCmdFeedback: false,
-          batteryV: SAFETY_THRESHOLDS.batteryFullV - 0.12,
-          lastOdomMs: 0,
-          rxTimestampsMs: [],
-          totalHealthSamples: 0,
-          validHealthSamples: 0,
-          trailRing: new Float32Array(TRAIL_HISTORY_POINTS * 3),
-          trailHead: 0,
-          trailCount: 0,
-          zHistory: [],
-          lastZSampleMs: 0,
-        });
+        this.drones.set(slot.id, createEmptyDroneTelemetry(slot));
       }
     }
 
@@ -116,6 +133,16 @@ class HighRateTelemetryBuffer {
     }
 
     this.orderedIds = nextIds;
+  }
+
+  /** Complete wipe when switching between MOCK and LIVE WS so zero synthetic data ever leaks. */
+  public resetAllForCleanSession(slots: DroneSlotConfig[]): void {
+    this.drones.clear();
+    this.topics.clear();
+    this.originTagLocked = null;
+    this.rawFsmState = null;
+    this.startEpochMs = performance.now();
+    this.syncSlots(slots);
   }
 
   public syncTopicDirectory(entries: WsTopicEntry[]): void {
@@ -187,6 +214,7 @@ class HighRateTelemetryBuffer {
     const d = this.drones.get(droneId);
     if (!d) return;
 
+    d.hasOdom = true;
     d.position.x = pos.x;
     d.position.y = pos.y;
     d.position.z = pos.z;
@@ -206,7 +234,6 @@ class HighRateTelemetryBuffer {
       d.rxTimestampsMs.shift();
     }
 
-    // Push into trail ring buffer if moved > 4mm or every ~33ms
     const writeIdx = d.trailHead * 3;
     d.trailRing[writeIdx] = pos.x;
     d.trailRing[writeIdx + 1] = pos.y;
@@ -216,42 +243,56 @@ class HighRateTelemetryBuffer {
       d.trailCount += 1;
     }
 
-    // Sample Z(t) waveform at ~20 Hz (50ms)
-    if (nowMs - d.lastZSampleMs >= 48) {
-      d.lastZSampleMs = nowMs;
-      const tSec = (nowMs - this.startEpochMs) * 0.001;
-      d.zHistory.push({
-        tSec,
-        zActual: pos.z,
-        zTarget: d.targetPosition.z,
-      });
-      if (d.zHistory.length > Z_WAVEFORM_HISTORY_POINTS) {
-        d.zHistory.shift();
-      }
-    }
+    this.maybeSampleZPoint(d, nowMs);
   }
 
   public updateTargetPose(
     droneId: string,
     targetPos: Vec3,
-    targetYawDeg: number | null
+    targetYawDeg: number | null,
+    nowMs = performance.now()
   ): void {
     const d = this.drones.get(droneId);
     if (!d) return;
+    d.hasTarget = true;
     d.targetPosition.x = targetPos.x;
     d.targetPosition.y = targetPos.y;
     d.targetPosition.z = targetPos.z;
     if (targetYawDeg !== null && Number.isFinite(targetYawDeg)) {
       d.targetYawDeg = targetYawDeg;
     }
+
+    const writeIdx = d.targetTrailHead * 3;
+    d.targetTrailRing[writeIdx] = targetPos.x;
+    d.targetTrailRing[writeIdx + 1] = targetPos.y;
+    d.targetTrailRing[writeIdx + 2] = targetPos.z;
+    d.targetTrailHead = (d.targetTrailHead + 1) % TRAIL_HISTORY_POINTS;
+    if (d.targetTrailCount < TRAIL_HISTORY_POINTS) {
+      d.targetTrailCount += 1;
+    }
+
+    this.maybeSampleZPoint(d, nowMs);
+  }
+
+  private maybeSampleZPoint(d: MutableDroneTelemetry, nowMs: number): void {
+    if (nowMs - d.lastZSampleMs < 48) return;
+    if (!d.hasOdom && !d.hasTarget) return;
+    d.lastZSampleMs = nowMs;
+    const tSec = (nowMs - this.startEpochMs) * 0.001;
+    d.zHistory.push({
+      tSec,
+      zActual: d.hasOdom ? d.position.z : null,
+      zTarget: d.hasTarget ? d.targetPosition.z : null,
+    });
+    if (d.zHistory.length > Z_WAVEFORM_HISTORY_POINTS) {
+      d.zHistory.shift();
+    }
   }
 
   public updateCmdVel(droneId: string, linear: Vec3, yawRate: number): void {
     const d = this.drones.get(droneId);
     if (!d) return;
-    d.cmdVel.x = linear.x;
-    d.cmdVel.y = linear.y;
-    d.cmdVel.z = linear.z;
+    d.cmdVel = { x: linear.x, y: linear.y, z: linear.z };
     d.cmdYawRate = yawRate;
     d.hasCmdFeedback = true;
   }
@@ -266,13 +307,15 @@ class HighRateTelemetryBuffer {
   public updateBattery(droneId: string, voltage: number): void {
     const d = this.drones.get(droneId);
     if (!d || !Number.isFinite(voltage)) return;
+    d.hasBattery = true;
     d.batteryV = voltage;
   }
 
   public updateArmed(droneId: string, armed: boolean, nowMs: number): void {
     const d = this.drones.get(droneId);
     if (!d) return;
-    if (armed && !d.armed) {
+    d.hasArmed = true;
+    if (armed && d.armed !== true) {
       d.armedSinceMs = nowMs;
     } else if (!armed) {
       d.armedSinceMs = null;
@@ -282,7 +325,8 @@ class HighRateTelemetryBuffer {
 
   public setAllArmed(armed: boolean, nowMs: number): void {
     for (const d of this.drones.values()) {
-      if (armed && !d.armed) {
+      d.hasArmed = true;
+      if (armed && d.armed !== true) {
         d.armedSinceMs = nowMs;
       } else if (!armed) {
         d.armedSinceMs = null;
@@ -293,10 +337,9 @@ class HighRateTelemetryBuffer {
 
   public readOrderedTrail(droneId: string): Vec3[] {
     const d = this.drones.get(droneId);
-    if (!d || d.trailCount === 0) return [];
+    if (!d || !d.hasOdom || d.trailCount === 0) return [];
     const pts: Vec3[] = new Array<Vec3>(d.trailCount);
-    const start =
-      d.trailCount < TRAIL_HISTORY_POINTS ? 0 : d.trailHead;
+    const start = d.trailCount < TRAIL_HISTORY_POINTS ? 0 : d.trailHead;
     for (let i = 0; i < d.trailCount; i += 1) {
       const ringIdx = ((start + i) % TRAIL_HISTORY_POINTS) * 3;
       pts[i] = {
@@ -308,11 +351,30 @@ class HighRateTelemetryBuffer {
     return pts;
   }
 
+  public readOrderedTargetTrail(droneId: string): Vec3[] {
+    const d = this.drones.get(droneId);
+    if (!d || !d.hasTarget || d.targetTrailCount === 0) return [];
+    const pts: Vec3[] = new Array<Vec3>(d.targetTrailCount);
+    const start =
+      d.targetTrailCount < TRAIL_HISTORY_POINTS ? 0 : d.targetTrailHead;
+    for (let i = 0; i < d.targetTrailCount; i += 1) {
+      const ringIdx = ((start + i) % TRAIL_HISTORY_POINTS) * 3;
+      pts[i] = {
+        x: d.targetTrailRing[ringIdx],
+        y: d.targetTrailRing[ringIdx + 1],
+        z: d.targetTrailRing[ringIdx + 2],
+      };
+    }
+    return pts;
+  }
+
   public clearTrailsAndHistory(): void {
     this.startEpochMs = performance.now();
     for (const d of this.drones.values()) {
       d.trailHead = 0;
       d.trailCount = 0;
+      d.targetTrailHead = 0;
+      d.targetTrailCount = 0;
       d.zHistory = [];
       d.lastZSampleMs = 0;
     }

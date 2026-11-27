@@ -62,7 +62,9 @@ export const PostFlightSummaryModal: React.FC = () => {
               Overall RMS Drift
             </div>
             <div className="mt-1 font-mono tabular-nums text-lg font-extrabold text-emerald-600">
-              {summary.rmsDriftCm.toFixed(2)} cm
+              {summary.rmsDriftCm !== null
+                ? `${summary.rmsDriftCm.toFixed(2)} cm`
+                : 'N/A'}
             </div>
           </div>
 
@@ -71,7 +73,9 @@ export const PostFlightSummaryModal: React.FC = () => {
               Peak 3D Drift
             </div>
             <div className="mt-1 font-mono tabular-nums text-lg font-extrabold text-[#0F172A]">
-              {summary.peakDriftCm.toFixed(2)} cm
+              {summary.peakDriftCm !== null
+                ? `${summary.peakDriftCm.toFixed(2)} cm`
+                : 'N/A'}
             </div>
           </div>
 
@@ -80,7 +84,9 @@ export const PostFlightSummaryModal: React.FC = () => {
               Min Separation d_ij
             </div>
             <div className="mt-1 font-mono tabular-nums text-lg font-extrabold text-[#0284C7]">
-              {summary.minSeparationM.toFixed(3)} m
+              {summary.minSeparationM !== null
+                ? `${summary.minSeparationM.toFixed(3)} m`
+                : 'N/A'}
             </div>
           </div>
 
@@ -89,7 +95,9 @@ export const PostFlightSummaryModal: React.FC = () => {
               Localization Uptime
             </div>
             <div className="mt-1 font-mono tabular-nums text-lg font-extrabold text-emerald-600">
-              {summary.localizationUptimePct.toFixed(1)}%
+              {summary.localizationUptimePct !== null
+                ? `${summary.localizationUptimePct.toFixed(1)}%`
+                : 'N/A'}
             </div>
           </div>
 

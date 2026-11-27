@@ -100,10 +100,10 @@ export interface SwarmStoreState {
   cameraFps: 15 | 24 | 30;
   cameraReconnectNonce: number;
 
-  fsmStage: FsmStage;
+  fsmStage: FsmStage | null;
   hoverFrozen: boolean;
-  cycleCurrent: number;
-  flightElapsedSec: number;
+  cycleCurrent: number | null;
+  flightElapsedSec: number | null;
 
   drones: DroneLiveSnapshot[];
   kpis: SwarmKpiSummary;
@@ -168,14 +168,14 @@ const initialParams: FormationParams = {
   numDrones: initialConfig.drones.length,
 };
 
-telemetryBuffer.syncSlots(initialConfig.drones);
+telemetryBuffer.resetAllForCleanSession(initialConfig.drones);
 
 let runtimeAdapter: ConfigurableTopicAdapter | null = null;
 let runtimeWsClient: RosWebSocketClient | null = null;
 let runtimeMockSim: MockSwarmSimulator | null = null;
+let armedFlightAnchorMs: number | null = null;
 const flightRecorder = new FlightTelemetryRecorder();
 
-// Edge-detection flags so continuous breaches log once per onset instead of spamming 10x/sec
 const alertLatch = {
   driftIds: new Set<string>(),
   proxPairs: new Set<string>(),
@@ -183,6 +183,14 @@ const alertLatch = {
   geofence: false,
   fov: false,
 };
+
+function clearAlertLatches(): void {
+  alertLatch.driftIds.clear();
+  alertLatch.proxPairs.clear();
+  alertLatch.locLostIds.clear();
+  alertLatch.geofence = false;
+  alertLatch.fov = false;
+}
 
 export const useSwarmStore = create<SwarmStoreState>((set, get) => {
   const pushLog = (
@@ -204,22 +212,23 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
   const initialEval = evaluateSwarmTelemetry(
     telemetryBuffer.orderedIds,
     telemetryBuffer.drones,
-    true,
+    null,
     'line_wave',
     initialParams,
     performance.now()
   );
 
   const initialPreFlight = runPreFlightValidation('line_wave', initialParams, {
-    sourceMode: 'mock',
+    sourceMode: 'live',
     wsConnected: false,
     videoHealthy: false,
     drones: initialEval.drones,
-    estopPublishable: true,
+    estopPublishable: false,
   });
 
   return {
-    sourceMode: 'mock',
+    // Boot strictly into LIVE WS mode so zero synthetic values ever appear unless operator selects MOCK
+    sourceMode: 'live',
     activeMode: 'line_wave',
     vizTab: '3d',
     linePlane: 'YZ',
@@ -246,10 +255,10 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     cameraFps: 24,
     cameraReconnectNonce: 1,
 
-    fsmStage: 'WAVE',
+    fsmStage: null,
     hoverFrozen: false,
-    cycleCurrent: 1,
-    flightElapsedSec: 0,
+    cycleCurrent: null,
+    flightElapsedSec: null,
 
     drones: initialEval.drones,
     kpis: initialEval.kpis,
@@ -261,8 +270,8 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       createEventItem(
         'FSM',
         'info',
-        'Swarm GCS Initialized',
-        'Mock 30 Hz formation simulator active. Toggle LIVE ROS WS to connect to 127.0.0.1:8765.'
+        'Live ROS 2 Mode Active',
+        `Awaiting real telemetry from ${initialConfig.wsUrl}. All unreceived fields display N/A.`
       ),
     ],
     totalFaultAlertCount: 0,
@@ -280,7 +289,8 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
 
     initializeRuntime: () => {
       const state = get();
-      telemetryBuffer.syncSlots(state.topicConfig.drones);
+      telemetryBuffer.resetAllForCleanSession(state.topicConfig.drones);
+      armedFlightAnchorMs = null;
 
       runtimeAdapter = new ConfigurableTopicAdapter(
         state.topicConfig,
@@ -300,6 +310,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
 
       runtimeWsClient = new RosWebSocketClient({
         onStatusChange: (connected, reconnecting) => {
+          if (get().sourceMode !== 'live') return;
           const wasConnected = get().wsConnected;
           set({ wsConnected: connected, wsReconnecting: reconnecting });
           if (connected && !wasConnected) {
@@ -321,6 +332,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           }
         },
         onTopicsUpdate: (topics, services) => {
+          if (get().sourceMode !== 'live') return;
           telemetryBuffer.syncTopicDirectory(topics);
           const curCam = get().selectedCameraTopic;
           const imgTopics = topics.filter((t) => t.is_image);
@@ -336,6 +348,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           });
         },
         onMessage: (env) => {
+          if (get().sourceMode !== 'live') return;
           runtimeAdapter?.ingestEnvelope(
             env,
             performance.now(),
@@ -354,10 +367,12 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         state.formationParams,
         {
           onTopics: (topics) => {
+            if (get().sourceMode !== 'mock') return;
             telemetryBuffer.syncTopicDirectory(topics);
             set({ discoveredTopics: topics, discoveredServices: [] });
           },
           onMessage: (env) => {
+            if (get().sourceMode !== 'mock') return;
             runtimeAdapter?.ingestEnvelope(
               env,
               performance.now(),
@@ -370,6 +385,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
             }
           },
           onCycleState: (stage, cycleCurrent, frozen) => {
+            if (get().sourceMode !== 'mock') return;
             const prevStage = get().fsmStage;
             set({ fsmStage: stage, cycleCurrent, hoverFrozen: frozen });
             if (stage !== prevStage) {
@@ -391,8 +407,6 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         runtimeWsClient.start(state.topicConfig.wsUrl);
       }
 
-      const flightStartMs = performance.now();
-
       // 10 Hz Throttled React UI & Safety Analytics Tick
       const uiTimer = window.setInterval(() => {
         const nowMs = performance.now();
@@ -406,9 +420,9 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           nowMs
         );
 
-        // Edge-triggered fault logging
+        // Edge-triggered fault logging ONLY on drones with real received telemetry
         for (const d of drones) {
-          if (d.drift3dM > SAFETY_THRESHOLDS.driftWarnMaxM) {
+          if (d.drift3dM !== null && d.drift3dM > SAFETY_THRESHOLDS.driftWarnMaxM) {
             if (!alertLatch.driftIds.has(d.id)) {
               alertLatch.driftIds.add(d.id);
               pushLog(
@@ -418,11 +432,14 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
                 `3D tracking error ${(d.drift3dM * 100).toFixed(1)} cm exceeds 15.0 cm threshold.`
               );
             }
-          } else if (d.drift3dM < SAFETY_THRESHOLDS.driftWarnMaxM * 0.75) {
+          } else if (
+            d.drift3dM !== null &&
+            d.drift3dM < SAFETY_THRESHOLDS.driftWarnMaxM * 0.75
+          ) {
             alertLatch.driftIds.delete(d.id);
           }
 
-          if (d.locLost) {
+          if (d.hasOdom && d.locLost) {
             if (!alertLatch.locLostIds.has(d.id)) {
               alertLatch.locLostIds.add(d.id);
               pushLog(
@@ -432,13 +449,13 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
                 `ArUco odometry stale > ${SAFETY_THRESHOLDS.locStaleTimeoutMs} ms — marker flagged LOC LOST.`
               );
             }
-          } else if (alertLatch.locLostIds.has(d.id)) {
+          } else if (d.hasOdom && !d.locLost && alertLatch.locLostIds.has(d.id)) {
             alertLatch.locLostIds.delete(d.id);
             pushLog(
               'FSM',
               'success',
               `Localization Restored (${d.namespace})`,
-              `Fresh odometry lock resumed (${d.locHz.toFixed(0)} Hz).`
+              `Fresh odometry lock resumed (${(d.locHz ?? 0).toFixed(0)} Hz).`
             );
           }
         }
@@ -512,10 +529,19 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           flightRecorder.sampleTick(cur.activeMode, cur.fsmStage, drones, kpis);
         }
 
-        const anyArmed = drones.some((d) => d.armed);
-        const nextFlightSec = anyArmed
-          ? Math.floor((nowMs - flightStartMs) * 0.001)
-          : cur.flightElapsedSec;
+        const anyActiveFlight = drones.some(
+          (d) => d.armed === true || (d.hasOdom && (d.position?.z ?? 0) > 0.15)
+        );
+        if (anyActiveFlight && armedFlightAnchorMs === null) {
+          armedFlightAnchorMs = nowMs;
+        } else if (!anyActiveFlight && cur.sourceMode === 'live' && drones.every((d) => !d.hasOdom)) {
+          armedFlightAnchorMs = null;
+        }
+
+        const nextFlightSec =
+          armedFlightAnchorMs !== null
+            ? Math.floor((nowMs - armedFlightAnchorMs) * 0.001)
+            : null;
 
         set({
           drones,
@@ -563,35 +589,74 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     setSourceMode: (mode) => {
       const cur = get();
       if (cur.sourceMode === mode) return;
-      alertLatch.driftIds.clear();
-      alertLatch.proxPairs.clear();
-      alertLatch.locLostIds.clear();
-      telemetryBuffer.clearTrailsAndHistory();
+
+      // HARD ISOLATION: Stop both engines first and completely wipe telemetryBuffer & topic lists
+      runtimeMockSim?.stop();
+      runtimeWsClient?.stop();
+      clearAlertLatches();
+      armedFlightAnchorMs = null;
+      telemetryBuffer.resetAllForCleanSession(cur.topicConfig.drones);
+
+      const cleanEval = evaluateSwarmTelemetry(
+        telemetryBuffer.orderedIds,
+        telemetryBuffer.drones,
+        null,
+        cur.activeMode,
+        cur.formationParams,
+        performance.now()
+      );
 
       if (mode === 'mock') {
-        runtimeWsClient?.stop();
+        telemetryBuffer.originTagLocked = true;
         set({
           sourceMode: 'mock',
           wsConnected: false,
           wsReconnecting: false,
+          wsHz: 0,
+          discoveredTopics: [],
+          discoveredServices: [],
           videoHealth: null,
+          videoTopics: [],
+          fsmStage: 'WAVE',
+          cycleCurrent: 1,
+          hoverFrozen: false,
+          flightElapsedSec: 0,
+          drones: cleanEval.drones,
+          kpis: cleanEval.kpis,
+          topicStats: [],
         });
         runtimeMockSim?.start();
+        telemetryBuffer.setAllArmed(true, performance.now());
         pushLog(
           'FSM',
           'info',
           'Switched to MOCK SIM Mode',
-          'Synthetic 30 Hz swarm telemetry and overhead ArUco feed enabled.'
+          'Isolated offline 30 Hz swarm simulator enabled.'
         );
       } else {
-        runtimeMockSim?.stop();
-        set({ sourceMode: 'live', wsHz: 0 });
+        set({
+          sourceMode: 'live',
+          wsConnected: false,
+          wsReconnecting: false,
+          wsHz: 0,
+          discoveredTopics: [],
+          discoveredServices: [],
+          videoHealth: null,
+          videoTopics: [],
+          fsmStage: null,
+          cycleCurrent: null,
+          hoverFrozen: false,
+          flightElapsedSec: null,
+          drones: cleanEval.drones,
+          kpis: cleanEval.kpis,
+          topicStats: [],
+        });
         runtimeWsClient?.start(cur.topicConfig.wsUrl);
         pushLog(
           'FSM',
           'info',
-          'Switched to LIVE ROS WS Mode',
-          `Connecting to ${cur.topicConfig.wsUrl} and video server ${cur.topicConfig.videoUrl}...`
+          'Switched to LIVE ROS WS Mode (Buffer Purged)',
+          `All mock values cleared to N/A. Connecting to ${cur.topicConfig.wsUrl}...`
         );
       }
     },
@@ -601,12 +666,15 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       if (cur.activeMode === mode) return;
       telemetryBuffer.clearTrailsAndHistory();
       runtimeMockSim?.setMode(mode);
-      set({ activeMode: mode, cycleCurrent: 1 });
+      set({
+        activeMode: mode,
+        cycleCurrent: cur.sourceMode === 'mock' ? 1 : null,
+      });
       pushLog(
         'FSM',
         'info',
         `Selected ${mode === 'line_wave' ? 'Task 1: Line Wave' : 'Task 2: Circular Wave'}`,
-        'Updated active trajectory, 2D projection, accuracy strip, and pre-flight checks.'
+        'Updated active mode projection, accuracy strip, and pre-flight parameters.'
       );
     },
 
@@ -648,8 +716,13 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
 
     saveTopicConfig: (nextConfig) => {
       savePersistedTopicConfig(nextConfig);
-      telemetryBuffer.syncSlots(nextConfig.drones);
-      telemetryBuffer.clearTrailsAndHistory();
+      const isMock = get().sourceMode === 'mock';
+      if (isMock) {
+        telemetryBuffer.syncSlots(nextConfig.drones);
+        telemetryBuffer.clearTrailsAndHistory();
+      } else {
+        telemetryBuffer.resetAllForCleanSession(nextConfig.drones);
+      }
       const nextParams: FormationParams = {
         ...get().formationParams,
         numDrones: nextConfig.drones.length,
@@ -657,7 +730,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       runtimeAdapter?.updateConfig(nextConfig);
       runtimeMockSim?.updateConfigAndParams(nextConfig, nextParams, true);
 
-      if (get().sourceMode === 'live') {
+      if (!isMock) {
         runtimeWsClient?.start(nextConfig.wsUrl);
       }
 
@@ -691,8 +764,12 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         cur.formationParams.numDrones
       );
       savePersistedTopicConfig(scaledCfg);
-      telemetryBuffer.syncSlots(scaledCfg.drones);
-      telemetryBuffer.clearTrailsAndHistory();
+      if (cur.sourceMode === 'mock') {
+        telemetryBuffer.syncSlots(scaledCfg.drones);
+        telemetryBuffer.clearTrailsAndHistory();
+      } else {
+        telemetryBuffer.resetAllForCleanSession(scaledCfg.drones);
+      }
       runtimeAdapter?.updateConfig(scaledCfg);
       runtimeMockSim?.updateConfigAndParams(
         scaledCfg,
@@ -703,7 +780,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       pushLog(
         'COMMANDS',
         'success',
-        'Applied Parameters to Active Swarm',
+        'Applied Parameters to Fleet',
         `N=${cur.formationParams.numDrones} drones | z_base=${cur.formationParams.zBase.toFixed(2)}m | A=${cur.formationParams.amplitude.toFixed(2)}m`
       );
     },
@@ -769,19 +846,19 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     dismissCommandBanner: () => set({ commandBanner: null }),
 
     injectMockDriftSpike: () => {
-      if (!runtimeMockSim) return;
+      if (get().sourceMode !== 'mock' || !runtimeMockSim) return;
       const msg = runtimeMockSim.injectDriftSpike();
       pushLog('COMMANDS', 'warn', 'Fault Injector: Drift Spike', msg);
     },
 
     triggerMockProximityBreach: () => {
-      if (!runtimeMockSim) return;
+      if (get().sourceMode !== 'mock' || !runtimeMockSim) return;
       const msg = runtimeMockSim.triggerProximityBreach();
       pushLog('COMMANDS', 'warn', 'Fault Injector: Proximity Breach', msg);
     },
 
     simulateMockLocLoss: () => {
-      if (!runtimeMockSim) return;
+      if (get().sourceMode !== 'mock' || !runtimeMockSim) return;
       const msg = runtimeMockSim.simulateLocLoss();
       pushLog('COMMANDS', 'warn', 'Fault Injector: Localization Loss', msg);
     },
@@ -832,6 +909,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       }),
     setPostFlightModalOpen: (open) => set({ postFlightModalOpen: open }),
 
-    getWavePhaseRad: () => runtimeMockSim?.getWavePhaseRad() ?? 0,
+    getWavePhaseRad: () =>
+      get().sourceMode === 'mock' ? (runtimeMockSim?.getWavePhaseRad() ?? 0) : 0,
   };
 });

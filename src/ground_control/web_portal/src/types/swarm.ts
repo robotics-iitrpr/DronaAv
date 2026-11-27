@@ -190,22 +190,26 @@ export interface DroneLiveSnapshot {
   label: string;
   arucoId: number;
   color: string;
-  armed: boolean;
-  position: Vec3;
-  velocity: Vec3;
-  yawDeg: number;
-  targetPosition: Vec3;
-  targetYawDeg: number;
-  driftDelta: Vec3;
-  drift3dM: number;
-  cmdVel: Vec3;
-  cmdYawRate: number;
+  hasOdom: boolean;
+  hasTarget: boolean;
+  hasBattery: boolean;
+  hasArmed: boolean;
+  armed: boolean | null;
+  position: Vec3 | null;
+  velocity: Vec3 | null;
+  yawDeg: number | null;
+  targetPosition: Vec3 | null;
+  targetYawDeg: number | null;
+  driftDelta: Vec3 | null;
+  drift3dM: number | null;
+  cmdVel: Vec3 | null;
+  cmdYawRate: number | null;
   rcPwm: RcPwmReadout | null;
   hasCmdFeedback: boolean;
-  batteryV: number;
-  batteryPct: number;
-  flightRemainingSec: number;
-  locHz: number;
+  batteryV: number | null;
+  batteryPct: number | null;
+  flightRemainingSec: number | null;
+  locHz: number | null;
   lastOdomMs: number;
   locLost: boolean;
 }
@@ -222,31 +226,38 @@ export interface ProximityPairAlert {
 }
 
 export interface LineAccuracyMetrics {
-  collinearityErrorM: number;
-  spacingErrorM: number;
+  collinearityErrorM: number | null;
+  spacingErrorM: number | null;
   targetSpacingM: number;
-  perDroneDeltaZ: { droneId: string; label: string; color: string; dzM: number }[];
+  perDroneDeltaZ: {
+    droneId: string;
+    label: string;
+    color: string;
+    dzM: number | null;
+  }[];
 }
 
 export interface CircleAccuracyMetrics {
-  meanRadialErrorM: number;
-  maxRadialErrorM: number;
-  angularSpacingErrorDeg: number;
-  phaseSyncPct: number;
+  meanRadialErrorM: number | null;
+  maxRadialErrorM: number | null;
+  angularSpacingErrorDeg: number | null;
+  phaseSyncPct: number | null;
 }
 
 export interface SwarmKpiSummary {
-  rmsDriftCm: number;
-  peakDriftCm: number;
-  minSeparationM: number;
+  rmsDriftCm: number | null;
+  peakDriftCm: number | null;
+  minSeparationM: number | null;
   closestPairLabel: string;
+  hasBoundaryData: boolean;
   geofenceBreached: boolean;
   fovBreached: boolean;
   breachReason: string | null;
   trackedCount: number;
+  receivedAnyOdomCount: number;
   totalDrones: number;
-  originTagLocked: boolean;
-  localizationUptimePct: number;
+  originTagLocked: boolean | null;
+  localizationUptimePct: number | null;
   proximityPairs: ProximityPairAlert[];
   lineMetrics: LineAccuracyMetrics;
   circleMetrics: CircleAccuracyMetrics;
@@ -324,21 +335,21 @@ export interface TopicRuntimeStats {
 export interface FlightSampleRow {
   tSec: number;
   mode: SwarmTaskMode;
-  fsmStage: FsmStage;
+  fsmStage: string;
   droneId: string;
-  x: number;
-  y: number;
-  z: number;
-  tx: number;
-  ty: number;
-  tz: number;
-  dx: number;
-  dy: number;
-  dz: number;
-  err3d: number;
-  yawDeg: number;
-  batteryV: number;
-  minSepM: number;
+  x: number | null;
+  y: number | null;
+  z: number | null;
+  tx: number | null;
+  ty: number | null;
+  tz: number | null;
+  dx: number | null;
+  dy: number | null;
+  dz: number | null;
+  err3d: number | null;
+  yawDeg: number | null;
+  batteryV: number | null;
+  minSepM: number | null;
   locOk: number;
 }
 
@@ -349,10 +360,10 @@ export interface PostFlightSummary {
   sampleCount: number;
   droneCount: number;
   mode: SwarmTaskMode;
-  rmsDriftCm: number;
-  peakDriftCm: number;
-  minSeparationM: number;
-  localizationUptimePct: number;
+  rmsDriftCm: number | null;
+  peakDriftCm: number | null;
+  minSeparationM: number | null;
+  localizationUptimePct: number | null;
   totalFaultAlerts: number;
 }
 

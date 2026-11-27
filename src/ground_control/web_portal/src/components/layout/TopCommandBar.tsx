@@ -17,7 +17,8 @@ import {
 import { FSM_STAGE_ORDER } from '../../config/constants';
 import { useSwarmStore } from '../../store/swarmStore';
 
-function formatClock(totalSeconds: number): string {
+function formatClockOrNa(totalSeconds: number | null): string {
+  if (totalSeconds === null) return 'N/A';
   const s = Math.max(0, Math.floor(totalSeconds));
   const mins = Math.floor(s / 60);
   const secs = s % 60;
@@ -49,7 +50,6 @@ export const TopCommandBar: React.FC = () => {
   const setConfigDrawerOpen = useSwarmStore((s) => s.setConfigDrawerOpen);
   const executeCommand = useSwarmStore((s) => s.executeCommand);
 
-  // Keyboard shortcut Alt+Shift+X for immediate E-Stop without interfering with form inputs
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && e.shiftKey && e.code === 'KeyX') {
@@ -61,7 +61,7 @@ export const TopCommandBar: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [executeCommand]);
 
-  const currentStageIdx = FSM_STAGE_ORDER.indexOf(fsmStage);
+  const currentStageIdx = fsmStage ? FSM_STAGE_ORDER.indexOf(fsmStage) : -1;
 
   const preFlightBadgeStyle =
     preFlightOverall === 'PASS'
@@ -97,17 +97,6 @@ export const TopCommandBar: React.FC = () => {
           >
             <button
               type="button"
-              onClick={() => setSourceMode('mock')}
-              className={`rounded-md px-2 py-1 text-[11px] font-bold transition ${
-                sourceMode === 'mock'
-                  ? 'bg-amber-500 text-white shadow-sm'
-                  : 'text-[#475569] hover:text-[#0F172A]'
-              }`}
-            >
-              MOCK
-            </button>
-            <button
-              type="button"
               onClick={() => setSourceMode('live')}
               className={`rounded-md px-2 py-1 text-[11px] font-bold transition ${
                 sourceMode === 'live'
@@ -116,6 +105,17 @@ export const TopCommandBar: React.FC = () => {
               }`}
             >
               LIVE WS
+            </button>
+            <button
+              type="button"
+              onClick={() => setSourceMode('mock')}
+              className={`rounded-md px-2 py-1 text-[11px] font-bold transition ${
+                sourceMode === 'mock'
+                  ? 'bg-amber-500 text-white shadow-sm'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              MOCK
             </button>
           </div>
 
@@ -202,38 +202,44 @@ export const TopCommandBar: React.FC = () => {
 
           {/* 5-Stage FSM Stepper */}
           <div className="hidden xl:flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-1">
-            {FSM_STAGE_ORDER.map((stage, idx) => {
-              const isCurrent = stage === fsmStage;
-              const isPast = idx < currentStageIdx;
-              return (
-                <React.Fragment key={stage}>
-                  <span
-                    className={`rounded px-1.5 py-0.2 text-[10px] font-bold tracking-wide ${
-                      isCurrent
-                        ? hoverFrozen
-                          ? 'bg-amber-500 text-white'
-                          : 'bg-[#0284C7] text-white'
-                        : isPast
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'text-slate-400'
-                    }`}
-                  >
-                    {stage === 'WAITING_ODOM' ? 'WAIT' : stage}
-                  </span>
-                  {idx < FSM_STAGE_ORDER.length - 1 && (
-                    <span className="text-[9px] text-slate-300">›</span>
-                  )}
-                </React.Fragment>
-              );
-            })}
+            {fsmStage === null ? (
+              <span className="rounded bg-slate-100 px-2 py-0.2 font-mono text-[10px] font-bold text-[#475569]">
+                FSM: N/A
+              </span>
+            ) : (
+              FSM_STAGE_ORDER.map((stage, idx) => {
+                const isCurrent = stage === fsmStage;
+                const isPast = currentStageIdx >= 0 && idx < currentStageIdx;
+                return (
+                  <React.Fragment key={stage}>
+                    <span
+                      className={`rounded px-1.5 py-0.2 text-[10px] font-bold tracking-wide ${
+                        isCurrent
+                          ? hoverFrozen
+                            ? 'bg-amber-500 text-white'
+                            : 'bg-[#0284C7] text-white'
+                          : isPast
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {stage === 'WAITING_ODOM' ? 'WAIT' : stage}
+                    </span>
+                    {idx < FSM_STAGE_ORDER.length - 1 && (
+                      <span className="text-[9px] text-slate-300">›</span>
+                    )}
+                  </React.Fragment>
+                );
+              })
+            )}
             <span className="mx-0.5 text-[#CBDCEB]">|</span>
             <span className="font-mono tabular-nums text-[10px] font-semibold text-[#0F172A]">
-              Cyc {cycleCurrent}/{totalCycles}
+              Cyc {cycleCurrent !== null ? `${cycleCurrent}/${totalCycles}` : 'N/A'}
             </span>
             <span className="mx-0.5 text-[#CBDCEB]">|</span>
             <Clock className="h-3 w-3 text-[#475569]" />
             <span className="font-mono tabular-nums text-[10px] font-semibold text-[#0F172A]">
-              {formatClock(flightElapsedSec)}
+              {formatClockOrNa(flightElapsedSec)}
             </span>
           </div>
         </div>
@@ -270,7 +276,7 @@ export const TopCommandBar: React.FC = () => {
             />
             <span className="font-mono tabular-nums">
               {isRecordingCsv
-                ? `Stop (${formatClock(recordingElapsedSec)})`
+                ? `Stop (${formatClockOrNa(recordingElapsedSec)})`
                 : 'CSV'}
             </span>
           </button>
@@ -309,11 +315,12 @@ export const TopCommandBar: React.FC = () => {
         </div>
       </div>
 
-      {/* Compact FSM indicator bar on smaller widths (< xl) */}
       <div className="flex xl:hidden items-center justify-between border-t border-[#E8F1FB] bg-[#F8FBFF] px-3.5 py-1 text-[11px]">
         <div className="flex items-center gap-1.5">
           <Activity className="h-3.5 w-3.5 text-[#0284C7]" />
-          <span className="font-semibold text-[#0F172A]">Stage: {fsmStage}</span>
+          <span className="font-semibold text-[#0F172A]">
+            Stage: {fsmStage ?? 'N/A'}
+          </span>
           {hoverFrozen && (
             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
               PHASE FROZEN
@@ -322,9 +329,9 @@ export const TopCommandBar: React.FC = () => {
         </div>
         <div className="flex items-center gap-3 font-mono tabular-nums text-[#475569]">
           <span>
-            Cycle {cycleCurrent}/{totalCycles}
+            Cycle {cycleCurrent !== null ? `${cycleCurrent}/${totalCycles}` : 'N/A'}
           </span>
-          <span>Flight {formatClock(flightElapsedSec)}</span>
+          <span>Flight {formatClockOrNa(flightElapsedSec)}</span>
         </div>
       </div>
     </header>
@@ -352,12 +359,11 @@ export const EStopAndSafetyBanners: React.FC = () => {
           <div className="flex items-center gap-2 font-semibold">
             <ShieldAlert className="h-4 w-4 text-[#E11D48]" />
             <span>
-              LIVE ROS WEBSOCKET DISCONNECTED — Remote E-Stop & mission commands
-              cannot reach the swarm until connection to{' '}
+              LIVE ROS WEBSOCKET DISCONNECTED — Awaiting real ROS 2 data from{' '}
               <code className="rounded bg-rose-100 px-1 font-mono">
                 websocket_server
-              </code>{' '}
-              is restored!
+              </code>
+              . All unreceived telemetry displays N/A.
             </span>
           </div>
         </div>

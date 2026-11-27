@@ -40,6 +40,7 @@ The Swarm Ground Control Station (GCS) provides real-time situational awareness,
 | **REQ-CFG-01** | Zero Hardcoded UI Topics | Zero ROS topic names or JSON message schemas may be hardcoded inside React UI components (`src/components/`). Every topic template, service name, and dot-notation JSON field path must be runtime-editable and persisted in `localStorage`. |
 | **REQ-ROS-01** | Cross-Distro Python | Backend ROS 2 Python code must run unmodified on both **ROS 2 Jazzy (Ubuntu 24.04, Python 3.12)** and **ROS 2 Humble (Ubuntu 22.04, Python 3.10)**. |
 | **REQ-SAFE-01** | Multi-Tier Flight Safety | Provide a single-click + keyboard-triggered **Remote E-Stop**, 2-step guarded **Global Arm/Disarm**, 2-step guarded **Per-Drone Disarm**, soft-safety **Hover / Freeze** phase hold, and `250 ms` localization loss watchdogs. |
+| **REQ-SAFE-02** | Strict Zero Fake Data in Live Mode | Portal boots in `LIVE WS` mode by default; every unreceived field (odometry, target pose, battery, arm status, control out, FSM, origin lock, KPIs) renders `N/A`, target markers use dashed-circle `+` crosshair reticles plotted strictly from received ROS target poses, and switching `MOCK` ↔ `LIVE WS` performs a full buffer reset. |
 | **REQ-UI-01** | Daylight Studio Theme | Strictly bright, high-contrast studio palette (`#F0F7FF` canvas, `#FFFFFF` cards, `#F6FBFF` 3D arena, zero dark-mode panels) with `tabular-nums` monospaced numeric readouts tuned for `1920x1080` screens without horizontal overflow. |
 
 ---

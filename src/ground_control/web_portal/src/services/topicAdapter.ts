@@ -144,7 +144,7 @@ export class ConfigurableTopicAdapter {
       });
 
       const targetTopic = resolveTopicTemplate(tpl.targetPose, slot, idx);
-      this.addRoute(targetTopic, (msg) => {
+      this.addRoute(targetTopic, (msg, nowMs) => {
         const tx =
           extractNumberByPath(msg, fp.targetX) ??
           extractNumberByPath(msg, 'pose.pose.position.x') ??
@@ -179,7 +179,12 @@ export class ConfigurableTopicAdapter {
             ? quaternionToYawDeg(qx, qy, qz, qw)
             : null;
 
-        telemetryBuffer.updateTargetPose(slot.id, { x: tx, y: ty, z: tz }, yawDeg);
+        telemetryBuffer.updateTargetPose(
+          slot.id,
+          { x: tx, y: ty, z: tz },
+          yawDeg,
+          nowMs
+        );
       });
 
       const cmdVelTopic = resolveTopicTemplate(tpl.cmdVel, slot, idx);

@@ -121,7 +121,7 @@ const MockOverheadArucoCanvas: React.FC<{ fps: number }> = ({ fps }) => {
 
       for (const id of telemetryBuffer.orderedIds) {
         const d = telemetryBuffer.drones.get(id);
-        if (!d) continue;
+        if (!d || !d.hasOdom) continue;
         const isLost =
           d.lastOdomMs === 0 ||
           nowMs - d.lastOdomMs > SAFETY_THRESHOLDS.locStaleTimeoutMs;
@@ -139,7 +139,7 @@ const MockOverheadArucoCanvas: React.FC<{ fps: number }> = ({ fps }) => {
             px,
             py,
             markerPx,
-            (d.yawDeg * Math.PI) / 180,
+            ((d.yawDeg ?? 0) * Math.PI) / 180,
             d.arucoId,
             debugOverlay ? '#10B981' : '#94A3B8'
           );

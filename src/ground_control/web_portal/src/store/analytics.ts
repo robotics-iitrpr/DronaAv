@@ -45,57 +45,16 @@ export function computeVisibleFootprintAtHeight(
   const clearance = Math.max(0.05, ceilingHeight - zHeight);
   const halfRad = (hfovDeg * 0.5 * Math.PI) / 180;
   const halfHorizontal = clearance * Math.tan(halfRad);
-  // Standard 16:9 / 4:3 wide-angle overhead USB lens footprint
   return {
     halfWidthX: halfHorizontal,
     halfWidthY: halfHorizontal * 0.82,
   };
 }
 
-export function buildExpectedFormationCurve(
-  mode: SwarmTaskMode,
-  params: FormationParams,
-  wavePhaseRad = 0
-): Vec3[] {
-  const pts: Vec3[] = [];
-  const n = Math.max(2, params.numDrones);
-
-  if (mode === 'line_wave') {
-    const span = (n - 1) * params.lineSpacing;
-    const halfSpan = Math.max(0.6, span * 0.5);
-    const samples = 64;
-    for (let i = 0; i <= samples; i += 1) {
-      const frac = i / samples;
-      const coord = -halfSpan + frac * (2 * halfSpan);
-      const slotFloat = frac * (n - 1);
-      const z =
-        params.zBase +
-        params.amplitude *
-          Math.sin(wavePhaseRad - (2 * Math.PI * slotFloat) / n);
-      if (params.lineAxis === 'Y') {
-        pts.push({ x: 0, y: coord, z });
-      } else {
-        pts.push({ x: coord, y: 0, z });
-      }
-    }
-    return pts;
-  }
-
-  // Circular wave orbit curve at nominal radius R
-  const samples = 96;
-  for (let i = 0; i <= samples; i += 1) {
-    const theta = (i / samples) * 2 * Math.PI;
-    const x = params.circleRadius * Math.cos(theta);
-    const y = params.circleRadius * Math.sin(theta);
-    pts.push({ x, y, z: params.zBase });
-  }
-  return pts;
-}
-
 export function evaluateSwarmTelemetry(
   orderedIds: string[],
   droneMap: Map<string, MutableDroneTelemetry>,
-  originTagLocked: boolean,
+  originTagLocked: boolean | null,
   mode: SwarmTaskMode,
   params: FormationParams,
   nowMs: number
@@ -105,8 +64,10 @@ export function evaluateSwarmTelemetry(
 } {
   const snapshots: DroneLiveSnapshot[] = [];
   let sumSqErrM2 = 0;
+  let errDroneCount = 0;
   let peakErrM = 0;
   let trackedCount = 0;
+  let receivedAnyOdomCount = 0;
   let sumValidTicks = 0;
   let sumTotalTicks = 0;
   let geofenceBreached = false;
@@ -117,42 +78,56 @@ export function evaluateSwarmTelemetry(
     const raw = droneMap.get(id);
     if (!raw) continue;
 
-    const ageMs = raw.lastOdomMs > 0 ? nowMs - raw.lastOdomMs : Infinity;
-    const locLost = ageMs > SAFETY_THRESHOLDS.locStaleTimeoutMs;
+    const hasOdom = raw.hasOdom;
+    const hasTarget = raw.hasTarget;
+    const ageMs = hasOdom && raw.lastOdomMs > 0 ? nowMs - raw.lastOdomMs : Infinity;
+    // locLost is ONLY true if odometry was previously received and then stalled >250ms
+    const locLost = hasOdom && ageMs > SAFETY_THRESHOLDS.locStaleTimeoutMs;
 
-    raw.totalHealthSamples += 1;
-    if (!locLost) {
-      raw.validHealthSamples += 1;
-      trackedCount += 1;
+    if (hasOdom) {
+      receivedAnyOdomCount += 1;
+      raw.totalHealthSamples += 1;
+      if (!locLost) {
+        raw.validHealthSamples += 1;
+        trackedCount += 1;
+      }
+      sumValidTicks += raw.validHealthSamples;
+      sumTotalTicks += raw.totalHealthSamples;
     }
-    sumValidTicks += raw.validHealthSamples;
-    sumTotalTicks += raw.totalHealthSamples;
 
     const cutoff = nowMs - 1500;
     while (raw.rxTimestampsMs.length > 0 && raw.rxTimestampsMs[0] < cutoff) {
       raw.rxTimestampsMs.shift();
     }
-    let locHz = 0;
-    if (!locLost && raw.rxTimestampsMs.length >= 2) {
-      const spanSec =
-        (raw.rxTimestampsMs[raw.rxTimestampsMs.length - 1] -
-          raw.rxTimestampsMs[0]) *
-        0.001;
-      locHz = spanSec > 0.04 ? (raw.rxTimestampsMs.length - 1) / spanSec : 0;
+    let locHz: number | null = null;
+    if (hasOdom) {
+      if (!locLost && raw.rxTimestampsMs.length >= 2) {
+        const spanSec =
+          (raw.rxTimestampsMs[raw.rxTimestampsMs.length - 1] -
+            raw.rxTimestampsMs[0]) *
+          0.001;
+        locHz = spanSec > 0.04 ? Math.round(((raw.rxTimestampsMs.length - 1) / spanSec) * 10) / 10 : 0;
+      } else {
+        locHz = 0;
+      }
     }
 
-    const dx = raw.position.x - raw.targetPosition.x;
-    const dy = raw.position.y - raw.targetPosition.y;
-    const dz = raw.position.z - raw.targetPosition.z;
-    const drift3dM = Math.hypot(dx, dy, dz);
-
-    sumSqErrM2 += drift3dM * drift3dM;
-    if (drift3dM > peakErrM) {
-      peakErrM = drift3dM;
+    let driftDelta: Vec3 | null = null;
+    let drift3dM: number | null = null;
+    if (hasOdom && hasTarget) {
+      const dx = raw.position.x - raw.targetPosition.x;
+      const dy = raw.position.y - raw.targetPosition.y;
+      const dz = raw.position.z - raw.targetPosition.z;
+      driftDelta = { x: dx, y: dy, z: dz };
+      drift3dM = Math.hypot(dx, dy, dz);
+      sumSqErrM2 += drift3dM * drift3dM;
+      errDroneCount += 1;
+      if (drift3dM > peakErrM) {
+        peakErrM = drift3dM;
+      }
     }
 
-    // Geofence & FOV checks when airborne (z > 0.12m)
-    if (!locLost && raw.position.z > 0.12) {
+    if (hasOdom && !locLost && raw.position.z > 0.12) {
       if (
         Math.abs(raw.position.x) > params.geofenceHalfX ||
         Math.abs(raw.position.y) > params.geofenceHalfY ||
@@ -160,7 +135,7 @@ export function evaluateSwarmTelemetry(
       ) {
         geofenceBreached = true;
         if (!breachReason) {
-          breachReason = `${raw.label} outside geofence`;
+          breachReason = `${raw.namespace} outside geofence`;
         }
       }
       const fovFootprint = computeVisibleFootprintAtHeight(
@@ -175,33 +150,40 @@ export function evaluateSwarmTelemetry(
       ) {
         fovBreached = true;
         if (!breachReason) {
-          breachReason = `${raw.label} near/outside camera FOV`;
+          breachReason = `${raw.namespace} near/outside camera FOV`;
         }
       }
     }
 
-    const vSpan =
-      SAFETY_THRESHOLDS.batteryFullV - SAFETY_THRESHOLDS.batteryMinV;
-    const batteryPct = Math.max(
-      0,
-      Math.min(
-        100,
-        Math.round(((raw.batteryV - SAFETY_THRESHOLDS.batteryMinV) / vSpan) * 100)
-      )
-    );
-    const armedElapsedSec =
-      raw.armed && raw.armedSinceMs !== null
-        ? Math.max(0, (nowMs - raw.armedSinceMs) * 0.001)
-        : 0;
-    const flightRemainingSec = Math.max(
-      0,
-      Math.round(
+    let batteryV: number | null = null;
+    let batteryPct: number | null = null;
+    let flightRemainingSec: number | null = null;
+
+    if (raw.hasBattery && raw.batteryV !== null) {
+      batteryV = raw.batteryV;
+      const vSpan =
+        SAFETY_THRESHOLDS.batteryFullV - SAFETY_THRESHOLDS.batteryMinV;
+      batteryPct = Math.max(
+        0,
         Math.min(
-          SAFETY_THRESHOLDS.flightWindowTotalSec - armedElapsedSec,
-          (batteryPct / 100) * SAFETY_THRESHOLDS.flightWindowTotalSec
+          100,
+          Math.round(((batteryV - SAFETY_THRESHOLDS.batteryMinV) / vSpan) * 100)
         )
-      )
-    );
+      );
+      const armedElapsedSec =
+        raw.armed === true && raw.armedSinceMs !== null
+          ? Math.max(0, (nowMs - raw.armedSinceMs) * 0.001)
+          : 0;
+      flightRemainingSec = Math.max(
+        0,
+        Math.round(
+          Math.min(
+            SAFETY_THRESHOLDS.flightWindowTotalSec - armedElapsedSec,
+            (batteryPct / 100) * SAFETY_THRESHOLDS.flightWindowTotalSec
+          )
+        )
+      );
+    }
 
     snapshots.push({
       id: raw.id,
@@ -209,75 +191,87 @@ export function evaluateSwarmTelemetry(
       label: raw.label,
       arucoId: raw.arucoId,
       color: raw.color,
-      armed: raw.armed,
-      position: { ...raw.position },
-      velocity: { ...raw.velocity },
-      yawDeg: raw.yawDeg,
-      targetPosition: { ...raw.targetPosition },
-      targetYawDeg: raw.targetYawDeg,
-      driftDelta: { x: dx, y: dy, z: dz },
+      hasOdom,
+      hasTarget,
+      hasBattery: raw.hasBattery,
+      hasArmed: raw.hasArmed,
+      armed: raw.hasArmed ? raw.armed : null,
+      position: hasOdom ? { ...raw.position } : null,
+      velocity: hasOdom ? { ...raw.velocity } : null,
+      yawDeg: hasOdom ? raw.yawDeg : null,
+      targetPosition: hasTarget ? { ...raw.targetPosition } : null,
+      targetYawDeg: hasTarget ? raw.targetYawDeg : null,
+      driftDelta,
       drift3dM,
-      cmdVel: { ...raw.cmdVel },
+      cmdVel: raw.cmdVel ? { ...raw.cmdVel } : null,
       cmdYawRate: raw.cmdYawRate,
       rcPwm: raw.rcPwm ? { ...raw.rcPwm } : null,
       hasCmdFeedback: raw.hasCmdFeedback,
-      batteryV: raw.batteryV,
+      batteryV,
       batteryPct,
       flightRemainingSec,
-      locHz: Math.round(locHz * 10) / 10,
+      locHz,
       lastOdomMs: raw.lastOdomMs,
       locLost,
     });
   }
 
-  // Pairwise 3D separation across fleet
-  let minSeparationM = snapshots.length >= 2 ? Infinity : 0;
-  let closestPairLabel = snapshots.length >= 2 ? '—' : 'Single Drone';
+  // Pairwise 3D separation strictly across drones with received odometry
+  const activeOdomDrones = snapshots.filter(
+    (s): s is DroneLiveSnapshot & { position: Vec3 } =>
+      s.hasOdom && s.position !== null
+  );
+
+  let minSeparationM: number | null = null;
+  let closestPairLabel = 'N/A (Awaiting >=2 odom feeds)';
   const proximityPairs: ProximityPairAlert[] = [];
 
-  for (let i = 0; i < snapshots.length; i += 1) {
-    for (let j = i + 1; j < snapshots.length; j += 1) {
-      const a = snapshots[i];
-      const b = snapshots[j];
-      const dist = Math.hypot(
-        a.position.x - b.position.x,
-        a.position.y - b.position.y,
-        a.position.z - b.position.z
-      );
-      if (dist < minSeparationM) {
-        minSeparationM = dist;
-        closestPairLabel = `${a.namespace} ↔ ${b.namespace}`;
-      }
-      if (dist < Math.max(params.dSafe * 1.25, SAFETY_THRESHOLDS.warnSeparationMarginM)) {
-        proximityPairs.push({
-          droneA: a.id,
-          droneB: b.id,
-          labelA: a.namespace,
-          labelB: b.namespace,
-          posA: a.position,
-          posB: b.position,
-          distanceM: dist,
-          breached: dist < params.dSafe,
-        });
+  if (activeOdomDrones.length >= 2) {
+    let bestSep = Infinity;
+    for (let i = 0; i < activeOdomDrones.length; i += 1) {
+      for (let j = i + 1; j < activeOdomDrones.length; j += 1) {
+        const a = activeOdomDrones[i];
+        const b = activeOdomDrones[j];
+        const dist = Math.hypot(
+          a.position.x - b.position.x,
+          a.position.y - b.position.y,
+          a.position.z - b.position.z
+        );
+        if (dist < bestSep) {
+          bestSep = dist;
+          closestPairLabel = `${a.namespace} ↔ ${b.namespace}`;
+        }
+        if (
+          dist <
+          Math.max(params.dSafe * 1.25, SAFETY_THRESHOLDS.warnSeparationMarginM)
+        ) {
+          proximityPairs.push({
+            droneA: a.id,
+            droneB: b.id,
+            labelA: a.namespace,
+            labelB: b.namespace,
+            posA: a.position,
+            posB: b.position,
+            distanceM: dist,
+            breached: dist < params.dSafe,
+          });
+        }
       }
     }
-  }
-  if (!Number.isFinite(minSeparationM)) {
-    minSeparationM = 0;
+    minSeparationM = Number.isFinite(bestSep) ? bestSep : null;
+  } else if (activeOdomDrones.length === 1) {
+    closestPairLabel = 'Single active drone';
   }
 
   const lineMetrics = computeLineAccuracy(snapshots, params);
   const circleMetrics = computeCircleAccuracy(snapshots, params);
 
   const rmsDriftCm =
-    snapshots.length > 0
-      ? Math.sqrt(sumSqErrM2 / snapshots.length) * 100
-      : 0;
-  const peakDriftCm = peakErrM * 100;
+    errDroneCount > 0 ? Math.sqrt(sumSqErrM2 / errDroneCount) * 100 : null;
+  const peakDriftCm = errDroneCount > 0 ? peakErrM * 100 : null;
   const localizationUptimePct =
-    sumTotalTicks > 0 ? (sumValidTicks / sumTotalTicks) * 100 : 100;
+    sumTotalTicks > 0 ? (sumValidTicks / sumTotalTicks) * 100 : null;
 
-  // Suppress unused mode warning while keeping mode-specific context clean
   void mode;
 
   return {
@@ -287,10 +281,12 @@ export function evaluateSwarmTelemetry(
       peakDriftCm,
       minSeparationM,
       closestPairLabel,
+      hasBoundaryData: trackedCount > 0,
       geofenceBreached,
       fovBreached,
       breachReason,
       trackedCount,
+      receivedAnyOdomCount,
       totalDrones: snapshots.length,
       originTagLocked,
       localizationUptimePct,
@@ -305,55 +301,59 @@ function computeLineAccuracy(
   drones: DroneLiveSnapshot[],
   params: FormationParams
 ): LineAccuracyMetrics {
-  if (drones.length === 0) {
-    return {
-      collinearityErrorM: 0,
-      spacingErrorM: 0,
-      targetSpacingM: params.lineSpacing,
-      perDroneDeltaZ: [],
-    };
-  }
-
-  // Lateral deviation perpendicular to active line axis
-  let maxLateralErr = 0;
-  for (const d of drones) {
-    const lateral =
-      params.lineAxis === 'Y'
-        ? Math.abs(d.position.x - d.targetPosition.x)
-        : Math.abs(d.position.y - d.targetPosition.y);
-    if (lateral > maxLateralErr) {
-      maxLateralErr = lateral;
-    }
-  }
-
-  // Sort along line axis to evaluate inter-drone spacing error
-  const sorted = [...drones].sort((a, b) =>
-    params.lineAxis === 'Y'
-      ? a.position.y - b.position.y
-      : a.position.x - b.position.x
-  );
-  let maxSpacingErr = 0;
-  for (let i = 1; i < sorted.length; i += 1) {
-    const actualGap =
-      params.lineAxis === 'Y'
-        ? sorted[i].position.y - sorted[i - 1].position.y
-        : sorted[i].position.x - sorted[i - 1].position.x;
-    const err = Math.abs(actualGap - params.lineSpacing);
-    if (err > maxSpacingErr) {
-      maxSpacingErr = err;
-    }
-  }
-
   const perDroneDeltaZ = drones.map((d) => ({
     droneId: d.id,
     label: d.namespace,
     color: d.color,
-    dzM: d.driftDelta.z,
+    dzM: d.driftDelta ? d.driftDelta.z : null,
   }));
 
+  const withBoth = drones.filter(
+    (
+      d
+    ): d is DroneLiveSnapshot & { position: Vec3; targetPosition: Vec3 } =>
+      d.hasOdom && d.hasTarget && d.position !== null && d.targetPosition !== null
+  );
+  const withOdom = drones.filter(
+    (d): d is DroneLiveSnapshot & { position: Vec3 } =>
+      d.hasOdom && d.position !== null
+  );
+
+  let collinearityErrorM: number | null = null;
+  if (withBoth.length > 0) {
+    let maxLat = 0;
+    for (const d of withBoth) {
+      const lateral =
+        params.lineAxis === 'Y'
+          ? Math.abs(d.position.x - d.targetPosition.x)
+          : Math.abs(d.position.y - d.targetPosition.y);
+      if (lateral > maxLat) maxLat = lateral;
+    }
+    collinearityErrorM = maxLat;
+  }
+
+  let spacingErrorM: number | null = null;
+  if (withOdom.length >= 2) {
+    const sorted = [...withOdom].sort((a, b) =>
+      params.lineAxis === 'Y'
+        ? a.position.y - b.position.y
+        : a.position.x - b.position.x
+    );
+    let maxSpacingErr = 0;
+    for (let i = 1; i < sorted.length; i += 1) {
+      const actualGap =
+        params.lineAxis === 'Y'
+          ? sorted[i].position.y - sorted[i - 1].position.y
+          : sorted[i].position.x - sorted[i - 1].position.x;
+      const err = Math.abs(actualGap - params.lineSpacing);
+      if (err > maxSpacingErr) maxSpacingErr = err;
+    }
+    spacingErrorM = maxSpacingErr;
+  }
+
   return {
-    collinearityErrorM: maxLateralErr,
-    spacingErrorM: maxSpacingErr,
+    collinearityErrorM,
+    spacingErrorM,
     targetSpacingM: params.lineSpacing,
     perDroneDeltaZ,
   };
@@ -363,59 +363,75 @@ function computeCircleAccuracy(
   drones: DroneLiveSnapshot[],
   params: FormationParams
 ): CircleAccuracyMetrics {
-  const n = drones.length;
-  if (n === 0) {
+  const withOdom = drones.filter(
+    (d): d is DroneLiveSnapshot & { position: Vec3 } =>
+      d.hasOdom && d.position !== null
+  );
+  if (withOdom.length === 0) {
     return {
-      meanRadialErrorM: 0,
-      maxRadialErrorM: 0,
-      angularSpacingErrorDeg: 0,
-      phaseSyncPct: 100,
+      meanRadialErrorM: null,
+      maxRadialErrorM: null,
+      angularSpacingErrorDeg: null,
+      phaseSyncPct: null,
     };
   }
 
   let sumRadialErr = 0;
   let maxRadialErr = 0;
   let sumZErr = 0;
+  let zErrCount = 0;
   const anglesRad: number[] = [];
 
-  for (const d of drones) {
+  for (const d of withOdom) {
+    // Compare against ROS target radius if target exists, else configured circleRadius
+    const refRadius =
+      d.hasTarget && d.targetPosition !== null
+        ? Math.hypot(d.targetPosition.x, d.targetPosition.y)
+        : params.circleRadius;
     const rActual = Math.hypot(d.position.x, d.position.y);
-    const rErr = Math.abs(rActual - params.circleRadius);
+    const rErr = Math.abs(rActual - refRadius);
     sumRadialErr += rErr;
-    if (rErr > maxRadialErr) {
-      maxRadialErr = rErr;
+    if (rErr > maxRadialErr) maxRadialErr = rErr;
+
+    if (d.driftDelta !== null) {
+      sumZErr += Math.abs(d.driftDelta.z);
+      zErrCount += 1;
     }
-    sumZErr += Math.abs(d.driftDelta.z);
+
     let ang = Math.atan2(d.position.y, d.position.x);
     if (ang < 0) ang += 2 * Math.PI;
     anglesRad.push(ang);
   }
 
-  anglesRad.sort((a, b) => a - b);
-  const idealStepDeg = 360 / n;
-  let maxAngErrDeg = 0;
-  if (n >= 2) {
-    for (let i = 0; i < n; i += 1) {
-      const next = i + 1 < n ? anglesRad[i + 1] : anglesRad[0] + 2 * Math.PI;
+  let angularSpacingErrorDeg: number | null = null;
+  if (withOdom.length >= 2) {
+    anglesRad.sort((a, b) => a - b);
+    const idealStepDeg = 360 / withOdom.length;
+    let maxAngErrDeg = 0;
+    for (let i = 0; i < anglesRad.length; i += 1) {
+      const next =
+        i + 1 < anglesRad.length ? anglesRad[i + 1] : anglesRad[0] + 2 * Math.PI;
       const gapDeg = ((next - anglesRad[i]) * 180) / Math.PI;
       const errDeg = Math.abs(gapDeg - idealStepDeg);
-      if (errDeg > maxAngErrDeg) {
-        maxAngErrDeg = errDeg;
-      }
+      if (errDeg > maxAngErrDeg) maxAngErrDeg = errDeg;
     }
+    angularSpacingErrorDeg = maxAngErrDeg;
   }
 
-  const meanZErr = sumZErr / n;
-  const denom = Math.max(0.06, params.amplitude);
-  const phaseSyncPct = Math.max(
-    0,
-    Math.min(100, Math.round((1 - meanZErr / denom) * 100))
-  );
+  let phaseSyncPct: number | null = null;
+  if (zErrCount > 0) {
+    const meanZErr = sumZErr / zErrCount;
+    const denom = Math.max(0.06, params.amplitude);
+    phaseSyncPct = Math.max(
+      0,
+      Math.min(100, Math.round((1 - meanZErr / denom) * 100))
+    );
+  }
 
   return {
-    meanRadialErrorM: sumRadialErr / n,
+    meanRadialErrorM: sumRadialErr / withOdom.length,
     maxRadialErrorM: maxRadialErr,
-    angularSpacingErrorDeg: maxAngErrDeg,
+    angularSpacingErrorDeg,
     phaseSyncPct,
   };
 }
@@ -448,7 +464,11 @@ export function runPreFlightValidation(
   let minCycleDist = n >= 2 ? Infinity : params.dSafe * 2;
   const omegaWave = params.tWave > 0.1 ? (2 * Math.PI) / params.tWave : 0;
   const omegaRot = params.tRot > 0.1 ? (2 * Math.PI) / params.tRot : 0;
-  const cyclePeriod = Math.max(params.tWave, mode === 'circle_wave' ? params.tRot : params.tWave, 1);
+  const cyclePeriod = Math.max(
+    params.tWave,
+    mode === 'circle_wave' ? params.tRot : params.tWave,
+    1
+  );
 
   if (n >= 2) {
     const steps = 120;
@@ -519,7 +539,7 @@ export function runPreFlightValidation(
     mode === 'circle_wave' ? crestVisibleWidthM * 0.82 : crestVisibleWidthM;
 
   let fovStatus: ValidationSeverity = 'PASS';
-  if (crestZ >= params.ceilingHeight - 0.20 || formationSpanM > effectiveFovSpanM) {
+  if (crestZ >= params.ceilingHeight - 0.2 || formationSpanM > effectiveFovSpanM) {
     fovStatus = 'FAIL';
   } else if (formationSpanM > effectiveFovSpanM * 0.88) {
     fovStatus = 'WARN';
@@ -615,8 +635,15 @@ export function runPreFlightValidation(
 
   // 5. Live System & Hardware Readiness Gate
   const activeSlice = readiness.drones.slice(0, n);
-  const freshOdomCount = activeSlice.filter((d) => !d.locLost).length;
-  const lowBatDrones = activeSlice.filter((d) => d.batteryPct < SAFETY_THRESHOLDS.batteryCritPct);
+  const freshOdomCount = activeSlice.filter(
+    (d) => d.hasOdom && !d.locLost
+  ).length;
+  const lowBatDrones = activeSlice.filter(
+    (d) =>
+      d.hasBattery &&
+      d.batteryPct !== null &&
+      d.batteryPct < SAFETY_THRESHOLDS.batteryCritPct
+  );
 
   let sysStatus: ValidationSeverity = 'PASS';
   let sysDetail = '';
@@ -630,26 +657,34 @@ export function runPreFlightValidation(
     } else {
       sysStatus = 'PASS';
       sysMeasured = `Mock Sim Ready (${n} drones)`;
-      sysDetail = `30 Hz synthetic telemetry active; switch to LIVE ROS WS before physical flight.`;
+      sysDetail = `30 Hz synthetic telemetry active; switch to LIVE WS before physical flight.`;
     }
   } else if (!readiness.wsConnected) {
     sysStatus = 'FAIL';
     sysMeasured = 'WS Disconnected';
     sysDetail = 'ROS 2 WebSocket server (127.0.0.1:8765) is unreachable.';
-  } else if (freshOdomCount < n || lowBatDrones.length > 0 || !readiness.estopPublishable) {
+  } else if (
+    freshOdomCount < n ||
+    lowBatDrones.length > 0 ||
+    !readiness.estopPublishable
+  ) {
     sysStatus = 'FAIL';
     sysMeasured = `Odom ${freshOdomCount}/${n} | E-Stop ${readiness.estopPublishable ? 'OK' : 'LOCKED'}`;
     sysDetail = !readiness.estopPublishable
       ? 'Remote E-Stop topic is not in websocket_server publish_allowlist!'
-      : `Only ${freshOdomCount}/${n} drones have fresh odometry (<250 ms) or battery critical.`;
+      : lowBatDrones.length > 0
+        ? `Critical battery (<15%) reported on ${lowBatDrones.map((d) => d.namespace).join(', ')}.`
+        : `Only ${freshOdomCount}/${n} drones have fresh ROS odometry (<250 ms).`;
   } else if (!readiness.videoHealthy) {
     sysStatus = 'WARN';
     sysMeasured = `Odom ${freshOdomCount}/${n} | Video Offline`;
-    sysDetail = 'Telemetry & E-Stop ready, but local MJPEG video_server (8080) is not responding.';
+    sysDetail =
+      'Telemetry & E-Stop ready, but local MJPEG video_server (8080) is not responding.';
   } else {
     sysStatus = 'PASS';
     sysMeasured = `${freshOdomCount}/${n} Ready + Video OK`;
-    sysDetail = 'WebSocket, MJPEG server, E-Stop allowlist, odometry, and batteries verified.';
+    sysDetail =
+      'WebSocket, MJPEG server, E-Stop allowlist, and fresh odometry verified.';
   }
 
   assertions.push({
