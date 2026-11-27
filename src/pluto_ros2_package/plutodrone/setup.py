@@ -26,6 +26,8 @@ setup(
         'console_scripts': [
             'plutonode = plutodrone.PlutoNode:main',
             'pluto_config_wifi = plutodrone.pluto_config_wifi:main',
+            'test_flight_sequence = plutodrone.test_flight_sequence:main',
+
 ],
     },
 )

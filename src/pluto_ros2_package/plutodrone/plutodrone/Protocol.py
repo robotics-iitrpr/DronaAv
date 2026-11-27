@@ -1,4 +1,4 @@
-from plutodrone.Common import * 
+from plutodrone.Common import writeSock
 
 MSP_FC_VERSION=3
 MSP_RAW_IMU=102
@@ -65,9 +65,13 @@ rc_aux2 = 1500
 rc_aux3 = 1500
 rc_aux4 = 1500
 
-class Protocol():
-    inputBuffer = bytearray(1024) # used to store data from packets
-    bufferIndex = 0
+
+class Protocol:
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.inputBuffer = bytearray(1024)
+        self.bufferIndex = 0
 
     def read8(self):
         val = self.inputBuffer[self.bufferIndex] & 0xFF
@@ -192,7 +196,10 @@ class Protocol():
         return roll, pitch, yaw, battery, rssi, acc_x, acc_y, acc_z, gyro_x, gyro_y, gyro_z, mag_x, mag_y, mag_z, alt, rc_aux1, rc_aux2, rc_aux3, rc_aux4, rc_throttle, rc_pitch, rc_yaw, rc_roll
   
     def sendRequestMSP(self, data):
-        writeSock(data)
+        result = writeSock(self.sock, data)
+
+        if result == -1:
+            raise ConnectionError("Failed to send MSP packet to Pluto")
 
     # def sendMulRequestMSP(self, data, i):
     #     com.writeMulSock(data, i)
