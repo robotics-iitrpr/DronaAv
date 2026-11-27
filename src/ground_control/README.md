@@ -67,6 +67,8 @@ ros2 run ground_control video_server --ros-args \
 
 ## Building & Running the Offline Web Portal
 
+From the repository root (`DronaAv/`), ensure you are on the `feat/swarm-gcs` branch (`git checkout feat/swarm-gcs && git pull origin feat/swarm-gcs`), then run:
+
 ```bash
 cd src/ground_control/web_portal
 npm install
@@ -74,15 +76,20 @@ npm install
 # Type-check strictly:
 npx tsc --noEmit
 
-# Start development server (127.0.0.1:5173):
+# Start development server and auto-open http://127.0.0.1:5173 in your default browser:
 npm run dev
+
+# Headless/Docker mode (no browser auto-open):
+npm run dev:headless
 
 # Build 100% offline static bundle into dist/ (zero external CDN URLs):
 npm run build
 
-# Serve built static bundle locally (127.0.0.1:4173):
+# Serve built static bundle locally and auto-open http://127.0.0.1:4173:
 npm run preview
 ```
+
+> **Note:** Keep the `npm run dev` (or `npm run preview`) terminal running while using the dashboard. In headless/SSH environments where a browser cannot auto-launch, manually open **`http://127.0.0.1:5173/`** in your browser. If port `5173` is already in use by an earlier session, run `fuser -k 5173/tcp` first.
 
 ---
 

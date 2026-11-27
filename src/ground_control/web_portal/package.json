@@ -5,9 +5,10 @@
   "type": "module",
   "description": "Offline Multi-Drone Swarm Ground Control Station Web Portal",
   "scripts": {
-    "dev": "vite --host 127.0.0.1 --port 5173",
+    "dev": "vite --host 127.0.0.1 --port 5173 --open",
+    "dev:headless": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc -b && vite build",
-    "preview": "vite preview --host 127.0.0.1 --port 4173"
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --open"
   },
   "dependencies": {
     "@react-three/drei": "^9.117.3",

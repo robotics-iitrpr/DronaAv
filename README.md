@@ -70,6 +70,16 @@ The repository integrates four cooperative subsystems:
 
 ## Quick Start
 
+### 0. Checkout & Pull the Ground Control Branch (`feat/swarm-gcs`)
+
+If you are on `main` or another branch (or on another laptop), fetch and switch to `feat/swarm-gcs` first so `src/ground_control/web_portal` is present:
+
+```bash
+git fetch origin
+git checkout feat/swarm-gcs
+git pull origin feat/swarm-gcs
+```
+
 ### 1. Prerequisites
 
 - **OS & ROS 2:** Ubuntu 24.04 with **ROS 2 Jazzy** (Python 3.12) or Ubuntu 22.04 with **ROS 2 Humble** (Python 3.10).
@@ -116,17 +126,21 @@ ros2 launch ground_control ground_control.launch.py
 
 **Terminal 2 — GCS Web Portal (Development Server or Offline Production Bundle):**
 
+Run from the **repository root**:
+
 ```bash
 cd src/ground_control/web_portal
 npm install
 
-# Option A: Interactive Vite dev server (http://127.0.0.1:5173)
+# Option A: Interactive Vite dev server — automatically opens http://127.0.0.1:5173 in your browser
 npm run dev
 
-# Option B: Self-contained offline static bundle in dist/ (http://127.0.0.1:4173)
+# Option B: Self-contained offline static bundle in dist/ — automatically opens http://127.0.0.1:4173
 npm run build
 npm run preview
 ```
+
+> **If the browser tab does not pop open automatically** (for example inside SSH, Docker, or a headless shell), Ctrl+Click or copy-paste **`http://127.0.0.1:5173/`** (for `npm run dev`) or **`http://127.0.0.1:4173/`** (for `npm run preview`) directly into Chrome/Firefox. If port `5173` was already occupied by an older terminal, either free it with `fuser -k 5173/tcp` or open the fallback URL (`http://127.0.0.1:5174/`) printed by Vite.
 
 > **Offline & Mock Simulation Ready:** Opening the portal starts in **MOCK MODE** (`30 Hz` synthetic swarm telemetry + simulated `10 ft` overhead ArUco camera + interactive Drift, Proximity, and Localization Loss fault injectors) so every formation, pre-flight check, and safety workflow can be tested without hardware. Toggle **LIVE WS** in the top bar to switch immediately to live ROS 2 streams.
 
