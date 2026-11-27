@@ -11,9 +11,11 @@ This node takes external localization (`Odometry`), raw onboard IMU yaw (`Sensor
 ```text
 src/pluto_trajectory_controller/
 ├── launch/
-│   └── controller.launch.py              # Launches trajectory_controller for a given drone_id
+│   ├── controller.launch.py              # Launches trajectory_controller for a given drone_id
+│   └── circular_wave.launch.py           # Launches trajectory_controller + circular_wave_planner
 ├── pluto_trajectory_controller/
 │   ├── __init__.py
+│   ├── circular_wave_planner.py          # 3D circular sine-wave setpoint publisher
 │   └── trajectory_controller_node.py     # Main 50 Hz offboard controller node
 ├── resource/
 │   └── pluto_trajectory_controller
@@ -144,19 +146,74 @@ ros2 launch pluto_trajectory_controller controller.launch.py drone_id:=1
 ```
 *(You can override parameters such as hover throttle at launch, e.g., `ros2 run pluto_trajectory_controller trajectory_controller --ros-args -p drone_id:=1 -p rc_hover:=1520`.)*
 
-### 4. Start Localization & Setpoints, Then Arm
-Once your localization node is publishing `/d1_odom` and your planner is publishing `/d1_trajectory_setpoint`:
+### 4. Circular Wave Trajectory Planner (`circular_wave_planner`)
+`circular_wave_planner` publishes `nav_msgs/msg/Odometry` setpoints to `/dN_trajectory_setpoint` at `50 Hz`:
+* **Stage 1 (`0..t_lift`)**: Smooth cosine vertical climb from spawn height to `z_center`.
+* **Stage 2 (`t_lift..t_lift+t_transit`)**: Smooth cosine horizontal transit to orbit entry `(center_x + radius, center_y, z_center)`.
+* **Stage 3 (`> t_lift+t_transit`)**: Cosine-ramped 3D circular sine-wave orbit (`radius`, `omega`, `wave_amp`, `waves_per_lap`). Set `wave_amp:=0.0` for a flat circle.
+* By default (`wait_for_arm:=True`, `start_at_current_pos:=True`), it locks the drone's initial `/dN_odom` position and waits until `/dN_arm` (or `/dN_armed`) becomes `True` before starting `t = 0`.
+
+Launch both controller + planner together:
 ```bash
-# Verify inputs and outputs
-ros2 topic list
-ros2 topic echo /d1_drone_command --once
-
-# Arm the controller
-ros2 service call /d1_arm std_srvs/srv/SetBool "{data: true}"
-
-# Disarm / stop
-ros2 service call /d1_arm std_srvs/srv/SetBool "{data: false}"
+ros2 launch pluto_trajectory_controller circular_wave.launch.py \
+  drone_id:=1 radius:=0.45 z_center:=1.0 wave_amp:=0.15 omega:=0.65
 ```
+
+---
+
+## 7. Localization Setup Requirements (for `/dN_odom`)
+
+For `pluto_trajectory_controller` to track the circular wave cleanly, your localization node must satisfy:
+1. **Topic & Message**: Publish `nav_msgs/msg/Odometry` on `/dN_odom` at **`30–50 Hz`** (must not gap `> 0.30 s`).
+2. **Fields Populated**:
+   * `pose.pose.position.{x, y, z}` in **meters** (world ENU frame, `+Z` up).
+   * `twist.twist.linear.{x, y, z}` in **m/s** in the **world frame** (filtered, e.g. finite-difference + exponential LPF with $\alpha \approx 0.15\text{–}0.35$, since `trajectory_controller` uses this velocity directly).
+3. **Coordinate Frame Alignment (Critical)**:
+   * `trajectory_controller` rotates world acceleration `[ax, ay]` using raw Magnetic-North `yaw` from `/dN_sensor_data`.
+   * Align your camera/world **`+X` axis with Magnetic North** (`+Y` pointing West, `+Z` up, right-handed ENU). If the room's `+X` is rotated from Magnetic North, the controller's `a_fwd/a_left` rotation will be skewed by that angle.
+4. **No Wild Jumps**: Reject flipped PnP twins or outlier jumps (`> 0.4 m`/frame) and hold last valid pose on brief single-frame tag dropouts.
+
+---
+
+## 8. Fresh Device Setup & Testing from GitHub
+
+If you are on a brand-new Ubuntu + ROS 2 machine with only GitHub access:
+
+```bash
+# 1. Clone repo and checkout controller_node
+git clone https://github.com/robotics-iitrpr/DronaAv.git ~/DronaAv
+cd ~/DronaAv
+git checkout controller_node
+
+# 2. Install Python dependencies (if not already present)
+pip install numpy  # or sudo apt install python3-numpy
+
+# 3. Build custom_msgs, plutodrone, plutoserver, and pluto_trajectory_controller
+source /opt/ros/<ros_distro>/setup.bash
+colcon build --packages-up-to plutodrone plutoserver pluto_trajectory_controller
+source install/setup.bash
+```
+
+Then connect to the drone's Wi-Fi (`192.168.4.1` for AP mode, or its router IP) and run in 4 terminals (all sourced with `cd ~/DronaAv && source install/setup.bash`):
+1. **Localization**: Start your localization node publishing `/d1_odom`.
+2. **Pluto Server & Bridge**:
+   ```bash
+   ros2 run plutoserver plutoserver --ros-args -p drone_id:=1
+   # In another terminal:
+   ros2 run plutodrone plutonode --ros-args -p drone_id:=1 -p ip_address:=192.168.4.1
+   ```
+3. **Controller + Circular Wave Planner**:
+   ```bash
+   ros2 launch pluto_trajectory_controller circular_wave.launch.py drone_id:=1
+   ```
+4. **Verify & Arm**:
+   ```bash
+   ros2 topic info /d1_drone_command -v   # Confirm 1 pub, 1 sub
+   ros2 service call /d1_arm std_srvs/srv/SetBool "{data: true}"
+   # Disarm / emergency stop:
+   ros2 service call /d1_arm std_srvs/srv/SetBool "{data: false}"
+   ```
+
 
 ---
 

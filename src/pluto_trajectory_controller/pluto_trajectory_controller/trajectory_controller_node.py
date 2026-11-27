@@ -126,6 +126,7 @@ class PlutoTrajectoryController(Node):
         self.setpoint_topic = f'{prefix}_trajectory_setpoint'
         self.cmd_topic = f'{prefix}_drone_command'
         self.arm_name = f'{prefix}_arm'
+        self.armed_status_topic = f'{prefix}_armed'
 
         self.sub_odom = self.create_subscription(
             Odometry, self.odom_topic, self._odom_cb, 10
@@ -143,6 +144,7 @@ class PlutoTrajectoryController(Node):
             SetBool, self.arm_name, self._arm_srv_cb
         )
         self.pub_cmd = self.create_publisher(PlutoMsg, self.cmd_topic, 10)
+        self.pub_armed = self.create_publisher(Bool, self.armed_status_topic, 10)
 
         self.timer = self.create_timer(self.dt, self._control_loop)
         self.get_logger().info(
@@ -168,10 +170,12 @@ class PlutoTrajectoryController(Node):
                 self.pos_d = self.pos_meas.copy()
                 self.vel_d.fill(0.0)
             self.is_armed = True
+            self.pub_armed.publish(Bool(data=True))
             self.get_logger().info(f'Drone {self.drone_id} ARMED')
         elif not arm and self.is_armed:
             self.is_armed = False
             self._reset_integrators()
+            self.pub_armed.publish(Bool(data=False))
             self.get_logger().info(f'Drone {self.drone_id} DISARMED')
 
     def _arm_topic_cb(self, msg: Bool):
