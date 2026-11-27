@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def generate_launch_description() -> LaunchDescription:
+    sim_share = get_package_share_directory('circular_wave_sim')
+    ground_control_share = get_package_share_directory('ground_control')
+
+    headless_arg = DeclareLaunchArgument(
+        'headless',
+        default_value='true',
+        description='Run Gazebo server headless without opening a separate Gazebo GUI window',
+    )
+    show_hud_arg = DeclareLaunchArgument(
+        'show_hud',
+        default_value='false',
+        description='Open standalone OpenCV HUD window alongside the Web Portal',
+    )
+    num_drones_arg = DeclareLaunchArgument(
+        'num_drones',
+        default_value='4',
+        description='Number of quadrotors to spawn in the circular wave formation',
+    )
+    localization_arg = DeclareLaunchArgument(
+        'localization',
+        default_value='sim',
+        description="Localization source: 'sim' (/X3_i/odometry) or 'vision' (/X3_i/vision/odom)",
+    )
+    ws_port_arg = DeclareLaunchArgument(
+        'port',
+        default_value='8765',
+        description='Localhost port for the JSON WebSocket telemetry/command bridge',
+    )
+    video_port_arg = DeclareLaunchArgument(
+        'video_port',
+        default_value='8080',
+        description='Localhost port for the MJPEG overhead camera bridge',
+    )
+
+    sim_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(sim_share, 'launch', 'x3_sim.launch.py')
+        ),
+        launch_arguments={
+            'headless': LaunchConfiguration('headless'),
+            'show_hud': LaunchConfiguration('show_hud'),
+            'num_drones': LaunchConfiguration('num_drones'),
+            'localization': LaunchConfiguration('localization'),
+        }.items(),
+    )
+
+    circular_wave_node = Node(
+        package='circular_wave_sim',
+        executable='circular_wave_generator',
+        name='circular_structure_generator',
+        output='screen',
+        parameters=[{
+            'num_drones': LaunchConfiguration('num_drones'),
+            'localization_source': LaunchConfiguration('localization'),
+        }],
+    )
+
+    ground_control_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(ground_control_share, 'launch', 'ground_control.launch.py')
+        ),
+        launch_arguments={
+            'port': LaunchConfiguration('port'),
+            'video_port': LaunchConfiguration('video_port'),
+        }.items(),
+    )
+
+    return LaunchDescription([
+        headless_arg,
+        show_hud_arg,
+        num_drones_arg,
+        localization_arg,
+        ws_port_arg,
+        video_port_arg,
+        sim_launch,
+        circular_wave_node,
+        ground_control_launch,
+    ])

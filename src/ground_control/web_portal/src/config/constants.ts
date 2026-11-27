@@ -60,12 +60,12 @@ export const FSM_STAGE_ORDER: readonly FsmStage[] = [
 
 export const DEFAULT_FORMATION_PARAMS: FormationParams = {
   numDrones: 4,
-  zBase: 1.05,
-  amplitude: 0.22,
+  zBase: 1.30,
+  amplitude: 0.30,
   tWave: 6.0,
   dSafe: SAFETY_THRESHOLDS.defaultSafeSeparationM,
   ceilingHeight: SAFETY_THRESHOLDS.ceilingHeightM,
-  cameraHfovDeg: 74,
+  cameraHfovDeg: 70,
   geofenceHalfX: 2.0,
   geofenceHalfY: 2.0,
   geofenceMaxZ: 2.5,
@@ -73,8 +73,8 @@ export const DEFAULT_FORMATION_PARAMS: FormationParams = {
   totalCycles: 5,
   lineSpacing: 0.65,
   lineAxis: 'Y',
-  circleRadius: 0.85,
-  tRot: 16.0,
+  circleRadius: 0.80,
+  tRot: 12.0,
 };
 
 export const TRAIL_HISTORY_POINTS = 140; // ~4.6 seconds at 30 Hz

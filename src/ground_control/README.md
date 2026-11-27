@@ -12,8 +12,9 @@ For full architectural diagrams, assumptions, wire schemas, and mathematical equ
 |---|---|---|---|
 | **JSON WebSocket Bridge** | `ground_control/websocket_server.py` | `ws://127.0.0.1:8765` | Drains up to `256` ROS callbacks/tick, streams non-image telemetry as JSON, advertises image topics with `"is_image": true`, and executes allowlisted `publish` and `call_service` requests. |
 | **MJPEG Video Server** | `ground_control/video_server.py` | `http://127.0.0.1:8080` | Lazily subscribes to `sensor_msgs/msg/Image` and `CompressedImage` only while a viewer is connected, stores a single latest frame (zero queue lag), passes JPEG `CompressedImage` bytes through without re-encoding, and serves `24–30 FPS` (`5..30` clamped) MJPEG. |
-| **Unified Launch File** | `launch/ground_control.launch.py` | — | Starts `websocket_server` and `video_server` with pre-populated `publish_allowlist` and `service_allowlist` defaults for simulation and hardware profiles. |
-| **Offline Web Portal** | `web_portal/` | `http://127.0.0.1:5173` (dev) | Light-studio React + TypeScript + Three.js + Zustand dashboard with 3D Arena, mode-specific 2D projections, overhead camera viewer, pre-flight validator, runtime topic mapper, and CSV flight recorder. |
+| **Standalone Launch** | `launch/ground_control.launch.py` | — | Starts `websocket_server` and `video_server` with pre-populated `publish_allowlist` and `service_allowlist` defaults for simulation and hardware profiles. |
+| **Circular Wave Live Launch** | `launch/circular_wave_live.launch.py` | — | Launches the standalone `src/circular_wave_sim` Gazebo 4-drone simulation + `circular_wave_generator` + `ground_control` bridges in one unified DDS graph. |
+| **Offline Web Portal** | `web_portal/` | `http://127.0.0.1:5173` (dev) | Light-studio React + TypeScript + Three.js + Zustand dashboard booting in `LIVE WS` (`Task 2: Circular Wave`) with strict `N/A` handling for unreceived telemetry, dashed-circle `+` crosshair target reticles, overhead camera viewer, pre-flight validator, runtime topic mapper, and CSV flight recorder. |
 
 ---
 
@@ -22,11 +23,14 @@ For full architectural diagrams, assumptions, wire schemas, and mathematical equ
 ```bash
 # From workspace root:
 source /opt/ros/jazzy/setup.bash   # or /opt/ros/humble/setup.bash
-colcon build --symlink-install --packages-select ground_control
+colcon build --symlink-install --packages-select circular_wave_sim ground_control
 source install/setup.bash
 
-# Launch both bridges together:
+# Launch both bridges standalone (for physical hardware or external Gazebo session):
 ros2 launch ground_control ground_control.launch.py
+
+# Or launch the full Gazebo 4-drone Circular Wave + Ground Control live stack in one command:
+ros2 launch circular_wave_sim circular_wave_live.launch.py headless:=true
 ```
 
 ### Launch Arguments

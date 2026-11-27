@@ -8,6 +8,7 @@ from typing import Any
 import rclpy
 import websockets
 from rcl_interfaces.msg import ParameterDescriptor
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rosidl_runtime_py.convert import message_to_ordereddict
@@ -24,6 +25,7 @@ IGNORED_SYSTEM_TOPICS = frozenset({
     '/parameter_events',
 })
 
+LOCALHOST_ORIGIN_RE = re.compile(r'^https?://(localhost|127\.0\.0\.1)(:\d+)?$')
 MAX_DRAIN_PER_TICK = 256
 IDLE_SPIN_SLEEP_SEC = 0.002
 
@@ -90,8 +92,8 @@ class TopicWebSocketBridge(Node):
             srv_raw
         )
 
-        self._topics: dict[str, list[str]] = {}
-        self._services: dict[str, list[str]] = {}
+        self._discovered_topics: dict[str, list[str]] = {}
+        self._discovered_services: dict[str, list[str]] = {}
         self._subscriptions_by_topic: dict[tuple[str, str], Any] = {}
         self._publishers_by_topic: dict[str, tuple[str, Any, Any]] = {}
         self._service_clients_by_name: dict[str, tuple[str, Any, Any]] = {}
@@ -109,7 +111,7 @@ class TopicWebSocketBridge(Node):
 
     def _topic_message(self) -> str:
         topics: list[dict[str, Any]] = []
-        known_topics = dict(self._topics)
+        known_topics = dict(self._discovered_topics)
         for pub_topic, (pub_type, _, _) in self._publishers_by_topic.items():
             if pub_topic not in known_topics:
                 known_topics[pub_topic] = [pub_type]
@@ -129,7 +131,7 @@ class TopicWebSocketBridge(Node):
                 })
 
         services: list[dict[str, Any]] = []
-        for srv_name, srv_types in sorted(self._services.items()):
+        for srv_name, srv_types in sorted(self._discovered_services.items()):
             for srv_type in srv_types:
                 services.append({
                     'name': srv_name,
@@ -154,7 +156,7 @@ class TopicWebSocketBridge(Node):
 
         type_name = self._publish_explicit_types.get(topic_name)
         if not type_name:
-            discovered_types = self._topics.get(topic_name, [])
+            discovered_types = self._discovered_topics.get(topic_name, [])
             if len(discovered_types) == 1:
                 type_name = discovered_types[0]
             elif fallback_type_name:
@@ -195,7 +197,7 @@ class TopicWebSocketBridge(Node):
 
         type_name = self._service_explicit_types.get(service_name)
         if not type_name:
-            discovered_types = self._services.get(service_name, [])
+            discovered_types = self._discovered_services.get(service_name, [])
             if len(discovered_types) == 1:
                 type_name = discovered_types[0]
             elif fallback_type_name:
@@ -229,7 +231,7 @@ class TopicWebSocketBridge(Node):
         discovered: dict[str, list[str]] = {}
         for topic_name, type_names in self.get_topic_names_and_types():
             discovered[topic_name] = sorted(set(type_names))
-        self._topics = discovered
+        self._discovered_topics = discovered
 
         discovered_services: dict[str, list[str]] = {}
         for srv_name, srv_types in self.get_service_names_and_types():
@@ -244,7 +246,7 @@ class TopicWebSocketBridge(Node):
             )):
                 continue
             discovered_services[srv_name] = sorted(set(srv_types))
-        self._services = discovered_services
+        self._discovered_services = discovered_services
 
         # Prune subscriptions whose topic/type disappeared
         active_keys = {
@@ -348,6 +350,16 @@ class TopicWebSocketBridge(Node):
                 self._queue_full_warning = False
 
     async def _handle_client(self, websocket: Any, _path: str | None = None) -> None:
+        # Cross-version Origin validation compatible with websockets 10.x (Humble/Jazzy apt) through 13+
+        headers = getattr(websocket, 'request_headers', None)
+        if headers is None and hasattr(websocket, 'request'):
+            headers = getattr(websocket.request, 'headers', None)
+        if headers is not None:
+            origin = headers.get('Origin')
+            if origin and not LOCALHOST_ORIGIN_RE.match(origin):
+                await websocket.close(code=1008, reason='Origin not allowed')
+                return
+
         self._ws_clients.add(websocket)
         try:
             await websocket.send(self._topic_message())
@@ -593,10 +605,7 @@ class TopicWebSocketBridge(Node):
                 host='127.0.0.1',
                 port=self._port,
                 max_size=1_048_576,
-                origins=[
-                    None,
-                    re.compile(r'^https?://(localhost|127\.0\.0\.1)(:\d+)?$'),
-                ],
+                origins=None,
             ):
                 self.get_logger().info(
                     f'WebSocket topic bridge listening on 127.0.0.1:{self._port}'
@@ -614,18 +623,24 @@ class TopicWebSocketBridge(Node):
 
     async def _spin_ros(self) -> None:
         """Bounded callback-drain loop removing the legacy 100 msg/s throughput ceiling."""
-        while rclpy.ok():
-            drained = 0
-            while drained < MAX_DRAIN_PER_TICK and rclpy.ok():
-                before = self._ros_work_counter
-                rclpy.spin_once(self, timeout_sec=0)
-                drained += 1
-                if self._ros_work_counter == before:
-                    break
-            if drained >= MAX_DRAIN_PER_TICK:
-                await asyncio.sleep(0)
-            else:
-                await asyncio.sleep(IDLE_SPIN_SLEEP_SEC)
+        executor = SingleThreadedExecutor()
+        executor.add_node(self)
+        try:
+            while rclpy.ok():
+                drained = 0
+                while drained < MAX_DRAIN_PER_TICK and rclpy.ok():
+                    before = self._ros_work_counter
+                    executor.spin_once(timeout_sec=0)
+                    drained += 1
+                    if self._ros_work_counter == before:
+                        break
+                if drained >= MAX_DRAIN_PER_TICK:
+                    await asyncio.sleep(0)
+                else:
+                    await asyncio.sleep(IDLE_SPIN_SLEEP_SEC)
+        finally:
+            executor.remove_node(self)
+            executor.shutdown()
 
 
 def main(args: list[str] | None = None) -> None:

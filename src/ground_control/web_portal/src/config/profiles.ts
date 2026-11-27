@@ -176,7 +176,23 @@ export const PRESET_PROFILES: Record<Exclude<ProfileId, 'custom'>, TopicConfig> 
       originLocked: '/aruco/origin_locked',
     },
     fieldPaths: { ...STANDARD_ODOM_POSE_FIELDS },
-    commands: createBaseCommands('/{ns}/arm', 'topic', 'std_msgs/msg/Bool'),
+    commands: {
+      ...createBaseCommands('/{ns}/arm', 'topic', 'std_msgs/msg/Bool'),
+      start_wave: {
+        label: 'Start / Restart Wave',
+        transport: 'topic',
+        targetTemplate: '/swarm/reset',
+        interfaceType: 'std_msgs/msg/Empty',
+        payload: {},
+      },
+      land: {
+        label: 'Safe Land',
+        transport: 'topic',
+        targetTemplate: '/swarm/land',
+        interfaceType: 'std_msgs/msg/Empty',
+        payload: {},
+      },
+    },
   },
 
   sim_aruco_line: {

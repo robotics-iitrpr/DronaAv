@@ -53,7 +53,12 @@ export function normalizeFsmStage(rawText: string): FsmStage | null {
   ) {
     return 'WAVE';
   }
-  if (upper.includes('LAND') || upper.includes('ESTOP') || upper.includes('DISARM')) {
+  if (
+    upper.includes('LAND') ||
+    upper.includes('COMPLETE') ||
+    upper.includes('ESTOP') ||
+    upper.includes('DISARM')
+  ) {
     return 'LAND';
   }
   return null;

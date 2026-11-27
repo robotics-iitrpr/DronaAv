@@ -5,10 +5,11 @@
 1. [Purpose, Scope & Core Requirements](#1-purpose-scope--core-requirements)
 2. [Explicit Engineering Assumptions & Design Rationale](#2-explicit-engineering-assumptions--design-rationale)
 3. [Two-Lane Localhost System Architecture](#3-two-lane-localhost-system-architecture)
-4. [ROS 2 Backend Specifications (`src/ground_control`)](#4-ros-2-backend-specifications-srcground_control)
+4. [ROS 2 Backend & Circular Wave Simulation Specifications (`src/ground_control` & `src/circular_wave_sim`)](#4-ros-2-backend--circular-wave-simulation-specifications-srcground_control--srccircular_wave_sim)
    - 4.1 [JSON Telemetry & Command WebSocket Bridge (`websocket_server.py`)](#41-json-telemetry--command-websocket-bridge-websocket_serverpy)
    - 4.2 [Single-Slot Lazy MJPEG Video Server (`video_server.py`)](#42-single-slot-lazy-mjpeg-video-server-video_serverpy)
-   - 4.3 [Unified Launch Configuration (`ground_control.launch.py`)](#43-unified-launch-configuration-ground_controllaunchpy)
+   - 4.3 [Launch Configurations (`ground_control.launch.py` & `circular_wave_live.launch.py`)](#43-launch-configurations-ground_controllaunchpy--circular_wave_livelaunchpy)
+   - 4.4 [Standalone Circular Wave Simulation Package (`src/circular_wave_sim`)](#44-standalone-circular-wave-simulation-package-srccircular_wave_sim)
 5. [Frontend 4-Layer Architecture (`web_portal/`)](#5-frontend-4-layer-architecture-web_portal)
 6. [Mathematical Specifications — Kinematics, KPIs & Formation Accuracy](#6-mathematical-specifications--kinematics-kpis--formation-accuracy)
 7. [Pre-Flight Validation Equations & Dry-Run Assertions](#7-pre-flight-validation-equations--dry-run-assertions)
@@ -131,11 +132,12 @@ A single `960x540` RGB camera frame is $\sim 1.55\text{ MB}$ raw (`>2 MB` if ser
 
 ---
 
-## 4. ROS 2 Backend Specifications (`src/ground_control`)
+## 4. ROS 2 Backend & Circular Wave Simulation Specifications (`src/ground_control` & `src/circular_wave_sim`)
 
 ### 4.1 JSON Telemetry & Command WebSocket Bridge (`websocket_server.py`)
 - **Node Name:** `ground_control_websocket_server`
-- **Bind Host & Origin Security:** Binds strictly to `127.0.0.1:<port>` (default `8765`). Accepts `Origin: None` (CLI/native tools) and `^https?://(localhost|127\.0\.0\.1)(:\d+)?$`.
+- **Bind Host & Cross-Version Origin Security:** Binds strictly to `127.0.0.1:<port>` (default `8765`). Passes `origins=None` to `websockets.serve(...)` and validates the HTTP `Origin` header explicitly inside `_handle_client` against `^https?://(localhost|127\.0\.0\.1)(:\d+)?$` (supporting `Origin: None` for CLI clients), ensuring seamless compatibility across `websockets 10.4` (Ubuntu/ROS apt packages) through `websockets 13+`.
+- **Non-Shadowing `rclpy` State & Executor:** Stores graph caches in `self._discovered_topics` and `self._discovered_services` (avoiding collision with internal `rclpy.node.Node._services` lists) and drives callbacks via a persistent `SingleThreadedExecutor`.
 - **ROS Parameters:**
   - `port` (`int`, default `8765`): Localhost TCP port (`1..65535`).
   - `publish_allowlist` (`string`, default `""`): Comma-separated topic names or `topic_name:pkg/msg/Type` pairs (e.g., `/swarm/emergency_stop:std_msgs/msg/Empty`). Supports `*` only if explicitly enabled.
@@ -205,8 +207,16 @@ A single `960x540` RGB camera frame is $\sim 1.55\text{ MB}$ raw (`>2 MB` if ser
   4. **Zero-Reencode Fast Path:** For `sensor_msgs/msg/CompressedImage` with JPEG data (`format` containing `jpeg`/`jpg` or `\xff\xd8` SOI magic bytes), parses JPEG SOF header dimensions in pure Python without pixel decoding and forwards raw `msg.data` bytes directly whenever no resize is needed.
   5. **Broad Raw `Image` Encoding Support:** Converts `bgr8`, `rgb8`, `mono8`, `8UC1`, `8UC3`, `8UC4`, `bgra8`, `rgba8`, and `mono16`/`16UC1` via `cv_bridge` with a pure NumPy/OpenCV fallback (accounting for row padding `msg.step`).
 
-### 4.3 Unified Launch Configuration (`ground_control.launch.py`)
-Starts `websocket_server` and `video_server` together with pre-configured `publish_allowlist` entries for `/swarm/*` lifecycle commands, `/d1_arm..d10_arm`, `/drone_0..9/enable`, `/X3_1..10/arm`, and `service_allowlist` entries for `/d1_arm..d10_arm:std_srvs/srv/SetBool`.
+### 4.3 Launch Configurations (`ground_control.launch.py` & `circular_wave_live.launch.py`)
+- **`ground_control.launch.py`:** Starts `websocket_server` and `video_server` standalone with pre-configured `publish_allowlist` entries for `/swarm/*` lifecycle commands, `/d1_arm..d10_arm`, `/drone_0..9/enable`, `/X3_1..10/arm`, and `service_allowlist` entries for `/d1_arm..d10_arm:std_srvs/srv/SetBool`.
+- **`circular_wave_live.launch.py`:** Unified single-command launcher (provided in `src/circular_wave_sim/launch/circular_wave_live.launch.py` and mirrored in `src/ground_control/launch/circular_wave_live.launch.py`) that spawns Gazebo Harmonic (`x3_sim.launch.py`), `circular_wave_generator`, `pluto_cascaded_rc_controller`, `px4_rpyt_bridge`, `websocket_server`, and `video_server` inside a single ROS 2 DDS discovery session.
+
+### 4.4 Standalone Circular Wave Simulation Package (`src/circular_wave_sim`)
+To integrate the Circular Wave simulation stack cleanly onto `feat/swarm-gcs` without git path or `colcon` package-name collisions against other branches, the complete Gazebo X3 simulation and trajectory control suite is packaged inside its own dedicated folder `src/circular_wave_sim/` (`ament_cmake` package `circular_wave_sim`):
+- **`circular_wave_generator` (`circular_motion/circular_structure_generator.py`):** `50 Hz` 5-stage FSM (`WAITING_ODOM -> TAKEOFF -> ALIGN_CIRCLE -> CIRCULAR_WAVE -> LAND -> COMPLETED`), non-crossing minimum-chord circular slot assignment, quintic minimum-jerk takeoff/alignment/landing splines, `250 ms` odometry watchdog, and `0.40 m` 3D collision guard. Default parameters match the Web Portal defaults (`R = 0.80 m`, `z_base = 1.30 m`, `A = 0.30 m`, `T_rot = 12.0 s`, `T_wave = 6.0 s`, `HFOV = 70°`).
+- **`pluto_cascaded_rc_controller` & `px4_rpyt_bridge`:** `50 Hz` cascaded Position PI + Velocity PID + nonlinear 3D thrust-vectoring controller publishing `1000–2000 us` MagisV2 RC PWM on `/X3_1..N/magis_rc` alongside PX4 NED attitude/thrust setpoints.
+- **`aruco_odometry_bridge`:** Optional dual-camera `10 ft` (`3.048 m`) overhead ArUco `solvePnPGeneric` localizer (`/X3_1..N/vision/odom`) with anti-flip normal gating.
+- **Live Telemetry vs. `N/A` Contract:** In live Gazebo runs, `/X3_i/odometry`, `/X3_i/target_pose`, `/X3_i/cmd_vel`, `/X3_i/magis_rc`, `/swarm/state`, and `/overhead_camera/image` stream live into the Web Portal (`LIVE WS` mode), while unsimulated sensors (`Battery: N/A`, `Origin ID 100: N/A`, `Cycle N/A`, `Win N/A`) strictly display `N/A` with zero synthetic fallback values.
 
 ---
 
@@ -327,6 +337,7 @@ Before arming, `runPreFlightValidation` (`src/store/analytics.ts`) evaluates **f
 | **RC PWM Feedback** | `/{ns}/magis_rc` | `/{ns}/magis_rc` | `/{ns}_drone_command` (`PlutoMsg`) |
 | **Battery / Sensor** | `/{ns}/battery_v` | `/{ns}/battery_v` | `/{ns}_sensor_data` (`battery` field) |
 | **Per-Drone Arm/Disarm** | Topic `/{ns}/arm` (`Bool`) | Topic `/{ns}/enable` (`Bool`) | Service `/{ns}_arm` (`SetBool`) |
+| **Start / Land Commands** | `/swarm/reset` & `/swarm/land` (`Empty`) | `/swarm/start_wave` & `/swarm/land` (`Empty`) | `/swarm/start_wave` & `/swarm/land` (`Empty`) |
 | **FSM Status Topic** | `/swarm/state` | `/swarm/status_text` | `/swarm/state` |
 | **Default Camera** | `/overhead_camera/image` | `/overhead_camera/aruco_debug` | `/overhead_camera/aruco_debug` |
 
@@ -389,12 +400,14 @@ Operators can also download the structured session **Event Log JSON** (`{ summar
 ### 12.1 Automated Verification Commands
 
 ```bash
-# 1. Verify Python 3.10 / 3.12 syntax & build ROS 2 package
+# 1. Verify Python 3.10 / 3.12 syntax & build ROS 2 packages
 python3 -m py_compile \
   src/ground_control/ground_control/video_server.py \
   src/ground_control/ground_control/websocket_server.py \
-  src/ground_control/launch/ground_control.launch.py
-colcon build --symlink-install --packages-select ground_control
+  src/ground_control/launch/ground_control.launch.py \
+  src/ground_control/launch/circular_wave_live.launch.py \
+  src/circular_wave_sim/launch/circular_wave_live.launch.py
+colcon build --symlink-install --packages-select circular_wave_sim ground_control
 
 # 2. Verify strict TypeScript & offline production bundle
 cd src/ground_control/web_portal

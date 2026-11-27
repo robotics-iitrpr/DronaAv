@@ -444,11 +444,11 @@ export const Circle2DView: React.FC = () => {
 
   return (
     <div className="flex flex-col">
-      <div className="grid h-[360px] grid-cols-1 divide-y divide-[#D6E6F7] lg:grid-cols-2 lg:divide-x lg:divide-y-0">
-        <div className="h-full w-full">
+      <div className="grid min-h-[520px] grid-cols-1 divide-y divide-[#D6E6F7] md:h-[360px] md:min-h-0 md:grid-cols-2 md:divide-x md:divide-y-0">
+        <div className="relative h-[260px] min-h-0 min-w-0 overflow-hidden md:h-full">
           <canvas ref={radarCanvasRef} className="block h-full w-full" />
         </div>
-        <div className="h-full w-full">
+        <div className="relative h-[260px] min-h-0 min-w-0 overflow-hidden md:h-full">
           <canvas ref={waveCanvasRef} className="block h-full w-full" />
         </div>
       </div>

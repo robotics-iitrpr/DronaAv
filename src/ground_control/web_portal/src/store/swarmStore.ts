@@ -213,12 +213,12 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     telemetryBuffer.orderedIds,
     telemetryBuffer.drones,
     null,
-    'line_wave',
+    'circle_wave',
     initialParams,
     performance.now()
   );
 
-  const initialPreFlight = runPreFlightValidation('line_wave', initialParams, {
+  const initialPreFlight = runPreFlightValidation('circle_wave', initialParams, {
     sourceMode: 'live',
     wsConnected: false,
     videoHealthy: false,
@@ -227,9 +227,9 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
   });
 
   return {
-    // Boot strictly into LIVE WS mode so zero synthetic values ever appear unless operator selects MOCK
+    // Boot strictly into LIVE WS mode linked to Circular Wave ROS 2 stack
     sourceMode: 'live',
-    activeMode: 'line_wave',
+    activeMode: 'circle_wave',
     vizTab: '3d',
     linePlane: 'YZ',
     fleetViewOverride: 'auto',
