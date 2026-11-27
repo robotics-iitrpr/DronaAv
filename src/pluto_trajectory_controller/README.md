@@ -118,8 +118,8 @@ src/pluto_trajectory_controller/
 
 ### 1. Build the Workspace
 ```bash
-cd /home/yash/DronaAv
-source /opt/ros/jazzy/setup.bash
+cd <path-to-DronaAv>
+source /opt/ros/<ros_distro>/setup.bash
 colcon build --packages-up-to plutodrone plutoserver pluto_trajectory_controller
 source install/setup.bash
 ```
@@ -128,18 +128,18 @@ source install/setup.bash
 Make sure your drone is connected on Wi-Fi (with `BARO_MODE` OFF and `ANGLE` mode enabled in MagisV2), and do **not** run `keyHandling` at the same time (to avoid conflicting publishers on `/dN_drone_command`):
 ```bash
 # Terminal 1: Drone bridge
-source /home/yash/DronaAv/install/setup.bash
+cd <path-to-DronaAv> && source install/setup.bash
 ros2 run plutodrone plutonode --ros-args -p drone_id:=1 -p ip_address:=192.168.1.143
 
 # Terminal 2: Telemetry server (publishes /d1_sensor_data)
-source /home/yash/DronaAv/install/setup.bash
+cd <path-to-DronaAv> && source install/setup.bash
 ros2 run plutoserver plutoserver --ros-args -p drone_id:=1
 ```
 
 ### 3. Launch the Trajectory Controller
 ```bash
 # Terminal 3: Trajectory controller for drone 1
-source /home/yash/DronaAv/install/setup.bash
+cd <path-to-DronaAv> && source install/setup.bash
 ros2 launch pluto_trajectory_controller controller.launch.py drone_id:=1
 ```
 *(You can override parameters such as hover throttle at launch, e.g., `ros2 run pluto_trajectory_controller trajectory_controller --ros-args -p drone_id:=1 -p rc_hover:=1520`.)*
