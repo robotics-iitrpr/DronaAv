@@ -1,0 +1,419 @@
+import React, { useEffect } from 'react';
+import {
+  Activity,
+  CheckCircle2,
+  CircleDot,
+  Clock,
+  Disc,
+  ListTree,
+  OctagonAlert,
+  Radio,
+  Settings2,
+  ShieldAlert,
+  SlidersHorizontal,
+  Video,
+  Waves,
+} from 'lucide-react';
+import { FSM_STAGE_ORDER } from '../../config/constants';
+import { useSwarmStore } from '../../store/swarmStore';
+
+function formatClock(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export const TopCommandBar: React.FC = () => {
+  const sourceMode = useSwarmStore((s) => s.sourceMode);
+  const activeMode = useSwarmStore((s) => s.activeMode);
+  const wsConnected = useSwarmStore((s) => s.wsConnected);
+  const wsReconnecting = useSwarmStore((s) => s.wsReconnecting);
+  const wsHz = useSwarmStore((s) => s.wsHz);
+  const videoHealth = useSwarmStore((s) => s.videoHealth);
+  const fsmStage = useSwarmStore((s) => s.fsmStage);
+  const hoverFrozen = useSwarmStore((s) => s.hoverFrozen);
+  const cycleCurrent = useSwarmStore((s) => s.cycleCurrent);
+  const totalCycles = useSwarmStore((s) => s.formationParams.totalCycles);
+  const flightElapsedSec = useSwarmStore((s) => s.flightElapsedSec);
+  const preFlightOverall = useSwarmStore((s) => s.preFlightReport.overall);
+  const isRecordingCsv = useSwarmStore((s) => s.isRecordingCsv);
+  const recordingElapsedSec = useSwarmStore((s) => s.recordingElapsedSec);
+  const discoveredTopicsCount = useSwarmStore((s) => s.discoveredTopics.length);
+
+  const setSourceMode = useSwarmStore((s) => s.setSourceMode);
+  const setActiveMode = useSwarmStore((s) => s.setActiveMode);
+  const setPreFlightOpen = useSwarmStore((s) => s.setPreFlightOpen);
+  const toggleCsvRecording = useSwarmStore((s) => s.toggleCsvRecording);
+  const setTopicsDrawerOpen = useSwarmStore((s) => s.setTopicsDrawerOpen);
+  const setConfigDrawerOpen = useSwarmStore((s) => s.setConfigDrawerOpen);
+  const executeCommand = useSwarmStore((s) => s.executeCommand);
+
+  // Keyboard shortcut Alt+Shift+X for immediate E-Stop without interfering with form inputs
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && e.shiftKey && e.code === 'KeyX') {
+        e.preventDefault();
+        void executeCommand('estop');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [executeCommand]);
+
+  const currentStageIdx = FSM_STAGE_ORDER.indexOf(fsmStage);
+
+  const preFlightBadgeStyle =
+    preFlightOverall === 'PASS'
+      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+      : preFlightOverall === 'WARN'
+        ? 'bg-amber-50 text-amber-700 border-amber-200'
+        : 'bg-rose-50 text-rose-700 border-rose-200';
+
+  return (
+    <header className="sticky top-0 z-30 border-b border-[#D6E6F7] bg-white/95 backdrop-blur-md shadow-studio">
+      <div className="mx-auto flex max-w-[1920px] flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+        {/* Left: Brand + Source Toggle + WS / Video Telemetry Badges */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 pr-0.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-[#0284C7] to-[#2563EB] text-white shadow-sm">
+              <Radio className="h-3.5 w-3.5" />
+            </div>
+            <div className="leading-tight">
+              <h1 className="text-xs font-extrabold tracking-tight text-[#0F172A]">
+                Swarm Ground Control
+              </h1>
+              <p className="hidden 2xl:block text-[10px] font-medium text-[#475569]">
+                Two-Lane Localhost ROS 2 GCS
+              </p>
+            </div>
+          </div>
+
+          {/* Data Source Switcher */}
+          <div
+            className="inline-flex rounded-lg border border-[#D6E6F7] bg-[#F1F6FC] p-0.5"
+            role="group"
+            aria-label="Telemetry Source Mode"
+          >
+            <button
+              type="button"
+              onClick={() => setSourceMode('mock')}
+              className={`rounded-md px-2 py-1 text-[11px] font-bold transition ${
+                sourceMode === 'mock'
+                  ? 'bg-amber-500 text-white shadow-sm'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              MOCK
+            </button>
+            <button
+              type="button"
+              onClick={() => setSourceMode('live')}
+              className={`rounded-md px-2 py-1 text-[11px] font-bold transition ${
+                sourceMode === 'live'
+                  ? 'bg-[#0284C7] text-white shadow-sm'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              LIVE WS
+            </button>
+          </div>
+
+          {/* Live WS Status + Rate */}
+          <div className="flex items-center gap-1.5 rounded-lg border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-1 text-[11px]">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                sourceMode === 'mock'
+                  ? 'bg-amber-500'
+                  : wsConnected
+                    ? 'bg-emerald-500'
+                    : wsReconnecting
+                      ? 'animate-pulse bg-amber-500'
+                      : 'bg-rose-500'
+              }`}
+            />
+            <span className="font-semibold text-[#0F172A]">
+              {sourceMode === 'mock'
+                ? 'SIM'
+                : wsConnected
+                  ? 'WS OK'
+                  : wsReconnecting
+                    ? 'RETRY'
+                    : 'WS OFF'}
+            </span>
+            <span className="font-mono tabular-nums text-[#475569]">
+              {wsHz} Hz
+            </span>
+            <span className="text-[#CBDCEB]">|</span>
+            <Video className="h-3.5 w-3.5 text-[#475569]" />
+            <span
+              className={`h-2 w-2 rounded-full ${
+                sourceMode === 'mock' || videoHealth?.ok
+                  ? 'bg-emerald-500'
+                  : 'bg-slate-300'
+              }`}
+              title={
+                sourceMode === 'mock'
+                  ? 'Synthetic Overhead ArUco Stream Ready'
+                  : videoHealth?.ok
+                    ? `MJPEG Video Server OK (${videoHealth.measured_fps} FPS)`
+                    : 'MJPEG Video Server (127.0.0.1:8080) Idle/Offline'
+              }
+            />
+          </div>
+        </div>
+
+        {/* Center: SINGLE ACTIVE SWARM MODE SWITCHER + FSM Stepper */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="inline-flex rounded-lg border border-[#CBE0F5] bg-[#F1F6FC] p-0.5"
+            role="tablist"
+            aria-label="Active Swarm Formation Mode"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMode === 'line_wave'}
+              onClick={() => setActiveMode('line_wave')}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+                activeMode === 'line_wave'
+                  ? 'bg-[#2563EB] text-white shadow-sm'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              <Waves className="h-3.5 w-3.5" />
+              Task 1: Line Wave
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMode === 'circle_wave'}
+              onClick={() => setActiveMode('circle_wave')}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+                activeMode === 'circle_wave'
+                  ? 'bg-[#2563EB] text-white shadow-sm'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              <CircleDot className="h-3.5 w-3.5" />
+              Task 2: Circular Wave
+            </button>
+          </div>
+
+          {/* 5-Stage FSM Stepper */}
+          <div className="hidden xl:flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-1">
+            {FSM_STAGE_ORDER.map((stage, idx) => {
+              const isCurrent = stage === fsmStage;
+              const isPast = idx < currentStageIdx;
+              return (
+                <React.Fragment key={stage}>
+                  <span
+                    className={`rounded px-1.5 py-0.2 text-[10px] font-bold tracking-wide ${
+                      isCurrent
+                        ? hoverFrozen
+                          ? 'bg-amber-500 text-white'
+                          : 'bg-[#0284C7] text-white'
+                        : isPast
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'text-slate-400'
+                    }`}
+                  >
+                    {stage === 'WAITING_ODOM' ? 'WAIT' : stage}
+                  </span>
+                  {idx < FSM_STAGE_ORDER.length - 1 && (
+                    <span className="text-[9px] text-slate-300">›</span>
+                  )}
+                </React.Fragment>
+              );
+            })}
+            <span className="mx-0.5 text-[#CBDCEB]">|</span>
+            <span className="font-mono tabular-nums text-[10px] font-semibold text-[#0F172A]">
+              Cyc {cycleCurrent}/{totalCycles}
+            </span>
+            <span className="mx-0.5 text-[#CBDCEB]">|</span>
+            <Clock className="h-3 w-3 text-[#475569]" />
+            <span className="font-mono tabular-nums text-[10px] font-semibold text-[#0F172A]">
+              {formatClock(flightElapsedSec)}
+            </span>
+          </div>
+        </div>
+
+        {/* Right: Utilities + Coral-Red REMOTE E-STOP */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setPreFlightOpen(true)}
+            className="flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-[#F1F6FC] transition"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 text-[#0284C7]" />
+            <span>Pre-Flight</span>
+            <span
+              className={`rounded border px-1 py-0.2 text-[9px] font-bold ${preFlightBadgeStyle}`}
+            >
+              {preFlightOverall}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleCsvRecording}
+            className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+              isRecordingCsv
+                ? 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                : 'border-[#D6E6F7] bg-white text-[#0F172A] hover:bg-[#F1F6FC]'
+            }`}
+          >
+            <Disc
+              className={`h-3.5 w-3.5 ${
+                isRecordingCsv ? 'animate-pulse text-rose-600' : 'text-[#475569]'
+              }`}
+            />
+            <span className="font-mono tabular-nums">
+              {isRecordingCsv
+                ? `Stop (${formatClock(recordingElapsedSec)})`
+                : 'CSV'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTopicsDrawerOpen(true)}
+            className="flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-[#F1F6FC] transition"
+          >
+            <ListTree className="h-3.5 w-3.5 text-[#0284C7]" />
+            <span>Topics</span>
+            <span className="rounded-full bg-[#F1F6FC] px-1.5 py-0.2 font-mono tabular-nums text-[10px] font-bold text-[#0284C7]">
+              {discoveredTopicsCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setConfigDrawerOpen(true)}
+            className="flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-[#F1F6FC] transition"
+            title="Config & Topic Mapper"
+          >
+            <Settings2 className="h-3.5 w-3.5 text-[#475569]" />
+            <span>Config</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void executeCommand('estop')}
+            title="Immediate Emergency Disarm across all drones (Shortcut: Alt+Shift+X)"
+            className="flex items-center gap-1 rounded-lg bg-[#E11D48] px-3 py-1 text-[11px] font-extrabold tracking-wide text-white shadow-sm ring-2 ring-rose-200 hover:bg-rose-700 active:scale-[0.98] transition"
+          >
+            <OctagonAlert className="h-3.5 w-3.5" />
+            <span>REMOTE E-STOP</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Compact FSM indicator bar on smaller widths (< xl) */}
+      <div className="flex xl:hidden items-center justify-between border-t border-[#E8F1FB] bg-[#F8FBFF] px-3.5 py-1 text-[11px]">
+        <div className="flex items-center gap-1.5">
+          <Activity className="h-3.5 w-3.5 text-[#0284C7]" />
+          <span className="font-semibold text-[#0F172A]">Stage: {fsmStage}</span>
+          {hoverFrozen && (
+            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+              PHASE FROZEN
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-3 font-mono tabular-nums text-[#475569]">
+          <span>
+            Cycle {cycleCurrent}/{totalCycles}
+          </span>
+          <span>Flight {formatClock(flightElapsedSec)}</span>
+        </div>
+      </div>
+    </header>
+  );
+};
+
+export const EStopAndSafetyBanners: React.FC = () => {
+  const sourceMode = useSwarmStore((s) => s.sourceMode);
+  const wsConnected = useSwarmStore((s) => s.wsConnected);
+  const discoveredTopics = useSwarmStore((s) => s.discoveredTopics);
+  const estopBinding = useSwarmStore((s) => s.topicConfig.commands.estop);
+  const commandBanner = useSwarmStore((s) => s.commandBanner);
+  const dismissCommandBanner = useSwarmStore((s) => s.dismissCommandBanner);
+
+  const estopAllowlisted =
+    sourceMode === 'mock' ||
+    discoveredTopics.some(
+      (t) => t.name === estopBinding.targetTemplate && t.publishable
+    );
+
+  return (
+    <div className="mx-auto max-w-[1920px] space-y-1.5 px-3.5 pt-2">
+      {sourceMode === 'live' && !wsConnected && (
+        <div className="flex items-center justify-between rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs text-rose-900 shadow-sm">
+          <div className="flex items-center gap-2 font-semibold">
+            <ShieldAlert className="h-4 w-4 text-[#E11D48]" />
+            <span>
+              LIVE ROS WEBSOCKET DISCONNECTED — Remote E-Stop & mission commands
+              cannot reach the swarm until connection to{' '}
+              <code className="rounded bg-rose-100 px-1 font-mono">
+                websocket_server
+              </code>{' '}
+              is restored!
+            </span>
+          </div>
+        </div>
+      )}
+
+      {sourceMode === 'live' && wsConnected && !estopAllowlisted && (
+        <div className="flex items-center justify-between rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-900 shadow-sm">
+          <div className="flex items-center gap-2 font-semibold">
+            <ShieldAlert className="h-4 w-4 text-amber-600" />
+            <span>
+              SAFETY WARNING: Mapped E-Stop endpoint{' '}
+              <code className="rounded bg-amber-100 px-1 font-mono">
+                {estopBinding.targetTemplate}
+              </code>{' '}
+              is not yet marked publishable in{' '}
+              <code className="rounded bg-amber-100 px-1 font-mono">
+                publish_allowlist
+              </code>
+              . Launch via <code className="font-mono">ground_control.launch.py</code>.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {commandBanner && (
+        <div
+          className={`flex items-center justify-between rounded-lg border px-3.5 py-2 text-xs shadow-sm ${
+            commandBanner.ok
+              ? commandBanner.isEStop
+                ? 'border-rose-300 bg-rose-50 text-rose-900'
+                : 'border-emerald-300 bg-emerald-50 text-emerald-900'
+              : 'border-rose-400 bg-rose-100 text-rose-950'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {commandBanner.ok ? (
+              <CheckCircle2
+                className={`h-4 w-4 ${
+                  commandBanner.isEStop ? 'text-[#E11D48]' : 'text-emerald-600'
+                }`}
+              />
+            ) : (
+              <OctagonAlert className="h-4 w-4 text-[#E11D48]" />
+            )}
+            <span className="font-bold">{commandBanner.title}:</span>
+            <span className="font-mono">{commandBanner.detail}</span>
+          </div>
+          <button
+            type="button"
+            onClick={dismissCommandBanner}
+            className="rounded px-2 py-0.5 text-[11px] font-semibold hover:bg-black/5"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

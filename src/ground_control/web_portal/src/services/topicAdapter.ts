@@ -1,0 +1,288 @@
+import {
+  extractByFieldPath,
+  extractNumberByPath,
+  resolveTopicTemplate,
+} from '../config/topicConfig';
+import { telemetryBuffer } from '../store/telemetryBuffer';
+import type {
+  FsmStage,
+  TopicConfig,
+  WsMessageEnvelope,
+} from '../types/swarm';
+
+export function quaternionToYawDeg(
+  qx: number,
+  qy: number,
+  qz: number,
+  qw: number
+): number {
+  const sinyCosp = 2 * (qw * qz + qx * qy);
+  const cosyCosp = 1 - 2 * (qy * qy + qz * qz);
+  return (Math.atan2(sinyCosp, cosyCosp) * 180) / Math.PI;
+}
+
+export function normalizeFsmStage(rawText: string): FsmStage | null {
+  const upper = rawText.trim().toUpperCase();
+  if (!upper) return null;
+  if (
+    upper.includes('WAIT') ||
+    upper.includes('IDLE') ||
+    upper.includes('DISCOVER') ||
+    upper.includes('RESET')
+  ) {
+    return 'WAITING_ODOM';
+  }
+  if (upper.includes('TAKEOFF') || upper.includes('STAGE 1') || upper.includes('ASCEND')) {
+    return 'TAKEOFF';
+  }
+  if (
+    upper.includes('ALIGN') ||
+    upper.includes('CONVERG') ||
+    upper.includes('SETTLE') ||
+    upper.includes('STAGE 2') ||
+    upper.includes('STAGE 3')
+  ) {
+    return 'ALIGN';
+  }
+  if (
+    upper.includes('WAVE') ||
+    upper.includes('ORBIT') ||
+    upper.includes('ACTIVE') ||
+    upper.includes('HOVER') ||
+    upper.includes('FREEZE')
+  ) {
+    return 'WAVE';
+  }
+  if (upper.includes('LAND') || upper.includes('ESTOP') || upper.includes('DISARM')) {
+    return 'LAND';
+  }
+  return null;
+}
+
+type TopicRouteHandler = (msg: Record<string, unknown>, nowMs: number) => void;
+
+export class ConfigurableTopicAdapter {
+  private config: TopicConfig;
+  private routes: Map<string, TopicRouteHandler[]> = new Map();
+  private onFsmStageDetected?: (stage: FsmStage, rawText: string) => void;
+
+  constructor(
+    initialConfig: TopicConfig,
+    onFsmStageDetected?: (stage: FsmStage, rawText: string) => void
+  ) {
+    this.config = initialConfig;
+    this.onFsmStageDetected = onFsmStageDetected;
+    this.rebuildRoutes();
+  }
+
+  public updateConfig(nextConfig: TopicConfig): void {
+    this.config = nextConfig;
+    this.rebuildRoutes();
+  }
+
+  private addRoute(topic: string, fn: TopicRouteHandler): void {
+    const clean = topic.trim();
+    if (!clean) return;
+    const list = this.routes.get(clean);
+    if (list) {
+      list.push(fn);
+    } else {
+      this.routes.set(clean, [fn]);
+    }
+  }
+
+  public rebuildRoutes(): void {
+    this.routes.clear();
+    const { drones, telemetryTemplates: tpl, fieldPaths: fp } = this.config;
+
+    drones.forEach((slot, idx) => {
+      const odomTopic = resolveTopicTemplate(tpl.odometry, slot, idx);
+      this.addRoute(odomTopic, (msg, nowMs) => {
+        const px =
+          extractNumberByPath(msg, fp.posX) ??
+          extractNumberByPath(msg, 'pose.position.x');
+        const py =
+          extractNumberByPath(msg, fp.posY) ??
+          extractNumberByPath(msg, 'pose.position.y');
+        const pz =
+          extractNumberByPath(msg, fp.posZ) ??
+          extractNumberByPath(msg, 'pose.position.z');
+        if (px === undefined || py === undefined || pz === undefined) return;
+
+        const vx = extractNumberByPath(msg, fp.velX) ?? 0;
+        const vy = extractNumberByPath(msg, fp.velY) ?? 0;
+        const vz = extractNumberByPath(msg, fp.velZ) ?? 0;
+
+        const qx =
+          extractNumberByPath(msg, fp.quatX) ??
+          extractNumberByPath(msg, 'pose.orientation.x');
+        const qy =
+          extractNumberByPath(msg, fp.quatY) ??
+          extractNumberByPath(msg, 'pose.orientation.y');
+        const qz =
+          extractNumberByPath(msg, fp.quatZ) ??
+          extractNumberByPath(msg, 'pose.orientation.z');
+        const qw =
+          extractNumberByPath(msg, fp.quatW) ??
+          extractNumberByPath(msg, 'pose.orientation.w');
+
+        const yawDeg =
+          qx !== undefined &&
+          qy !== undefined &&
+          qz !== undefined &&
+          qw !== undefined
+            ? quaternionToYawDeg(qx, qy, qz, qw)
+            : null;
+
+        telemetryBuffer.updateOdometry(
+          slot.id,
+          { x: px, y: py, z: pz },
+          { x: vx, y: vy, z: vz },
+          yawDeg,
+          nowMs
+        );
+      });
+
+      const targetTopic = resolveTopicTemplate(tpl.targetPose, slot, idx);
+      this.addRoute(targetTopic, (msg) => {
+        const tx =
+          extractNumberByPath(msg, fp.targetX) ??
+          extractNumberByPath(msg, 'pose.pose.position.x') ??
+          extractNumberByPath(msg, 'pose.position.x');
+        const ty =
+          extractNumberByPath(msg, fp.targetY) ??
+          extractNumberByPath(msg, 'pose.pose.position.y') ??
+          extractNumberByPath(msg, 'pose.position.y');
+        const tz =
+          extractNumberByPath(msg, fp.targetZ) ??
+          extractNumberByPath(msg, 'pose.pose.position.z') ??
+          extractNumberByPath(msg, 'pose.position.z');
+        if (tx === undefined || ty === undefined || tz === undefined) return;
+
+        const qx =
+          extractNumberByPath(msg, fp.targetQuatX) ??
+          extractNumberByPath(msg, 'pose.pose.orientation.x');
+        const qy =
+          extractNumberByPath(msg, fp.targetQuatY) ??
+          extractNumberByPath(msg, 'pose.pose.orientation.y');
+        const qz =
+          extractNumberByPath(msg, fp.targetQuatZ) ??
+          extractNumberByPath(msg, 'pose.pose.orientation.z');
+        const qw =
+          extractNumberByPath(msg, fp.targetQuatW) ??
+          extractNumberByPath(msg, 'pose.pose.orientation.w');
+        const yawDeg =
+          qx !== undefined &&
+          qy !== undefined &&
+          qz !== undefined &&
+          qw !== undefined
+            ? quaternionToYawDeg(qx, qy, qz, qw)
+            : null;
+
+        telemetryBuffer.updateTargetPose(slot.id, { x: tx, y: ty, z: tz }, yawDeg);
+      });
+
+      const cmdVelTopic = resolveTopicTemplate(tpl.cmdVel, slot, idx);
+      this.addRoute(cmdVelTopic, (msg) => {
+        const lx = extractNumberByPath(msg, fp.cmdLinearX) ?? 0;
+        const ly = extractNumberByPath(msg, fp.cmdLinearY) ?? 0;
+        const lz = extractNumberByPath(msg, fp.cmdLinearZ) ?? 0;
+        const az = extractNumberByPath(msg, fp.cmdAngularZ) ?? 0;
+        telemetryBuffer.updateCmdVel(slot.id, { x: lx, y: ly, z: lz }, az);
+      });
+
+      const rcTopic = resolveTopicTemplate(tpl.rcCommand, slot, idx);
+      this.addRoute(rcTopic, (msg, nowMs) => {
+        const arr = extractByFieldPath(msg, fp.rcArrayPath);
+        if (Array.isArray(arr) && arr.length >= 4) {
+          const roll = Number(arr[0]) || 1500;
+          const pitch = Number(arr[1]) || 1500;
+          const throttle = Number(arr[2]) || 1000;
+          const yaw = Number(arr[3]) || 1500;
+          telemetryBuffer.updateRcPwm(slot.id, { roll, pitch, throttle, yaw });
+          if (arr.length >= 8) {
+            const aux4 = Number(arr[7]) || 1000;
+            telemetryBuffer.updateArmed(slot.id, aux4 >= 1400, nowMs);
+          }
+          return;
+        }
+        const roll = extractNumberByPath(msg, fp.rcRoll);
+        const pitch = extractNumberByPath(msg, fp.rcPitch);
+        const throttle = extractNumberByPath(msg, fp.rcThrottle);
+        const yaw = extractNumberByPath(msg, fp.rcYaw);
+        if (
+          roll !== undefined &&
+          pitch !== undefined &&
+          throttle !== undefined &&
+          yaw !== undefined
+        ) {
+          telemetryBuffer.updateRcPwm(slot.id, { roll, pitch, throttle, yaw });
+        }
+      });
+
+      const batteryTopic = resolveTopicTemplate(tpl.battery, slot, idx);
+      this.addRoute(batteryTopic, (msg) => {
+        const voltage = extractNumberByPath(msg, fp.batteryVoltage);
+        if (voltage !== undefined) {
+          // Pluto SensorMsg sometimes reports decivolts or volts; normalize >10 as decivolts
+          const normV = voltage > 15 ? voltage * 0.1 : voltage;
+          telemetryBuffer.updateBattery(slot.id, normV);
+        }
+        const sensorYaw = extractNumberByPath(msg, fp.sensorYawDeg);
+        if (sensorYaw !== undefined) {
+          const d = telemetryBuffer.drones.get(slot.id);
+          if (d) d.yawDeg = sensorYaw;
+        }
+      });
+
+      const armedTopic = resolveTopicTemplate(tpl.armed, slot, idx);
+      this.addRoute(armedTopic, (msg, nowMs) => {
+        const raw = extractByFieldPath(msg, fp.armedBool);
+        if (typeof raw === 'boolean') {
+          telemetryBuffer.updateArmed(slot.id, raw, nowMs);
+        } else if (typeof raw === 'number') {
+          telemetryBuffer.updateArmed(slot.id, raw > 0, nowMs);
+        }
+      });
+    });
+
+    const fsmTopic = resolveTopicTemplate(tpl.fsmState);
+    this.addRoute(fsmTopic, (msg) => {
+      const textVal = extractByFieldPath(msg, fp.fsmStateText);
+      if (typeof textVal === 'string' && textVal.trim()) {
+        telemetryBuffer.rawFsmState = textVal;
+        const stage = normalizeFsmStage(textVal);
+        if (stage && this.onFsmStageDetected) {
+          this.onFsmStageDetected(stage, textVal);
+        }
+      }
+    });
+
+    const originTopic = resolveTopicTemplate(tpl.originLocked);
+    this.addRoute(originTopic, (msg) => {
+      const val = extractByFieldPath(msg, 'data');
+      if (typeof val === 'boolean') {
+        telemetryBuffer.originTagLocked = val;
+      }
+    });
+  }
+
+  public ingestEnvelope(
+    envelope: WsMessageEnvelope,
+    nowMs: number,
+    inspectorPaused = false
+  ): void {
+    telemetryBuffer.recordRawTopicMessage(
+      envelope.topic,
+      envelope.type,
+      envelope.msg,
+      nowMs,
+      inspectorPaused
+    );
+    const handlers = this.routes.get(envelope.topic);
+    if (!handlers) return;
+    for (const fn of handlers) {
+      fn(envelope.msg, nowMs);
+    }
+  }
+}

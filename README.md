@@ -1,217 +1,161 @@
-# DronaAv – Pluto ROS 2 Integration
+# Multi-Drone Swarm ROS 2 Control & Ground Control Station
 
-ROS 2 interface for the Drona Aviation Pluto quadrotor running MagisV2 firmware. The repository provides Wi-Fi configuration, MSP communication, telemetry decoding, ROS 2 command interfaces, and keyboard-control nodes.
+End-to-end ROS 2 workspace for multi-drone autonomous swarm formations, cascaded offboard attitude/thrust control on MagisV2 nano-quadrotors, and an offline-first **Two-Lane Localhost Ground Control Station (GCS)** with 3D/2D real-time telemetry visualization and overhead ArUco MJPEG video streaming.
 
-The integration is split between the ROS 2 computer-side software and the flight controller:
+---
 
-- **ROS 2 side:** connects to the drone over Wi-Fi, exchanges MSP packets, exposes command and service interfaces, and provides keyboard-control nodes.
-- **MagisV2 side:** reads the incoming RC channels, estimates the drone's attitude, runs the flight-control and motor-mixing loops, and applies firmware safety logic.
+## System Overview
 
-For the detailed data paths and control responsibilities, see:
-- [System architecture](docs/system_architecture.md)
-- [Drone communication and control](docs/drone_communication_and_control.md)
+The repository integrates four cooperative subsystems:
 
-## Repository structure
+1. **Ground Control Station (`src/ground_control`)** — Two-lane localhost ROS 2 bridge (`websocket_server` on `127.0.0.1:8765` for high-rate JSON telemetry & allowlisted commands/services + `video_server` on `127.0.0.1:8080` for lazy-subscribed `24–30 FPS` MJPEG camera streaming) paired with a 100% offline-bundled **Vite + React + TypeScript + Three.js** web portal (`web_portal/`).
+2. **Swarm Formations (Single Active Mode)** — Supports executing and validating one active formation at a time across $N = 1\text{--}10$ drones:
+   - **Task 1 — Line Formation with Wave Effect:** Collinear alignment along the $X$ or $Y$ axis executing a phase-shifted vertical ($Z$-axis) traveling sine wave while holding horizontal $(X, Y)$ slots.
+   - **Task 2 — Circular Formation with Wave Effect:** Equispaced circular orbit at radius $R$ and angular rate $\omega_{\text{rot}}$ combined with a decoupled vertical traveling wave at rate $\omega_{\text{wave}}$.
+3. **Cascaded Offboard Trajectory Controller (`src/pluto_trajectory_controller`)** — Per-drone `50 Hz` outer-loop Position PI + inner-loop Velocity PID + nonlinear 3D thrust-vectoring inversion outputting MagisV2 `1000–2000 us` RC PWM channels, with topic/service arming and sensor-timeout watchdogs.
+4. **MagisV2 MSP Hardware Stack (`src/pluto_ros2_package`)** — Custom ROS 2 interfaces (`custom_msgs`), TCP MultiWii Serial Protocol (MSP) socket bridge (`plutodrone`), telemetry service server, and manual keyboard override utilities (`plutoserver`).
+
+---
+
+## Documentation Index
+
+- **[Swarm GCS Detailed Technical Specification & Architecture](docs/swarm_gcs_documentation.md)** — Complete requirements, explicit assumptions, two-lane backend wire protocols, 4-layer frontend architecture, kinematic/accuracy/pre-flight equations, safety watchdogs, CSV schema, and deployment runbooks.
+- **[Ground Control Package Quick-Start](src/ground_control/README.md)** — Node parameters, HTTP/WebSocket endpoints, runtime topic remapping, and frontend build scripts.
+- **[MagisV2 MSP System Architecture](docs/system_architecture.md)** — Flight controller MSP packet lifecycle and ROS 2 node responsibilities.
+- **[Drone Communication & Control](docs/drone_communication_and_control.md)** — RC channel scaling, MSP command frames, and manual/autopilot interfaces.
+- **[Four-Drone Hardware Configuration](docs/four_drone_configuration.md)** — Multi-drone Wi-Fi IP setup and per-drone `/d1..d4` ROS 2 namespaces.
+
+---
+
+## Repository Structure
 
 ```text
-DronaAv/
+.
 ├── README.md
 ├── docs/
-│   ├── system_architecture.md
-│   └── drone_communication_and_control.md
+│   ├── swarm_gcs_documentation.md        # Comprehensive GCS requirements, assumptions & specs
+│   ├── system_architecture.md            # MagisV2 MSP <-> ROS 2 data flow
+│   ├── drone_communication_and_control.md
+│   └── four_drone_configuration.md
 └── src/
-    ├── drone_sim/
+    ├── ground_control/                   # Two-lane ROS 2 GCS backend + offline web portal
+    │   ├── ground_control/
+    │   │   ├── websocket_server.py       # 127.0.0.1:8765 JSON telemetry & command/service bridge
+    │   │   └── video_server.py           # 127.0.0.1:8080 lazy-subscribed 24-30 FPS MJPEG server
+    │   ├── launch/
+    │   │   └── ground_control.launch.py  # Unified launch for WebSocket + MJPEG bridges
+    │   └── web_portal/                   # Offline Vite + React + TS + Three.js GCS portal
+    │       ├── src/config/               # Presets, TopicConfig templates & JSON field extractors
+    │       ├── src/services/             # WS client, TopicAdapter, 30 Hz Mock Sim, FlightRecorder
+    │       ├── src/store/                # Mutable ring buffers, Zustand UI store & analytics
+    │       └── src/components/           # Light-studio 3D/2D views, Camera, Pre-Flight & Fleet UI
+    ├── pluto_trajectory_controller/      # 50 Hz cascaded PID -> MagisV2 RC PWM controller
     └── pluto_ros2_package/
-        ├── custom_msgs/
-        │   ├── msg/
-        │   │   ├── PlutoMsg.msg
-        │   │   └── PlutoMsgAP.msg
-        │   │
-        │   └── srv/
-        │       └── PlutoPilot.srv
-        ├── plutodrone/
-        │   └── plutodrone/
-        │       ├── Common.py
-        │       ├── Communication.py
-        │       ├── Protocol.py
-        │       ├── PlutoNode.py
-        │       └── pluto_config_wifi.py
-        └── plutoserver/
-            ├── launch/
-            │   └── drone_comb.launch.py
-            └── plutoserver/
-                ├── PlutoServer.py
-                ├── key_command.py
-                ├── key_handling.py
-                ├── readInput.py
-                └── RequestData.py
+        ├── custom_msgs/                  # PlutoMsg, PlutoMsgAP, SensorMsg, PlutoPilot.srv
+        ├── plutodrone/                   # TCP port 23 MSP client & Wi-Fi STA configurator
+        └── plutoserver/                  # Telemetry service server & keyboard override nodes
 ```
 
-### ROS 2 packages
+### ROS 2 Packages
 
-| Package | Purpose |
-|---|---|
-| `custom_msgs` | Defines the Pluto command messages and `PlutoPilot` service. |
-| `plutodrone` | Implements the drone connection, MSP packet handling, telemetry decoding, and RC command transmission. |
-| `plutoserver` | Provides the `pluto_service` server and keyboard-control nodes. |
-| `drone_sim` | Contains the simulation package, models, worlds, and launch resources. |
+| Package | Build Type | Primary Executables / Artifacts | Purpose |
+|---|---|---|---|
+| `ground_control` | `ament_python` | `websocket_server`, `video_server`, `ground_control.launch.py` | Localhost JSON WebSocket telemetry/command bridge, MJPEG camera server, and offline web portal. |
+| `pluto_trajectory_controller` | `ament_python` | `trajectory_controller`, `controller.launch.py` | Cascaded 3D position/velocity PID controller outputting MagisV2 ANGLE-mode RC PWM. |
+| `custom_msgs` | `ament_cmake` | `PlutoMsg`, `PlutoMsgAP`, `SensorMsg`, `PlutoPilot.srv` | Message and service definitions for MagisV2 nano-drone telemetry and actuation. |
+| `plutodrone` | `ament_python` | `plutonode`, `pluto_config_wifi`, `plutodrone.launch.py` | Per-drone TCP MSP socket driver and Wi-Fi station-mode provisioning utility. |
+| `plutoserver` | `ament_python` | `plutoserver`, `key_command`, `key_handling` | Telemetry service endpoint and single-drone keyboard test utilities. |
 
-## 1. PC setup
+---
 
-The current workspace targets **Ubuntu with ROS 2 Jazzy** and Python 3.
+## Quick Start
 
-Install ROS 2 Jazzy by following the official [ROS 2 Jazzy installation guide](https://docs.ros.org/en/jazzy/Installation.html).
+### 1. Prerequisites
 
-Source ROS 2:
-
-```bash
-source /opt/ros/jazzy/setup.bash
-```
-
-Install the common build and dependency tools:
+- **OS & ROS 2:** Ubuntu 24.04 with **ROS 2 Jazzy** (Python 3.12) or Ubuntu 22.04 with **ROS 2 Humble** (Python 3.10).
+- **Python packages:** `python3-colcon-common-extensions`, `python3-rosdep`, `python3-opencv`, `python3-numpy`, `python3-websockets`.
+- **Frontend toolchain:** Node.js `>= 18.19` and `npm >= 9` (required only to build or run `web_portal/`; zero internet access is needed at runtime once installed/built).
 
 ```bash
 sudo apt update
-sudo apt install -y git python3-pip python3-colcon-common-extensions python3-rosdep
+sudo apt install -y \
+  python3-colcon-common-extensions \
+  python3-rosdep \
+  python3-opencv \
+  python3-numpy \
+  python3-websockets
 ```
 
-Initialize rosdep if it has not already been initialized:
+### 2. Build the ROS 2 Workspace
+
+From the repository root:
 
 ```bash
-sudo rosdep init
-rosdep update
-```
-
-If `rosdep init` reports that it has already been initialized, continue with `rosdep update`.
-
-## 2. Clone the repository
-
-Create a workspace and clone the hardware branch:
-
-```bash
-mkdir -p ~/DronaAv_ws/src
-cd ~/DronaAv_ws/src
-git clone -b pluto_hardware https://github.com/robotics-iitrpr/DronaAv.git
-```
-
-The resulting layout is:
-
-```text
-~/DronaAv_ws/
-└── src/
-    └── DronaAv/
-```
-
-## 3. Install dependencies and build
-
-Run these commands from the workspace root:
-
-```bash
-cd ~/DronaAv_ws
-source /opt/ros/jazzy/setup.bash
+source /opt/ros/jazzy/setup.bash   # or /opt/ros/humble/setup.bash
 rosdep install --from-paths src --ignore-src -r -y
 colcon build --symlink-install
 source install/setup.bash
 ```
 
-To source ROS 2 and this workspace automatically in new terminals, add the following lines to `~/.bashrc`:
+To build only the Ground Control ROS 2 package:
+
+```bash
+colcon build --symlink-install --packages-select ground_control
+source install/setup.bash
+```
+
+### 3. Launch the Ground Control Station (Backend + Web Portal)
+
+**Terminal 1 — ROS 2 Two-Lane Backend (`127.0.0.1:8765` + `127.0.0.1:8080`):**
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-source ~/DronaAv_ws/install/setup.bash
+source install/setup.bash
+ros2 launch ground_control ground_control.launch.py
 ```
 
-Then reload the shell configuration:
+**Terminal 2 — GCS Web Portal (Development Server or Offline Production Bundle):**
 
 ```bash
-source ~/.bashrc
+cd src/ground_control/web_portal
+npm install
+
+# Option A: Interactive Vite dev server (http://127.0.0.1:5173)
+npm run dev
+
+# Option B: Self-contained offline static bundle in dist/ (http://127.0.0.1:4173)
+npm run build
+npm run preview
 ```
 
-## 4. Configure the Pluto Wi-Fi connection
+> **Offline & Mock Simulation Ready:** Opening the portal starts in **MOCK MODE** (`30 Hz` synthetic swarm telemetry + simulated `10 ft` overhead ArUco camera + interactive Drift, Proximity, and Localization Loss fault injectors) so every formation, pre-flight check, and safety workflow can be tested without hardware. Toggle **LIVE WS** in the top bar to switch immediately to live ROS 2 streams.
 
-The Pluto can be configured to join an external Wi-Fi network so that the computer and drone communicate over the same network.
+### 4. Launch Four-Drone Hardware Stack (Optional Physical Flight)
 
-1. Connect the computer to the Pluto's Wi-Fi access point.
-2. Run the Wi-Fi configuration utility:
-
-   ```bash
-   ros2 run plutodrone pluto_config_wifi
-   ```
-
-3. Enter the external Wi-Fi network details when prompted.
-4. Connect the computer to that same external Wi-Fi network.
-5. Find the IP address assigned to the Pluto by the router. The address may change when DHCP assigns a new lease.
-6. Update the drone IP address in:
-
-   ```text
-   src/pluto_ros2_package/plutodrone/plutodrone/Common.py
-   ```
-
-7. Verify that the configured address is reachable:
-
-   ```bash
-   ping <PLUTO_IP_ADDRESS>
-   ```
-
-The current communication configuration uses TCP port `23`. Confirm the IP address and port in `Common.py` before running the nodes. Do not assume that a previously used IP address will remain valid on a different router or after reconnecting.
-
-## 5. Run the ROS 2 nodes
-
-Open terminals with the ROS 2 and workspace environments sourced.
-
-**Terminal 1 – drone interface:**
+1. Provision each drone onto the local Wi-Fi router in station (STA) mode using `ros2 run plutodrone pluto_config_wifi` and verify reachability (`ping <DRONE_IP>` on TCP port `23`).
+2. Start per-drone MSP bridges, telemetry servers, and trajectory controllers:
 
 ```bash
-ros2 run plutodrone plutonode
+# Terminal 3: Pluto MSP nodes
+ros2 launch plutodrone plutodrone.launch.py \
+  drone1_ip_address:=192.168.1.101 \
+  drone2_ip_address:=192.168.1.102 \
+  drone3_ip_address:=192.168.1.103 \
+  drone4_ip_address:=192.168.1.104
+
+# Terminal 4: Telemetry servers
+ros2 launch plutoserver plutoserver.launch.py
+
+# Terminal 5: Offboard cascaded trajectory controllers
+ros2 launch pluto_trajectory_controller controller.launch.py
 ```
 
-This node opens the network connection to the Pluto, receives MSP telemetry, and sends RC channel commands.
+3. In the GCS Web Portal, open **Config** → select **Hardware — Pluto 1.2 Offboard**, open **Pre-Flight** to verify `PASS` across all five dry-run & live readiness gates, and execute **ARM SWARM**.
 
-**Terminal 2 – Pluto service server:**
+---
 
-```bash
-ros2 run plutoserver plutoserver
-```
+## Safety Guidelines
 
-This starts the `pluto_service` server. It receives telemetry requests from `plutonode` and logs the received values. The current server implementation returns a fixed `rc_aux1` value of `1800`; it is not currently a complete autonomous command-generation service.
-
-**Terminal 3 – keyboard control:**
-
-```bash
-ros2 launch plutoserver drone_comb.launch.py
-```
-
-The launch file is intended to start the keyboard command and keyboard handling nodes. In the source currently documented, `generate_launch_description()` builds the launch description but does not return it; add `return ld` at the end of that function before relying on this launch command.
-
-## 6. ROS 2 command interfaces
-
-The main command topics are:
-
-| Interface | Type | Role |
-|---|---|---|
-| `/drone_command` | `custom_msgs/msg/PlutoMsg` | Manual RC channels, auxiliary channels, command type, trim values, and autopilot flag. |
-| `/drone_ap_command` | `custom_msgs/msg/PlutoMsgAP` | Four-channel autopilot RC command input. |
-| `pluto_service` | `custom_msgs/srv/PlutoPilot` | Carries decoded telemetry to the service server and returns eight RC/auxiliary response fields. |
-
-The exact message fields and data flow are described in [Drone communication and control](docs/drone_communication_and_control.md).
-
-## 7. Troubleshooting checks
-
-- **Package or executable not found:** source both ROS 2 Jazzy and the workspace, then rebuild if necessary.
-- **Drone connection fails:** check that the computer and Pluto are on the same network, confirm the Pluto IP in `Common.py`, and test reachability with `ping`.
-- **Connection works intermittently:** check whether the router has changed the Pluto's DHCP address. Consider a DHCP reservation on the router if a stable address is required.
-- **Build fails:** run `rosdep install` from the workspace root and inspect the first package-specific build error.
-- **No telemetry or commands:** confirm that the drone interface node is running and that the network connection is established.
-
-## 8. Safety
-
-- Remove the propellers during initial connection checks, software tests, and bench debugging.
-- Verify the drone IP address and network before starting the interface.
-- Keep the drone disarmed while checking command and telemetry paths.
-- Test flight commands in a clear, controlled area and maintain a safe distance.
-- MagisV2 contains its own flight-control and safety logic. Do not assume that a ROS 2 command overrides firmware protections.
-
-## References
-
-- [ROS 2 Jazzy documentation](https://docs.ros.org/en/jazzy/)
-- [Drona Aviation ROS package / Pluto resources](https://github.com/DronaAviation)
+- **Propellers Off on Bench:** Always remove propellers when testing Wi-Fi connectivity, topic mappings, arming latches, or controller gains.
+- **Verify Remote E-Stop Allowlist:** Before arming in `LIVE WS` mode, confirm that no E-Stop warning banner is shown and that `/swarm/emergency_stop` (and per-drone disarm endpoints) show `PUBLISHABLE` in the **Topics** drawer.
+- **Respect Overhead Camera Frustum & Floor Bounds:** Keep base altitude and wave amplitude within the validated `10 ft` (`3.05 m`) overhead camera frustum and above the `0.30 m` ground-effect floor using the **Pre-Flight** validator.

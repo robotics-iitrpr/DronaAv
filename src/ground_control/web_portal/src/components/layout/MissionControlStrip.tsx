@@ -1,0 +1,233 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Compass,
+  Flame,
+  Lock,
+  PauseCircle,
+  Play,
+  PlayCircle,
+  Power,
+  Radar,
+  ShieldCheck,
+  WifiOff,
+} from 'lucide-react';
+import { useSwarmStore } from '../../store/swarmStore';
+import type { CommandActionKey } from '../../types/swarm';
+
+export const MissionControlStrip: React.FC = () => {
+  const sourceMode = useSwarmStore((s) => s.sourceMode);
+  const wsConnected = useSwarmStore((s) => s.wsConnected);
+  const fsmStage = useSwarmStore((s) => s.fsmStage);
+  const hoverFrozen = useSwarmStore((s) => s.hoverFrozen);
+  const drones = useSwarmStore((s) => s.drones);
+  const commands = useSwarmStore((s) => s.topicConfig.commands);
+  const discoveredTopics = useSwarmStore((s) => s.discoveredTopics);
+  const discoveredServices = useSwarmStore((s) => s.discoveredServices);
+
+  const executeCommand = useSwarmStore((s) => s.executeCommand);
+  const injectMockDriftSpike = useSwarmStore((s) => s.injectMockDriftSpike);
+  const triggerMockProximityBreach = useSwarmStore(
+    (s) => s.triggerMockProximityBreach
+  );
+  const simulateMockLocLoss = useSwarmStore((s) => s.simulateMockLocLoss);
+
+  const [armConfirmPending, setArmConfirmPending] = useState(false);
+
+  const anyArmed = drones.some((d) => d.armed);
+
+  useEffect(() => {
+    if (!armConfirmPending) return;
+    const timer = window.setTimeout(() => setArmConfirmPending(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [armConfirmPending]);
+
+  const isCommandPublishable = (key: CommandActionKey): boolean => {
+    if (sourceMode === 'mock') return true;
+    if (!wsConnected) return false;
+    const binding = commands[key];
+    if (binding.transport === 'service') {
+      return discoveredServices.some(
+        (s) => s.name === binding.targetTemplate && s.callable
+      );
+    }
+    return discoveredTopics.some(
+      (t) => t.name === binding.targetTemplate && t.publishable
+    );
+  };
+
+  const handleGuardedArmToggle = () => {
+    if (!armConfirmPending) {
+      setArmConfirmPending(true);
+      return;
+    }
+    setArmConfirmPending(false);
+    void executeCommand(anyArmed ? 'disarm' : 'arm');
+  };
+
+  const missionButtons: {
+    key: CommandActionKey;
+    label: string;
+    icon: React.ReactNode;
+    recommended: boolean;
+  }[] = [
+    {
+      key: 'takeoff',
+      label: 'Takeoff',
+      icon: <ArrowUpFromLine className="h-3.5 w-3.5" />,
+      recommended: fsmStage === 'WAITING_ODOM' && anyArmed,
+    },
+    {
+      key: 'align',
+      label: 'Align',
+      icon: <Compass className="h-3.5 w-3.5" />,
+      recommended: fsmStage === 'TAKEOFF',
+    },
+    {
+      key: 'start_wave',
+      label: 'Start Wave',
+      icon: <Play className="h-3.5 w-3.5" />,
+      recommended: fsmStage === 'ALIGN',
+    },
+    {
+      key: 'land',
+      label: 'Land',
+      icon: <ArrowDownToLine className="h-3.5 w-3.5" />,
+      recommended: fsmStage === 'WAVE',
+    },
+  ];
+
+  return (
+    <section className="mx-auto max-w-[1920px] px-3.5 pt-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#D6E6F7] bg-white px-3.5 py-2 shadow-studio">
+        {/* Tier 1 + 2: Guarded Arming + Mission Execution + Soft Safety Hold */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Guarded 2-Step Global ARM / DISARM */}
+          <button
+            type="button"
+            onClick={handleGuardedArmToggle}
+            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+              armConfirmPending
+                ? 'border-amber-400 bg-amber-500 text-white shadow-sm animate-pulse'
+                : anyArmed
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  : 'border-[#CBDCEB] bg-[#F1F6FC] text-[#0F172A] hover:bg-[#E4EFFB]'
+            }`}
+          >
+            {anyArmed ? (
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+            ) : (
+              <Power className="h-3.5 w-3.5 text-[#0284C7]" />
+            )}
+            <span>
+              {armConfirmPending
+                ? anyArmed
+                  ? 'Confirm DISARM? (3s)'
+                  : 'Confirm ARM? (3s)'
+                : anyArmed
+                  ? 'ARMED — Click to Disarm'
+                  : 'ARM SWARM'}
+            </span>
+          </button>
+
+          <div className="h-5 w-px bg-[#D6E6F7]" />
+
+          {/* Mission Stage Buttons */}
+          {missionButtons.map((btn) => {
+            const available = isCommandPublishable(btn.key);
+            const binding = commands[btn.key];
+            return (
+              <button
+                key={btn.key}
+                type="button"
+                onClick={() => void executeCommand(btn.key)}
+                title={
+                  available
+                    ? `Dispatch ${binding.label} (${binding.targetTemplate})`
+                    : `Endpoint ${binding.targetTemplate} not yet allowlisted/connected`
+                }
+                className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                  btn.recommended
+                    ? 'border-[#0284C7] bg-[#0284C7] text-white shadow-sm hover:bg-[#0369A1]'
+                    : 'border-[#D6E6F7] bg-[#F8FBFF] text-[#0F172A] hover:bg-[#EBF4FF]'
+                }`}
+              >
+                {btn.icon}
+                <span>{btn.label}</span>
+                {!available && (
+                  <Lock className="h-3 w-3 text-slate-400" />
+                )}
+              </button>
+            );
+          })}
+
+          <div className="h-5 w-px bg-[#D6E6F7]" />
+
+          {/* Soft Safety Hold: Hover / Freeze */}
+          <button
+            type="button"
+            onClick={() => void executeCommand('hover_freeze')}
+            title="Freeze orbital & wave phase progression safely in-place without mutual downwash"
+            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+              hoverFrozen
+                ? 'border-amber-500 bg-amber-500 text-white shadow-sm'
+                : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+            }`}
+          >
+            {hoverFrozen ? (
+              <PlayCircle className="h-3.5 w-3.5" />
+            ) : (
+              <PauseCircle className="h-3.5 w-3.5 text-amber-600" />
+            )}
+            <span>
+              {hoverFrozen ? 'Resume Wave (Frozen)' : 'Hover / Freeze'}
+            </span>
+          </button>
+        </div>
+
+        {/* Tier 3: Mock Mode Fault Injectors (ONLY visible in Mock Mode) */}
+        {sourceMode === 'mock' ? (
+          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1">
+            <span className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-amber-800 pr-1">
+              <Flame className="h-3.5 w-3.5 text-amber-600" />
+              Fault Demos:
+            </span>
+            <button
+              type="button"
+              onClick={injectMockDriftSpike}
+              className="flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-amber-100 transition"
+            >
+              <AlertTriangle className="h-3 w-3 text-amber-600" />
+              Inject Drift Spike
+            </button>
+            <button
+              type="button"
+              onClick={triggerMockProximityBreach}
+              className="flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 transition"
+            >
+              <Radar className="h-3 w-3 text-rose-600" />
+              Trigger Proximity Breach
+            </button>
+            <button
+              type="button"
+              onClick={simulateMockLocLoss}
+              className="flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 transition"
+            >
+              <WifiOff className="h-3 w-3 text-rose-600" />
+              Simulate Loc Loss
+            </button>
+          </div>
+        ) : (
+          <div className="text-[11px] font-medium text-[#475569]">
+            Profile:{' '}
+            <span className="font-mono font-semibold text-[#0F172A]">
+              {drones.length} Drones Mapped
+            </span>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};

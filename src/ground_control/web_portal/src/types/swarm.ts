@@ -1,0 +1,366 @@
+export type DataSourceMode = 'mock' | 'live';
+
+export type SwarmTaskMode = 'line_wave' | 'circle_wave';
+
+export type VizTabMode = '3d' | '2d';
+
+export type LineProjectionPlane = 'XZ' | 'YZ';
+
+export type FsmStage = 'WAITING_ODOM' | 'TAKEOFF' | 'ALIGN' | 'WAVE' | 'LAND';
+
+export type ProfileId =
+  | 'sim_circular_x3'
+  | 'sim_aruco_line'
+  | 'hardware_pluto'
+  | 'custom';
+
+export type CommandActionKey =
+  | 'arm'
+  | 'disarm'
+  | 'takeoff'
+  | 'align'
+  | 'start_wave'
+  | 'hover_freeze'
+  | 'land'
+  | 'per_drone_disarm'
+  | 'estop';
+
+export type CommandTransport = 'topic' | 'service';
+
+export interface CommandBinding {
+  label: string;
+  transport: CommandTransport;
+  targetTemplate: string;
+  interfaceType: string;
+  payload: Record<string, unknown>;
+}
+
+export interface DroneSlotConfig {
+  id: string;
+  namespace: string;
+  arucoId: number;
+  label: string;
+  color: string;
+}
+
+export interface TelemetryTopicTemplates {
+  odometry: string;
+  targetPose: string;
+  cmdVel: string;
+  rcCommand: string;
+  battery: string;
+  armed: string;
+  fsmState: string;
+  originLocked: string;
+}
+
+export interface FieldPathMapping {
+  posX: string;
+  posY: string;
+  posZ: string;
+  velX: string;
+  velY: string;
+  velZ: string;
+  quatX: string;
+  quatY: string;
+  quatZ: string;
+  quatW: string;
+  targetX: string;
+  targetY: string;
+  targetZ: string;
+  targetQuatX: string;
+  targetQuatY: string;
+  targetQuatZ: string;
+  targetQuatW: string;
+  cmdLinearX: string;
+  cmdLinearY: string;
+  cmdLinearZ: string;
+  cmdAngularZ: string;
+  rcArrayPath: string;
+  rcRoll: string;
+  rcPitch: string;
+  rcThrottle: string;
+  rcYaw: string;
+  batteryVoltage: string;
+  sensorYawDeg: string;
+  armedBool: string;
+  fsmStateText: string;
+}
+
+export interface TopicConfig {
+  profileId: ProfileId;
+  wsUrl: string;
+  videoUrl: string;
+  defaultCameraTopic: string;
+  drones: DroneSlotConfig[];
+  telemetryTemplates: TelemetryTopicTemplates;
+  fieldPaths: FieldPathMapping;
+  commands: Record<CommandActionKey, CommandBinding>;
+}
+
+export interface WsTopicEntry {
+  name: string;
+  type: string;
+  publishable: boolean;
+  is_image?: boolean;
+}
+
+export interface WsServiceEntry {
+  name: string;
+  type: string;
+  callable: boolean;
+}
+
+export interface WsTopicsEnvelope {
+  op: 'topics';
+  topics: WsTopicEntry[];
+  services?: WsServiceEntry[];
+}
+
+export interface WsMessageEnvelope {
+  op: 'message';
+  topic: string;
+  type: string;
+  msg: Record<string, unknown>;
+}
+
+export interface WsPublishResultEnvelope {
+  op: 'publish_result';
+  ok: boolean;
+  topic: string;
+  id?: string;
+}
+
+export interface WsServiceResultEnvelope {
+  op: 'service_result';
+  ok: boolean;
+  service: string;
+  result: Record<string, unknown>;
+  id?: string;
+}
+
+export interface WsErrorEnvelope {
+  op: 'error';
+  error: string;
+  topic?: string;
+  service?: string;
+  id?: string;
+}
+
+export type WsIncomingEnvelope =
+  | WsTopicsEnvelope
+  | WsMessageEnvelope
+  | WsPublishResultEnvelope
+  | WsServiceResultEnvelope
+  | WsErrorEnvelope;
+
+export interface VideoTopicEntry {
+  name: string;
+  type: string;
+}
+
+export interface VideoHealthSnapshot {
+  ok: boolean;
+  status: string;
+  host: string;
+  port: number;
+  active_topic: string | null;
+  active_topics: string[];
+  measured_fps: number;
+  active_clients: number;
+  discovered_topic_count: number;
+}
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface RcPwmReadout {
+  roll: number;
+  pitch: number;
+  throttle: number;
+  yaw: number;
+}
+
+export interface DroneLiveSnapshot {
+  id: string;
+  namespace: string;
+  label: string;
+  arucoId: number;
+  color: string;
+  armed: boolean;
+  position: Vec3;
+  velocity: Vec3;
+  yawDeg: number;
+  targetPosition: Vec3;
+  targetYawDeg: number;
+  driftDelta: Vec3;
+  drift3dM: number;
+  cmdVel: Vec3;
+  cmdYawRate: number;
+  rcPwm: RcPwmReadout | null;
+  hasCmdFeedback: boolean;
+  batteryV: number;
+  batteryPct: number;
+  flightRemainingSec: number;
+  locHz: number;
+  lastOdomMs: number;
+  locLost: boolean;
+}
+
+export interface ProximityPairAlert {
+  droneA: string;
+  droneB: string;
+  labelA: string;
+  labelB: string;
+  posA: Vec3;
+  posB: Vec3;
+  distanceM: number;
+  breached: boolean;
+}
+
+export interface LineAccuracyMetrics {
+  collinearityErrorM: number;
+  spacingErrorM: number;
+  targetSpacingM: number;
+  perDroneDeltaZ: { droneId: string; label: string; color: string; dzM: number }[];
+}
+
+export interface CircleAccuracyMetrics {
+  meanRadialErrorM: number;
+  maxRadialErrorM: number;
+  angularSpacingErrorDeg: number;
+  phaseSyncPct: number;
+}
+
+export interface SwarmKpiSummary {
+  rmsDriftCm: number;
+  peakDriftCm: number;
+  minSeparationM: number;
+  closestPairLabel: string;
+  geofenceBreached: boolean;
+  fovBreached: boolean;
+  breachReason: string | null;
+  trackedCount: number;
+  totalDrones: number;
+  originTagLocked: boolean;
+  localizationUptimePct: number;
+  proximityPairs: ProximityPairAlert[];
+  lineMetrics: LineAccuracyMetrics;
+  circleMetrics: CircleAccuracyMetrics;
+}
+
+export interface FormationParams {
+  numDrones: number;
+  zBase: number;
+  amplitude: number;
+  tWave: number;
+  dSafe: number;
+  ceilingHeight: number;
+  cameraHfovDeg: number;
+  geofenceHalfX: number;
+  geofenceHalfY: number;
+  geofenceMaxZ: number;
+  minFloorZ: number;
+  totalCycles: number;
+  lineSpacing: number;
+  lineAxis: 'Y' | 'X';
+  circleRadius: number;
+  tRot: number;
+}
+
+export type ValidationSeverity = 'PASS' | 'WARN' | 'FAIL';
+
+export interface ValidationAssertion {
+  key: string;
+  title: string;
+  status: ValidationSeverity;
+  measuredValue: string;
+  limitText: string;
+  detail: string;
+}
+
+export interface PreFlightReport {
+  overall: ValidationSeverity;
+  assertions: ValidationAssertion[];
+  recommendedMinRadiusM: number;
+  crestVisibleWidthM: number;
+}
+
+export type EventCategory = 'ALERTS' | 'COMMANDS' | 'FSM';
+
+export type EventSeverity = 'info' | 'success' | 'warn' | 'error';
+
+export interface SystemEventLog {
+  id: string;
+  timestampMs: number;
+  timeFormatted: string;
+  category: EventCategory;
+  severity: EventSeverity;
+  title: string;
+  detail: string;
+}
+
+export interface OverlayVisibility {
+  expectedPath: boolean;
+  actualTrails: boolean;
+  driftTethers: boolean;
+  cameraFovCone: boolean;
+  geofenceBox: boolean;
+}
+
+export interface TopicRuntimeStats {
+  name: string;
+  type: string;
+  publishable: boolean;
+  isImage: boolean;
+  hz: number;
+  lastMessageMs: number;
+  lastPayload: Record<string, unknown> | null;
+}
+
+export interface FlightSampleRow {
+  tSec: number;
+  mode: SwarmTaskMode;
+  fsmStage: FsmStage;
+  droneId: string;
+  x: number;
+  y: number;
+  z: number;
+  tx: number;
+  ty: number;
+  tz: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  err3d: number;
+  yawDeg: number;
+  batteryV: number;
+  minSepM: number;
+  locOk: number;
+}
+
+export interface PostFlightSummary {
+  startedAtIso: string;
+  endedAtIso: string;
+  durationSec: number;
+  sampleCount: number;
+  droneCount: number;
+  mode: SwarmTaskMode;
+  rmsDriftCm: number;
+  peakDriftCm: number;
+  minSeparationM: number;
+  localizationUptimePct: number;
+  totalFaultAlerts: number;
+}
+
+export interface CommandBannerFeedback {
+  id: string;
+  isEStop: boolean;
+  ok: boolean;
+  title: string;
+  detail: string;
+  timestampMs: number;
+}
