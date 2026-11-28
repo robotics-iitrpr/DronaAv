@@ -1,103 +1,116 @@
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Int16
-from pynput import keyboard
 
-msg = """
-Control Your Drone!
----------------------------
-Moving around:
-   u    i    o
-   j    k    l
-   n    m    ,
+import tty
+import termios
+import select
 
-
-spacebar : arm or disarm
-w : increase height
-s : decrease height
-q : take off
-e : land
-a : yaw left
-d : yaw right
-t : auto pilot on/off
-Up arrow : go forward
-Down arrow : go backward
-Left arrow : go left
-Right arrow : go right
-
-CTRL+C to quit
-"""
 
 class KeyCommand(Node):
 
     def __init__(self):
         super().__init__('key_command')
+
         self.declare_parameter('drone_id', 1)
         self.drone_id = self.get_parameter('drone_id').value
+
         input_key_topic = f'/d{self.drone_id}_input_key'
         self.pub = self.create_publisher(Int16, input_key_topic, 1)
-        self.rate = self.create_rate(100)
-        self.msg_pub = 0
+
         self.keyboard_control = {
-            'Key.up': 10,
-            'Key.left': 30,
-            'Key.right': 40,
             'w': 50,
             's': 60,
-            'Key.space': 70,
+            ' ': 70,
             'r': 80,
             't': 90,
             'p': 100,
-            'Key.down': 110,
             'n': 120,
             'q': 130,
             'e': 140,
             'a': 150,
             'd': 160,
             '+': 15,
-            '1': 25,
-            '2': 30,
-            '3': 35,
-            '4': 45
+            'Key.up': 10,
+            'Key.down': 110,
+            'Key.left': 30,
+            'Key.right': 40,
         }
 
-    def on_press(self, key):
-        
-        try:
-            char = key.char
-            self.handle_key(char)
-        except AttributeError:
-            # self.get_logger().info(f"Pressed key: {key}")
-            self.handle_key(str(key))
+    def read_key(self, terminal):
 
-    def handle_key(self, key):
-        if key == 'Key.esc':
-            self.get_logger().info("Exiting...")
-            rclpy.shutdown()
-        elif key in self.keyboard_control:
-            self.msg_pub = self.keyboard_control[key]
-            # self.get_logger().info(f"Message: {self.msg_pub}")
-            self.pub.publish(Int16(data=self.msg_pub))
-        else:
-            self.msg_pub = 80
-            self.pub.publish(Int16(data=self.msg_pub))
+        key = terminal.read(1)
 
-    def getKey(self):
-        with keyboard.Listener(on_press=self.on_press) as listener:
-            listener.join()
+        if key == '\x1b':
+            if select.select([terminal], [], [], 0.05)[0]:
+                second = terminal.read(1)
+
+                if second == '[':
+                    third = terminal.read(1)
+
+                    return {
+                        'A': 'Key.up',
+                        'B': 'Key.down',
+                        'C': 'Key.right',
+                        'D': 'Key.left',
+                    }.get(third)
+
+            return None
+
+        return key
 
     def run(self):
-        self.get_logger().info("Running...")
-        while rclpy.ok():
-            self.getKey()  # get the key from keyboard
 
-        self.get_logger().info("KeyCommand node finished.")
+        try:
+            terminal = open('/dev/tty', 'r')
+        except OSError as e:
+            self.get_logger().error(f'Cannot access terminal: {e}')
+            return
+
+        fd = terminal.fileno()
+        old_settings = termios.tcgetattr(fd)
+
+        try:
+            tty.setraw(fd)
+
+            self.get_logger().info(
+                f'Controlling Drone {self.drone_id}. '
+                'Only this terminal receives keyboard input.'
+            )
+
+            while rclpy.ok():
+
+                key = self.read_key(terminal)
+
+                if key == '\x03':
+                    break
+
+                if key is None or key not in self.keyboard_control:
+                    continue
+
+                msg = Int16()
+                msg.data = self.keyboard_control[key]
+                self.pub.publish(msg)
+
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+            terminal.close()
 
 
 def main(args=None):
+
     rclpy.init(args=args)
-    key_command_node = KeyCommand()
-    key_command_node.run()
-    
+    node = KeyCommand()
+
+    try:
+        node.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
 if __name__ == '__main__':
     main()
