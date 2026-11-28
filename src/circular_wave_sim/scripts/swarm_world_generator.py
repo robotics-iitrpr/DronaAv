@@ -5,6 +5,8 @@ Dynamic N-Drone Gazebo World, ArUco Marker Model, and ROS-GZ Bridge Generator.
 Generates count-specific Pluto-scaled X3 quadrotor models (X3_1 .. X3_N, up to
 50 drones using DICT_4X4_50 markers), a Gazebo Harmonic world file, and a
 matching ros_gz_bridge YAML configuration when launching N != 4 drones.
+Preserves dual overlapping overhead cameras for N != 4 while using a single
+centered overhead camera exclusively for 4-drone mode.
 """
 
 import argparse
@@ -20,6 +22,65 @@ MARKER_SIZE = 0.095319
 MARKER_BACKING_SIZE = 0.102128
 MARKER_Z = 0.022128
 MARKER_CELL_Z = 0.022478
+
+
+def _camera_model_xml(name: str, sensor_name: str, x_pos: float, topic: str) -> str:
+    """Build SDF model XML for a downward-facing 10 ft (3.048 m) overhead camera."""
+    return f'''    <model name="{name}">
+      <static>true</static>
+      <pose>{x_pos:.2f} 0.0 3.048 0 1.57079632679 0</pose>
+      <link name="camera_link">
+        <visual name="camera_housing">
+          <geometry>
+            <box>
+              <size>0.06 0.10 0.10</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.15 0.15 0.15 1</ambient>
+            <diffuse>0.20 0.20 0.20 1</diffuse>
+          </material>
+        </visual>
+        <sensor name="{sensor_name}" type="camera">
+          <always_on>true</always_on>
+          <update_rate>30</update_rate>
+          <visualize>false</visualize>
+          <topic>{topic}</topic>
+          <camera>
+            <horizontal_fov>1.221730</horizontal_fov>
+            <image>
+              <width>1280</width>
+              <height>960</height>
+              <format>R8G8B8</format>
+            </image>
+            <clip>
+              <near>0.1</near>
+              <far>15.0</far>
+            </clip>
+            <noise>
+              <type>gaussian</type>
+              <mean>0.0</mean>
+              <stddev>0.005</stddev>
+            </noise>
+          </camera>
+        </sensor>
+      </link>
+    </model>'''
+
+
+def build_overhead_cameras_xml(count: int) -> str:
+    """Return single centered camera for N == 4, dual overlapping cameras for N != 4."""
+    if count == 4:
+        return (
+            '    <!-- Single Centered 10 ft (3.048 m) Overhead Ceiling Camera -->\n'
+            + _camera_model_xml('overhead_camera', 'overhead_sensor_1', 0.0, '/overhead_camera/image')
+        )
+    return (
+        '    <!-- Dual 10 ft (3.048 m) Overhead Ceiling Cameras for N != 4 -->\n'
+        + _camera_model_xml('overhead_camera', 'overhead_sensor_1', -0.30, '/overhead_camera/image')
+        + '\n\n'
+        + _camera_model_xml('overhead_camera_2', 'overhead_sensor_2', 0.30, '/overhead_camera_2/image')
+    )
 
 
 def generate_marker_visuals(marker_id: int, dictionary) -> str:
@@ -61,6 +122,8 @@ def compute_ccw_spawn_positions(count: int, min_spacing: float = 0.65):
     """Compute non-crossing CCW polygon ground spawns around (0, 0)."""
     if count == 1:
         return [(0.0, 0.0)]
+    if count == 4:
+        return [(0.42, -0.42), (0.42, 0.42), (-0.42, 0.42), (-0.42, -0.42)]
     radius = max(0.75, min_spacing / (2.0 * math.sin(math.pi / count)))
     return [
         (
@@ -102,7 +165,7 @@ def create_drone_model(template_sdf: Path, models_out: Path, idx: int, dictionar
 
 
 def create_bridge_yaml(count: int, out_yaml: Path) -> None:
-    """Write ros_gz_bridge YAML configuration for N drones and dual cameras."""
+    """Write ros_gz_bridge YAML configuration (single camera for N==4, dual for N!=4)."""
     entries = [
         '''- ros_topic_name: "/clock"
   gz_topic_name: "/clock"
@@ -114,18 +177,26 @@ def create_bridge_yaml(count: int, out_yaml: Path) -> None:
   ros_type_name: "sensor_msgs/msg/Image"
   gz_type_name: "gz.msgs.Image"
   direction: GZ_TO_ROS''',
-        '''- ros_topic_name: "/overhead_camera_2/image"
+    ]
+    if count != 4:
+        entries.append(
+            '''- ros_topic_name: "/overhead_camera_2/image"
   gz_topic_name: "/overhead_camera_2/image"
   ros_type_name: "sensor_msgs/msg/Image"
   gz_type_name: "gz.msgs.Image"
-  direction: GZ_TO_ROS''',
-    ]
+  direction: GZ_TO_ROS'''
+        )
     for i in range(1, count + 1):
         entries.extend([
             f'''- ros_topic_name: "/X3_{i}/gazebo/command/twist"
   gz_topic_name: "/X3_{i}/gazebo/command/twist"
   ros_type_name: "geometry_msgs/msg/Twist"
   gz_type_name: "gz.msgs.Twist"
+  direction: ROS_TO_GZ''',
+            f'''- ros_topic_name: "/X3_{i}/enable"
+  gz_topic_name: "/X3_{i}/enable"
+  ros_type_name: "std_msgs/msg/Bool"
+  gz_type_name: "gz.msgs.Boolean"
   direction: ROS_TO_GZ''',
             f'''- ros_topic_name: "/X3_{i}/odometry"
   gz_topic_name: "/model/X3_{i}/odometry"
@@ -169,7 +240,7 @@ def main() -> None:
         create_drone_model(args.model_template, models_dir, idx, dictionary)
 
     world_text = args.world_template.read_text()
-    includes = ['    <!-- Generated X3 swarm quadrotors -->']
+    includes = [build_overhead_cameras_xml(args.num_drones), '', '    <!-- Generated X3 swarm quadrotors -->']
     for i, (sx, sy) in enumerate(compute_ccw_spawn_positions(args.num_drones), start=1):
         includes.append(
             f'''    <include>
@@ -179,13 +250,13 @@ def main() -> None:
     </include>'''
         )
 
-    include_pattern = re.compile(
-        r'    <!-- Four independent X3 quadrotors.*?(?=\n  </world>)',
+    camera_and_drones_pattern = re.compile(
+        r'    <!-- (?:Single|Dual).*?(?=\n  </world>)',
         re.DOTALL,
     )
-    world_text, replaced = include_pattern.subn('\n'.join(includes), world_text, count=1)
+    world_text, replaced = camera_and_drones_pattern.subn('\n'.join(includes), world_text, count=1)
     if replaced != 1:
-        raise RuntimeError(f'Could not locate include block in {args.world_template}')
+        raise RuntimeError(f'Could not locate camera/include block in {args.world_template}')
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / 'swarm_world.sdf').write_text(world_text)

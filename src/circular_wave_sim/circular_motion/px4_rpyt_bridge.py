@@ -28,7 +28,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from geometry_msgs.msg import PoseStamped, Vector3Stamped
 from nav_msgs.msg import Odometry
-from std_msgs.msg import Empty, Float32
+from std_msgs.msg import Bool, Empty, Float32
 
 try:
     from px4_msgs.msg import OffboardControlMode, VehicleAttitudeSetpoint, VehicleCommand
@@ -159,6 +159,9 @@ class PX4RPYTBridge(Node):
 
         self.create_subscription(Empty, '/swarm/reset', self._reset_cb, 10)
         self.create_subscription(Empty, '/swarm/land', self._land_cb, 10)
+        self.create_subscription(Empty, '/swarm/emergency_stop', self._estop_cb, 10)
+        self.create_subscription(Bool, '/swarm/arm', self._arm_cb, 10)
+        self.disarmed_override: bool = False
         self.timer = self.create_timer(self.dt, self._tick)
 
         mode_str = 'native px4_msgs + ROS NED mirror' if HAS_PX4_MSGS else 'ROS NED/FRD mirror (px4_msgs not sourced)'
@@ -171,7 +174,31 @@ class PX4RPYTBridge(Node):
 
     def _reset_cb(self, _msg: Empty) -> None:
         self.att_sp_cache.clear()
+        self.disarmed_override = False
         self.cycles = 0
+
+    def _estop_cb(self, _msg: Empty) -> None:
+        self.disarmed_override = True
+        if HAS_PX4_MSGS:
+            for idx, ns in enumerate(self.namespaces):
+                sys_id = idx + 1 if (self.use_px4_ns and self.num_drones > 1) else 1
+                # PX4 force-disarm magic param2 = 21196.0
+                self._send_px4_cmd(
+                    ns, sys_id, VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 0.0, 21196.0
+                )
+
+    def _arm_cb(self, msg: Bool) -> None:
+        self.disarmed_override = not bool(msg.data)
+        if HAS_PX4_MSGS:
+            for idx, ns in enumerate(self.namespaces):
+                sys_id = idx + 1 if (self.use_px4_ns and self.num_drones > 1) else 1
+                self._send_px4_cmd(
+                    ns,
+                    sys_id,
+                    VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM,
+                    1.0 if msg.data else 0.0,
+                    0.0 if msg.data else 21196.0,
+                )
 
     def _land_cb(self, _msg: Empty) -> None:
         if HAS_PX4_MSGS:
@@ -220,8 +247,10 @@ class PX4RPYTBridge(Node):
             yaw_ned = wrap_pi((math.pi * 0.5) - yaw_enu)
             q_wxyz = euler_ned_to_quat_wxyz(roll_frd, pitch_frd, yaw_ned)
 
-            norm_throttle = min(
-                1.0, max(0.0, self.hover_throttle * (thrust_n / hover_weight))
+            norm_throttle = (
+                0.0
+                if self.disarmed_override
+                else min(1.0, max(0.0, self.hover_throttle * (thrust_n / hover_weight)))
             )
             thrust_z_frd = -norm_throttle  # Body FRD: -Z is upward thrust
 

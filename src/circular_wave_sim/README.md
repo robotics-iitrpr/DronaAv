@@ -10,9 +10,9 @@ Standalone ROS 2 `ament_cmake` package isolated in `src/circular_wave_sim/` so t
 |---|---|---|
 | `launch/circular_wave_live.launch.py` | `ros2 launch circular_wave_sim circular_wave_live.launch.py` | **Unified Live Launcher:** Starts Gazebo Harmonic (`swarm_four.sdf`), `ros_gz_bridge`, `x3_swarm_gazebo_controller`, `pluto_cascaded_rc_controller`, `px4_rpyt_bridge`, `circular_wave_generator`, and `ground_control` (`websocket_server` on `:8765` + `video_server` on `:8080`) in one ROS 2 DDS graph. |
 | `launch/x3_sim.launch.py` | `ros2 launch circular_wave_sim x3_sim.launch.py` | Launches Gazebo world, ROS-Gazebo bridges, and offboard attitude/RC bridges standalone. |
-| `circular_motion/circular_structure_generator.py` | `ros2 run circular_wave_sim circular_wave_generator` | `50 Hz` 5-stage FSM (`WAITING_ODOM -> TAKEOFF -> ALIGN_CIRCLE -> CIRCULAR_WAVE -> LAND -> COMPLETED`), non-crossing minimum-chord slot assignment, `250 ms` watchdog, and `0.40 m` 3D collision guard. |
-| `circular_motion/pluto_cascaded_rc_controller.py` | `ros2 run circular_wave_sim pluto_cascaded_rc_controller` | `50 Hz` cascaded Position PI + Velocity PID + nonlinear 3D thrust-vectoring controller publishing `1000–2000 us` RC PWM on `/X3_i/magis_rc`. |
-| `circular_motion/aruco_odometry_bridge.py` | `ros2 run circular_wave_sim aruco_odometry_bridge` | Dual `10 ft` overhead camera `solvePnPGeneric` ArUco localizer (`/X3_i/vision/odom`) and optional interactive OpenCV HUD. |
+| `circular_motion/circular_structure_generator.py` | `ros2 run circular_wave_sim circular_wave_generator` | `50 Hz` 5-stage FSM (`WAITING_ODOM -> TAKEOFF -> ALIGN_CIRCLE -> CIRCULAR_WAVE -> LAND -> COMPLETED`), `R = 0.60 m` default in 4-drone single-camera mode (`R >= 0.80 m` for `N != 4`), `/d1..dN_trajectory_setpoint` mirror, `250 ms` watchdog, `0.40 m` 3D collision guard, and live `/swarm/emergency_stop`, `/swarm/arm`, and `/swarm/hover_freeze` handlers. |
+| `circular_motion/pluto_cascaded_rc_controller.py` | `ros2 run circular_wave_sim pluto_cascaded_rc_controller` | `50 Hz` cascaded Position PI + Velocity PID + nonlinear 3D thrust-vectoring controller aligned with `pluto_trajectory_controller` (`5.0 us/deg`, `+-20 deg`, `AUX4=1500/1200`, `is_auto_pilot_on=False`) publishing `/X3_i/magis_rc` and `/d1..dN_drone_command`. |
+| `circular_motion/aruco_odometry_bridge.py` | `ros2 run circular_wave_sim aruco_odometry_bridge` | Single centered `10 ft` overhead camera ArUco `solvePnPGeneric` + LM localizer for 4-drone mode (dual cameras for `N != 4`), publishing `/X3_i/vision/odom`, `/d1..dN_odom`, `/overhead_camera/aruco_debug`, and optional OpenCV HUD. |
 | `circular_motion/preflight_circular_wave_validator.py` | `ros2 run circular_wave_sim preflight_circular_wave_validator` | Offline kinematic, separation, and frustum verifier generating `circular_wave_validation.png`. |
 
 ---
@@ -25,9 +25,13 @@ Standalone ROS 2 `ament_cmake` package isolated in `src/circular_wave_sim/` so t
   - `/X3_1/cmd_vel .. /X3_N/cmd_vel` (`geometry_msgs/msg/Twist`) — Velocity setpoints.
   - `/X3_1/magis_rc .. /X3_N/magis_rc` (`std_msgs/msg/Int32MultiArray`) — Cascaded MagisV2 RC PWM channels.
   - `/swarm/state` (`std_msgs/msg/String`) — Live FSM stage (`WAITING_ODOM`, `TAKEOFF`, `ALIGN_CIRCLE`, `CIRCULAR_WAVE`, `LAND`, `COMPLETED`).
-  - `/overhead_camera/image`, `/overhead_camera_2/image` (`sensor_msgs/msg/Image`) — Overhead `10 ft` Gazebo camera streams (`24–30 FPS` via `video_server`).
+  - `/overhead_camera/image`, `/overhead_camera/aruco_debug` (`sensor_msgs/msg/Image`) — Centered single `10 ft` Gazebo camera stream in 4-drone mode (`24–30 FPS` via `video_server`; `/overhead_camera_2/image` is additionally bridged when `num_drones != 4`).
 - **Command Inputs from GCS:**
-  - `/swarm/reset` (`std_msgs/msg/Empty`) — Triggered by **Start Wave** in the Web Portal (`sim_circular_x3` profile).
+  - `/swarm/emergency_stop` (`std_msgs/msg/Empty`) — **Remote E-Stop:** Immediately cuts Gazebo `MulticopterVelocityControl` rotors (`/X3_i/enable = False`), disarms MagisV2 RC (`AUX4 = 1200`), and halts trajectory output.
+  - `/swarm/arm` (`std_msgs/msg/Bool`) — **Global Arm / Disarm:** Cuts all Gazebo rotors and disarms RC on `False`; re-enables motors and restarts takeoff/alignment on `True`.
+  - `/X3_1/arm .. /X3_N/arm` & `/d1_arm .. /dN_arm` (`std_msgs/msg/Bool` / `SetBool`) — **Per-Drone Disarm / Arm:** Cuts or re-enables individual quadrotor motors in Gazebo and MagisV2 RC.
+  - `/swarm/hover_freeze` (`std_msgs/msg/Bool`) — **Hover / Freeze:** Holds 3D wave station in-place while pausing phase progression.
+  - `/swarm/reset` / `/swarm/start_wave` / `/swarm/takeoff` (`std_msgs/msg/Empty`) — Triggered by **Start Wave** / **Takeoff** in the Web Portal (`sim_circular_x3` profile).
   - `/swarm/land` (`std_msgs/msg/Empty`) — Triggered by **Land** in the Web Portal.
 - **Unpublished in Gazebo Simulation (Displayed Strictly as `N/A` in GCS `LIVE WS` Mode):**
   - Per-drone battery voltage (`Battery: N/A`), ArUco floor origin lock (`Origin ID 100: N/A`), wave cycle counter (`Cycle N/A`), and evaluation window fit (`Win N/A`).

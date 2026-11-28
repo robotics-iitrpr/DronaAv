@@ -23,7 +23,8 @@ export function computeRecommendedMinRadius(
   if (n === 1) return 0.5;
   const perimeterBound = (n * Math.max(0.45, dSafe * 1.12)) / (2 * Math.PI);
   const chordBound = (dSafe * 1.15) / (2 * Math.sin(Math.PI / n));
-  return Math.round(Math.max(0.8, perimeterBound, chordBound) * 100) / 100;
+  const baseMin = n === 4 ? 0.6 : 0.8;
+  return Math.round(Math.max(baseMin, perimeterBound, chordBound) * 100) / 100;
 }
 
 export function computeVisibleCrestWidth(
@@ -728,7 +729,7 @@ export function buildRosLaunchCommandString(
     ].join(' ');
   }
   return [
-    'ros2 run drone_sim circular_structure_generator.py --ros-args',
+    'ros2 run circular_wave_sim circular_wave_generator --ros-args',
     `-p num_drones:=${params.numDrones}`,
     `-p radius:=${params.circleRadius.toFixed(2)}`,
     `-p z_base:=${params.zBase.toFixed(2)}`,

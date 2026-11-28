@@ -97,6 +97,13 @@ def _launch_setup(context, *args, **kwargs):
     ]
 
     if show_hud or localization == 'vision':
+        if num_drones == 4:
+            cam_topics = ['/overhead_camera/image']
+            cam_positions = [0.0, 0.0, 3.048]
+        else:
+            cam_topics = ['/overhead_camera/image', '/overhead_camera_2/image']
+            cam_positions = [-0.30, 0.0, 3.048, 0.30, 0.0, 3.048]
+
         actions.append(
             Node(
                 package='circular_wave_sim',
@@ -109,6 +116,8 @@ def _launch_setup(context, *args, **kwargs):
                     'use_gazebo_vision': True,
                     'show_gui': show_hud,
                     'world_name': 'swarm_four',
+                    'image_topics': cam_topics,
+                    'camera_positions': cam_positions,
                 }],
                 output='screen',
             )

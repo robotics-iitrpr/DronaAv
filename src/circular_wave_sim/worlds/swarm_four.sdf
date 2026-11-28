@@ -2,7 +2,7 @@
 <!--
   Four-Drone Pluto-Scaled Quadrotor Swarm World for Gazebo Harmonic
   Models: X3_1, X3_2, X3_3, X3_4 with top-mounted DICT_4X4_50 ArUco markers (IDs 0..3)
-  Sensors: Dual overlapping 10 ft (3.048 m) overhead ceiling cameras for full 3D wave coverage
+  Sensor: Single centered 10 ft (3.048 m) overhead ceiling camera for 4-drone R=0.60 m wave coverage
 -->
 <sdf version="1.6">
   <world name="swarm_four">
@@ -78,10 +78,10 @@
       </link>
     </model>
 
-    <!-- Dual 10 ft (3.048 m) Overhead Ceiling Cameras pointed straight down (-Z) -->
+    <!-- Single Centered 10 ft (3.048 m) Overhead Ceiling Camera pointed straight down (-Z) -->
     <model name="overhead_camera">
       <static>true</static>
-      <pose>-0.30 0.0 3.048 0 1.57079632679 0</pose>
+      <pose>0.0 0.0 3.048 0 1.57079632679 0</pose>
       <link name="camera_link">
         <visual name="camera_housing">
           <geometry>
@@ -120,70 +120,29 @@
       </link>
     </model>
 
-    <model name="overhead_camera_2">
-      <static>true</static>
-      <pose>0.30 0.0 3.048 0 1.57079632679 0</pose>
-      <link name="camera_link">
-        <visual name="camera_housing">
-          <geometry>
-            <box>
-              <size>0.06 0.10 0.10</size>
-            </box>
-          </geometry>
-          <material>
-            <ambient>0.15 0.15 0.15 1</ambient>
-            <diffuse>0.20 0.20 0.20 1</diffuse>
-          </material>
-        </visual>
-        <sensor name="overhead_sensor_2" type="camera">
-          <always_on>true</always_on>
-          <update_rate>30</update_rate>
-          <visualize>false</visualize>
-          <topic>/overhead_camera_2/image</topic>
-          <camera>
-            <horizontal_fov>1.221730</horizontal_fov>
-            <image>
-              <width>1280</width>
-              <height>960</height>
-              <format>R8G8B8</format>
-            </image>
-            <clip>
-              <near>0.1</near>
-              <far>15.0</far>
-            </clip>
-            <noise>
-              <type>gaussian</type>
-              <mean>0.0</mean>
-              <stddev>0.005</stddev>
-            </noise>
-          </camera>
-        </sensor>
-      </link>
-    </model>
-
-    <!-- Four independent X3 quadrotors spawned in CCW order around (0, 0) -->
+    <!-- Four independent X3 quadrotors spawned in CCW order around (0, 0) for R=0.60 m -->
     <include>
       <name>X3_1</name>
       <uri>model://X3_1</uri>
-      <pose>0.55 -0.55 0.08 0 0 0</pose>
+      <pose>0.42 -0.42 0.08 0 0 0</pose>
     </include>
 
     <include>
       <name>X3_2</name>
       <uri>model://X3_2</uri>
-      <pose>0.55 0.55 0.08 0 0 0</pose>
+      <pose>0.42 0.42 0.08 0 0 0</pose>
     </include>
 
     <include>
       <name>X3_3</name>
       <uri>model://X3_3</uri>
-      <pose>-0.55 0.55 0.08 0 0 0</pose>
+      <pose>-0.42 0.42 0.08 0 0 0</pose>
     </include>
 
     <include>
       <name>X3_4</name>
       <uri>model://X3_4</uri>
-      <pose>-0.55 -0.55 0.08 0 0 0</pose>
+      <pose>-0.42 -0.42 0.08 0 0 0</pose>
     </include>
   </world>
 </sdf>

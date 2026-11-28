@@ -19,6 +19,7 @@ DEFAULT_PUBLISH_ALLOWLIST = ','.join([
     *[f'/d{i}_arm:std_msgs/msg/Bool' for i in range(1, 11)],
     *[f'/drone_{i}/enable:std_msgs/msg/Bool' for i in range(0, 10)],
     *[f'/X3_{i}/arm:std_msgs/msg/Bool' for i in range(1, 11)],
+    *[f'/X3_{i}/enable:std_msgs/msg/Bool' for i in range(1, 11)],
 ])
 
 DEFAULT_SERVICE_ALLOWLIST = ','.join([

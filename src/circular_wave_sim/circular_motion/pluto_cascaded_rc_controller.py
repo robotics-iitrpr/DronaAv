@@ -3,16 +3,19 @@
 Cascaded Position-Velocity Thrust-Vectoring & MagisV2 RC Controller.
 
 Implements a 50 Hz offboard outer-loop controller tailored for 56-59 g nano-quadrotors
-running MagisV2 ANGLE-mode firmware (and feeds downstream PX4 attitude bridges):
+running MagisV2 ANGLE-mode firmware (and feeds downstream PX4 attitude bridges),
+fully aligned with pluto_trajectory_controller and plutodrone/PlutoNode:
   1. Backward finite-difference + exponential IIR velocity estimator (alpha = 0.20)
   2. Stage 1 Outer Position PI + trajectory velocity feedforward + APF repulsion
   3. Stage 2 Inner Velocity PID + trajectory acceleration feedforward -> global a_cmd
   4. Exact nonlinear 3D Thrust-Vectoring Inversion (World ENU -> Yaw Level C -> Body FLU)
-  5. MagisV2 MSP_SET_RAW_RC mapper (1000-2000 PWM channels)
+  5. Exact MagisV2 ANGLE-mode RC scaling (5.0 us/deg, +-20 deg -> [1400..1600] us,
+     AUX4 arm=1500 / disarm=1200, is_auto_pilot_on=False)
 
 Published Topics per Drone (<ns> in X3_1 .. X3_N, k = 1 .. N):
   - /<ns>/attitude_thrust_sp (geometry_msgs/msg/Vector3Stamped: x=roll_rad, y=pitch_rad, z=thrust_N)
   - /<ns>/magis_rc           (std_msgs/msg/Int32MultiArray: [roll, pitch, throttle, yaw, aux1..aux4])
+  - /d<k>_armed              (std_msgs/msg/Bool)
   - /d<k>_drone_command      (custom_msgs/msg/PlutoMsg, auto-enabled per drone if custom_msgs is built)
 """
 
@@ -27,7 +30,8 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped, Twist, Vector3Stamped
 from nav_msgs.msg import Odometry
-from std_msgs.msg import Empty, Int32MultiArray
+from std_msgs.msg import Bool, Empty, Int32MultiArray
+from std_srvs.srv import SetBool
 
 try:
     from custom_msgs.msg import PlutoMsg
@@ -67,6 +71,7 @@ class CascadedDroneState:
         self.prev_pos_meas: Optional[np.ndarray] = None
         self.vel_filt = np.zeros(3, dtype=np.float64)
         self.prev_vel_ff: Optional[np.ndarray] = None
+        self.loss_start: Optional[float] = None
 
     def estimate_velocity(self, pos_meas: np.ndarray) -> np.ndarray:
         """Compute low-pass filtered translational velocity from position measurements."""
@@ -96,24 +101,33 @@ class PlutoCascadedRCController(Node):
     def __init__(self) -> None:
         super().__init__('pluto_cascaded_rc_controller')
 
-        # Parameters matching tuned 50 Hz Pluto 1.2 VIL specifications
+        # Parameters aligned with pluto_trajectory_controller & MagisV2 ANGLE firmware
         self.declare_parameter('num_drones', 4)
         self.declare_parameter('drone_prefix', 'X3_')
-        self.declare_parameter('localization_source', 'sim')
+        self.declare_parameter('localization_source', 'sim')  # 'sim', 'vision', or 'pluto'
         self.declare_parameter('rate_hz', 50.0)
         self.declare_parameter('drone_mass_kg', 0.058)
         self.declare_parameter('vel_filter_alpha', 0.20)
+        self.declare_parameter('auto_arm', True)
 
-        self.declare_parameter('kp_pos', [2.2, 2.2, 3.4])
+        self.declare_parameter('kp_pos', [2.0, 2.0, 3.2])
         self.declare_parameter('ki_pos', [0.08, 0.08, 0.15])
         self.declare_parameter('kp_vel', [3.2, 3.2, 4.5])
         self.declare_parameter('ki_vel', [0.30, 0.30, 0.60])
-        self.declare_parameter('kd_vel', [0.04, 0.04, 0.08])
+        self.declare_parameter('kd_vel', [0.02, 0.02, 0.04])
 
-        self.declare_parameter('max_bank_angle_deg', 25.0)
+        # MagisV2 ANGLE mode: desiredAngle = 2 * rcCommand (deci-deg) => 5.0 us/deg, +-20 deg max
+        self.declare_parameter('max_bank_angle_deg', 20.0)
+        self.declare_parameter('rc_per_deg', 5.0)
         self.declare_parameter('rc_hover', 1500)
         self.declare_parameter('k_thrust_rc', 550.0)
         self.declare_parameter('kp_yaw_rc', 4.0)
+        self.declare_parameter('rc_aux1', 1500)
+        self.declare_parameter('rc_aux2', 1500)
+        self.declare_parameter('rc_aux3', 1500)
+        self.declare_parameter('rc_aux4_arm', 1500)
+        self.declare_parameter('rc_aux4_disarm', 1200)
+
         self.declare_parameter('repulsion_radius', 0.55)
         self.declare_parameter('repulsion_gain', 0.45)
         self.declare_parameter('command_timeout_sec', 0.50)
@@ -127,6 +141,7 @@ class PlutoCascadedRCController(Node):
         self.dt: float = 1.0 / self.rate_hz
         self.mass: float = float(self.get_parameter('drone_mass_kg').value)
         alpha: float = float(self.get_parameter('vel_filter_alpha').value)
+        auto_arm: bool = bool(self.get_parameter('auto_arm').value)
 
         self.kp_pos = np.array(self.get_parameter('kp_pos').value, dtype=np.float64)
         self.ki_pos = np.array(self.get_parameter('ki_pos').value, dtype=np.float64)
@@ -136,9 +151,16 @@ class PlutoCascadedRCController(Node):
 
         self.max_bank_deg: float = float(self.get_parameter('max_bank_angle_deg').value)
         self.max_bank_rad: float = math.radians(self.max_bank_deg)
+        self.rc_per_deg: float = float(self.get_parameter('rc_per_deg').value)
         self.rc_hover: int = int(self.get_parameter('rc_hover').value)
         self.k_thrust_rc: float = float(self.get_parameter('k_thrust_rc').value)
         self.kp_yaw_rc: float = float(self.get_parameter('kp_yaw_rc').value)
+        self.rc_aux1: int = int(self.get_parameter('rc_aux1').value)
+        self.rc_aux2: int = int(self.get_parameter('rc_aux2').value)
+        self.rc_aux3: int = int(self.get_parameter('rc_aux3').value)
+        self.rc_aux4_arm: int = int(self.get_parameter('rc_aux4_arm').value)
+        self.rc_aux4_disarm: int = int(self.get_parameter('rc_aux4_disarm').value)
+
         self.repulsion_radius: float = float(self.get_parameter('repulsion_radius').value)
         self.repulsion_gain: float = float(self.get_parameter('repulsion_gain').value)
         self.cmd_timeout: float = float(self.get_parameter('command_timeout_sec').value)
@@ -149,6 +171,7 @@ class PlutoCascadedRCController(Node):
         self.controllers: Dict[str, CascadedDroneState] = {
             ns: CascadedDroneState(self.dt, alpha) for ns in self.namespaces
         }
+        self.drone_armed: Dict[str, bool] = {ns: auto_arm for ns in self.namespaces}
 
         self.odom_cache: Dict[str, dict] = {}
         self.target_cache: Dict[str, dict] = {}
@@ -157,19 +180,22 @@ class PlutoCascadedRCController(Node):
         self.imu_yaw_zero: Dict[str, float] = {}
         self.last_sim_time: Dict[str, float] = {}
         self.idle_until_wall: float = 0.0
-        self.disarmed: bool = False
 
         self.att_pubs = {}
         self.rc_pubs = {}
+        self.armed_pubs = {}
         self.pluto_hw_pubs = {}
+        self.arm_srvs = {}
 
         for idx, ns in enumerate(self.namespaces):
             drone_id = idx + 1
-            odom_topic = (
-                f'/{ns}/vision/odom'
-                if self.localization_source == 'vision'
-                else f'/{ns}/odometry'
-            )
+            if self.localization_source == 'vision':
+                odom_topic = f'/{ns}/vision/odom'
+            elif self.localization_source in ('pluto', 'hardware'):
+                odom_topic = f'/d{drone_id}_odom'
+            else:
+                odom_topic = f'/{ns}/odometry'
+
             self.create_subscription(
                 Odometry, odom_topic, partial(self._odom_cb, ns=ns), 10
             )
@@ -179,11 +205,32 @@ class PlutoCascadedRCController(Node):
             self.create_subscription(
                 Twist, f'/{ns}/cmd_vel', partial(self._ff_vel_cb, ns=ns), 10
             )
+            # Also accept combined Odometry setpoints matching pluto_trajectory_controller
+            self.create_subscription(
+                Odometry,
+                f'/d{drone_id}_trajectory_setpoint',
+                partial(self._pluto_setpoint_cb, ns=ns),
+                10,
+            )
+            # Per-drone arming via both /<ns>/arm and /d<id>_arm (topic + SetBool service)
+            self.create_subscription(
+                Bool, f'/{ns}/arm', partial(self._per_drone_arm_cb, ns=ns), 10
+            )
+            self.create_subscription(
+                Bool, f'/d{drone_id}_arm', partial(self._per_drone_arm_cb, ns=ns), 10
+            )
+            self.arm_srvs[ns] = self.create_service(
+                SetBool, f'/d{drone_id}_arm', partial(self._per_drone_arm_srv, ns=ns)
+            )
+
             self.att_pubs[ns] = self.create_publisher(
                 Vector3Stamped, f'/{ns}/attitude_thrust_sp', 10
             )
             self.rc_pubs[ns] = self.create_publisher(
                 Int32MultiArray, f'/{ns}/magis_rc', 10
+            )
+            self.armed_pubs[ns] = self.create_publisher(
+                Bool, f'/d{drone_id}_armed', 10
             )
             if PlutoMsg is not None:
                 self.pluto_hw_pubs[ns] = self.create_publisher(
@@ -198,6 +245,10 @@ class PlutoCascadedRCController(Node):
                 )
 
         self.create_subscription(Empty, '/swarm/reset', self._reset_cb, 10)
+        self.create_subscription(Empty, '/swarm/start_wave', self._rearm_all_cb, 10)
+        self.create_subscription(Empty, '/swarm/takeoff', self._rearm_all_cb, 10)
+        self.create_subscription(Bool, '/swarm/arm', self._global_arm_cb, 10)
+        self.create_subscription(Empty, '/swarm/emergency_stop', self._estop_cb, 10)
         self.timer = self.create_timer(self.dt, self._control_step)
 
         hw_tag = (
@@ -207,8 +258,36 @@ class PlutoCascadedRCController(Node):
         )
         self.get_logger().info(
             f'PlutoCascadedRCController active for {self.namespaces} '
-            f'(source={self.localization_source}, {hw_tag}).'
+            f'(source={self.localization_source}, auto_arm={auto_arm}, {hw_tag}).'
         )
+
+    def _set_drone_armed(self, ns: str, arm: bool) -> None:
+        prev = self.drone_armed.get(ns, False)
+        self.drone_armed[ns] = bool(arm)
+        if arm != prev:
+            self.controllers[ns].reset()
+            self.armed_pubs[ns].publish(Bool(data=bool(arm)))
+
+    def _per_drone_arm_cb(self, msg: Bool, ns: str) -> None:
+        self._set_drone_armed(ns, bool(msg.data))
+
+    def _per_drone_arm_srv(self, req: SetBool.Request, resp: SetBool.Response, ns: str):
+        self._set_drone_armed(ns, bool(req.data))
+        resp.success = True
+        resp.message = f'{ns} {"armed" if self.drone_armed[ns] else "disarmed"}'
+        return resp
+
+    def _global_arm_cb(self, msg: Bool) -> None:
+        for ns in self.namespaces:
+            self._set_drone_armed(ns, bool(msg.data))
+
+    def _rearm_all_cb(self, _msg: Empty) -> None:
+        for ns in self.namespaces:
+            self._set_drone_armed(ns, True)
+
+    def _estop_cb(self, _msg: Empty) -> None:
+        for ns in self.namespaces:
+            self._set_drone_armed(ns, False)
 
     def _reset_cb(self, _msg: Empty) -> None:
         self.odom_cache.clear()
@@ -217,13 +296,14 @@ class PlutoCascadedRCController(Node):
         self.imu_yaw_cache.clear()
         self.imu_yaw_zero.clear()
         self.last_sim_time.clear()
-        for ctrl in self.controllers.values():
+        for ns, ctrl in self.controllers.items():
             ctrl.reset()
+            self.drone_armed[ns] = True
         self.idle_until_wall = time.monotonic() + 0.55
 
     def _sensor_data_cb(self, msg, ns: str) -> None:
-        """Cache relative ENU yaw from MagisV2 /dN_sensor_data (deg, CW-positive -> ENU rad)."""
-        raw_yaw_rad = -math.radians(float(msg.yaw))
+        """Cache relative ENU yaw from MagisV2 /dN_sensor_data (deg -> rad)."""
+        raw_yaw_rad = wrap_pi(math.radians(float(msg.yaw)))
         if ns not in self.imu_yaw_zero:
             self.imu_yaw_zero[ns] = raw_yaw_rad
         self.imu_yaw_cache[ns] = wrap_pi(raw_yaw_rad - self.imu_yaw_zero[ns])
@@ -264,6 +344,30 @@ class PlutoCascadedRCController(Node):
             'pos': np.array([p.x, p.y, p.z], dtype=np.float64),
             'yaw': yaw_d,
             'time': time.monotonic(),
+        }
+
+    def _pluto_setpoint_cb(self, msg: Odometry, ns: str) -> None:
+        """Fallback setpoint listener for /dN_trajectory_setpoint when /<ns>/target_pose is idle."""
+        now = time.monotonic()
+        if now < self.idle_until_wall:
+            return
+        if ns in self.target_cache and (now - self.target_cache[ns]['time']) <= 0.15:
+            return
+        p = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        v = msg.twist.twist.linear
+        if not all(math.isfinite(val) for val in (p.x, p.y, p.z, v.x, v.y, v.z)):
+            return
+        q_norm = math.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+        yaw_d = quaternion_to_yaw(q.x, q.y, q.z, q.w) if q_norm > 1e-6 else 0.0
+        self.target_cache[ns] = {
+            'pos': np.array([p.x, p.y, p.z], dtype=np.float64),
+            'yaw': yaw_d,
+            'time': now,
+        }
+        self.ff_vel_cache[ns] = {
+            'vel': np.array([v.x, v.y, v.z], dtype=np.float64),
+            'time': now,
         }
 
     def _ff_vel_cb(self, msg: Twist, ns: str) -> None:
@@ -351,6 +455,18 @@ class PlutoCascadedRCController(Node):
         thrust_d = float(np.clip(self.mass * denom, 0.0, 4.0 * 0.24))
         return phi_d, theta_d, thrust_d
 
+    def _disarmed_rc(self) -> list:
+        return [
+            1500,
+            1500,
+            1000,
+            1500,
+            self.rc_aux1,
+            self.rc_aux2,
+            self.rc_aux3,
+            self.rc_aux4_disarm,
+        ]
+
     def _to_magis_rc(
         self,
         phi_d: float,
@@ -362,11 +478,13 @@ class PlutoCascadedRCController(Node):
     ) -> list:
         """Map (phi_d, theta_d, thrust_d, yaw_err) to 8-channel MagisV2 MSP RC [1000..2000]."""
         if not armed or not all(math.isfinite(v) for v in (phi_d, theta_d, thrust_d, yaw_meas)):
-            return [1500, 1500, 1000, 1500, 1000, 1000, 1000, 1000]
+            return self._disarmed_rc()
 
-        rc_per_deg = 500.0 / self.max_bank_deg
-        rc_roll = int(np.clip(round(1500.0 - math.degrees(phi_d) * rc_per_deg), 1000, 2000))
-        rc_pitch = int(np.clip(round(1500.0 + math.degrees(theta_d) * rc_per_deg), 1000, 2000))
+        phi_deg = max(-self.max_bank_deg, min(self.max_bank_deg, math.degrees(phi_d)))
+        theta_deg = max(-self.max_bank_deg, min(self.max_bank_deg, math.degrees(theta_d)))
+
+        rc_roll = int(np.clip(round(1500.0 - phi_deg * self.rc_per_deg), 1000, 2000))
+        rc_pitch = int(np.clip(round(1500.0 + theta_deg * self.rc_per_deg), 1000, 2000))
         rc_throttle = int(np.clip(
             round(self.rc_hover + self.k_thrust_rc * (thrust_d - self.mass * self.GRAVITY)),
             1000,
@@ -374,8 +492,16 @@ class PlutoCascadedRCController(Node):
         ))
         yaw_err_deg = math.degrees(wrap_pi(yaw_d - yaw_meas))
         rc_yaw = int(np.clip(round(1500.0 - self.kp_yaw_rc * yaw_err_deg), 1000, 2000))
-        # AUX4 = 1500 arms MagisV2 in ANGLE mode; AUX1..AUX3 neutral at 1500
-        return [rc_roll, rc_pitch, rc_throttle, rc_yaw, 1500, 1500, 1500, 1500]
+        return [
+            rc_roll,
+            rc_pitch,
+            rc_throttle,
+            rc_yaw,
+            self.rc_aux1,
+            self.rc_aux2,
+            self.rc_aux3,
+            self.rc_aux4_arm,
+        ]
 
     def _publish_outputs(
         self, idx: int, ns: str, stamp_msg, phi_d: float, theta_d: float, thrust_d: float, rc: list
@@ -406,33 +532,46 @@ class PlutoCascadedRCController(Node):
             hw.command_type = 0
             hw.trim_roll = 0
             hw.trim_pitch = 0
-            hw.is_auto_pilot_on = True
+            # Must be False so plutodrone/PlutoNode sends exact userRC without adding userRCAP
+            hw.is_auto_pilot_on = False
             self.pluto_hw_pubs[ns].publish(hw)
 
     def _control_step(self) -> None:
         now = time.monotonic()
         stamp_msg = self.get_clock().now().to_msg()
+        disarm_rc = self._disarmed_rc()
 
         if now < self.idle_until_wall:
-            disarm_rc = [1500, 1500, 1000, 1500, 1000, 1000, 1000, 1000]
             for idx, ns in enumerate(self.namespaces):
                 self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, disarm_rc)
             return
 
         for idx, ns in enumerate(self.namespaces):
+            if not self.drone_armed.get(ns, True):
+                self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, disarm_rc)
+                continue
+
             odom_ok = ns in self.odom_cache and (now - self.odom_cache[ns]['time']) <= self.cmd_timeout
             targ_ok = ns in self.target_cache and (now - self.target_cache[ns]['time']) <= self.cmd_timeout
 
             if not targ_ok:
                 continue
 
+            ctrl = self.controllers[ns]
             if not odom_ok:
-                # Hover-safe fallback if odometry drops mid-flight
-                hover_t = self.mass * self.GRAVITY
-                rc = self._to_magis_rc(0.0, 0.0, hover_t, 0.0, 0.0, armed=True)
-                self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, hover_t, rc)
+                # Sensor-loss failsafe matching pluto_trajectory_controller: 0.5 s hover, then gentle descent
+                if ctrl.loss_start is None:
+                    ctrl.loss_start = now
+                loss_dur = now - ctrl.loss_start
+                safe_thr = self.rc_hover if loss_dur < 0.5 else max(1000, self.rc_hover - 60)
+                rc = [
+                    1500, 1500, int(safe_thr), 1500,
+                    self.rc_aux1, self.rc_aux2, self.rc_aux3, self.rc_aux4_arm,
+                ]
+                self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, self.mass * self.GRAVITY, rc)
                 continue
 
+            ctrl.loss_start = None
             odom = self.odom_cache[ns]
             yaw_used = odom['yaw']
             if self.fuse_onboard_yaw and ns in self.imu_yaw_cache:
@@ -448,8 +587,7 @@ class PlutoCascadedRCController(Node):
 
             # Auto-disarm once landed on the floor with zero vertical velocity
             if targ['pos'][2] <= 0.06 and odom['pos'][2] <= 0.10 and np.linalg.norm(vel_d) < 1e-3:
-                rc = self._to_magis_rc(0.0, 0.0, 0.0, yaw_used, targ['yaw'], armed=False)
-                self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, rc)
+                self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, disarm_rc)
                 continue
 
             phi_d, theta_d, thrust_d = self._compute_attitude_and_thrust(

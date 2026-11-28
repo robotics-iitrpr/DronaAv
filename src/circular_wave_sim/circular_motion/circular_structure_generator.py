@@ -2,17 +2,18 @@
 """
 Scalable Multi-UAV Circular Rotating Wave Trajectory Generator.
 
-ROS 2 Jazzy node implementing a 5-stage finite state machine and decoupled
-orbital + vertical travelling-wave trajectory generator for N >= 4 quadrotors.
+ROS 2 Jazzy/Humble node implementing a 5-stage finite state machine and decoupled
+orbital + vertical travelling-wave trajectory generator for N >= 1 quadrotors.
 
 Key Integrated Capabilities:
-  - Dynamic N-drone namespace & safe radius scaling (default N=4, R=0.80 m)
-  - Selectable localization source ('sim' -> /<ns>/odometry, 'vision' -> /<ns>/vision/odom)
+  - Dedicated 4-drone single-camera mode (R=0.60 m default) vs scalable N!=4 dual-camera mode (R>=0.80 m)
+  - Selectable localization source ('sim' -> /<ns>/odometry, 'vision' -> /<ns>/vision/odom, 'pluto' -> /d<k>_odom)
+  - Dual setpoint output: /<ns>/target_pose + /<ns>/cmd_vel AND /d<k>_trajectory_setpoint (nav_msgs/Odometry)
   - Non-crossing minimum-chord circular slot assignment from arbitrary/scattered spawns
   - Symmetric zero-jerk quintic minimum-jerk splines & wave ramp-in / ramp-out envelopes
-  - Dual/single 10 ft (3.05 m) overhead camera FOV frustum validation at wave crest
-  - Continuous 50 Hz 250 ms telemetry watchdog & 3D pairwise collision guard (d_safe = 0.40 m)
-  - Automatic Gazebo clock-rollback ('|<<') & live /swarm/reset mission recovery
+  - Single/dual 10 ft (3.05 m) overhead camera FOV frustum validation at wave crest
+  - Continuous 50 Hz 250 ms telemetry watchdog, 3D pairwise collision guard (d_safe = 0.40 m),
+    GCS /swarm/hover_freeze phase hold, and /swarm/emergency_stop motor cutoff
 """
 
 from enum import Enum
@@ -26,7 +27,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Odometry
-from std_msgs.msg import Empty, String
+from std_msgs.msg import Bool, Empty, String
 
 
 class SwarmState(Enum):
@@ -43,14 +44,16 @@ class SwarmState(Enum):
 class CircularStructureGenerator(Node):
     """Scalable N-drone circular rotating wave trajectory generator node."""
 
+    DEFAULT_FOUR_DRONE_RADIUS = 0.60
+
     def __init__(self) -> None:
         super().__init__('circular_structure_generator')
 
-        # 1. Declare ROS 2 parameters
+        # 1. Declare ROS 2 parameters (radius <= 0 selects 0.60 m for N=4, >=0.80 m for N!=4)
         self.declare_parameter('num_drones', 4)
         self.declare_parameter('drone_prefix', 'X3_')
-        self.declare_parameter('localization_source', 'sim')  # 'sim' or 'vision'
-        self.declare_parameter('radius', 0.80)
+        self.declare_parameter('localization_source', 'sim')  # 'sim', 'vision', or 'pluto'
+        self.declare_parameter('radius', 0.0)
         self.declare_parameter('z_base', 1.30)
         self.declare_parameter('amplitude', 0.30)
         self.declare_parameter('t_rot', 12.0)
@@ -125,6 +128,12 @@ class CircularStructureGenerator(Node):
         self.wave_phase: float = 0.0
         self.landing_requested: bool = False
         self.ramp_down_start_time: Optional[float] = None
+        self.hover_frozen: bool = False
+        self.emergency_stopped: bool = False
+        self.swarm_disarmed: bool = False
+        self.drone_armed: Dict[str, bool] = {
+            ns: True for ns in self.drone_namespaces
+        }
 
         self.center_x: float = 0.0
         self.center_y: float = 0.0
@@ -146,13 +155,17 @@ class CircularStructureGenerator(Node):
         self.odom_subs = {}
         self.pose_pubs = {}
         self.vel_pubs = {}
+        self.pluto_setpoint_pubs = {}
 
-        for ns in self.drone_namespaces:
-            odom_topic = (
-                f'/{ns}/vision/odom'
-                if self.localization_source == 'vision'
-                else f'/{ns}/odometry'
-            )
+        for idx, ns in enumerate(self.drone_namespaces):
+            drone_id = idx + 1
+            if self.localization_source == 'vision':
+                odom_topic = f'/{ns}/vision/odom'
+            elif self.localization_source in ('pluto', 'hardware'):
+                odom_topic = f'/d{drone_id}_odom'
+            else:
+                odom_topic = f'/{ns}/odometry'
+
             self.odom_subs[ns] = self.create_subscription(
                 Odometry,
                 odom_topic,
@@ -169,25 +182,57 @@ class CircularStructureGenerator(Node):
                 f'/{ns}/cmd_vel',
                 10,
             )
+            # Mirror combined pose + velocity setpoint for pluto_trajectory_controller & localization HUD
+            self.pluto_setpoint_pubs[ns] = self.create_publisher(
+                Odometry,
+                f'/d{drone_id}_trajectory_setpoint',
+                10,
+            )
+            self.create_subscription(
+                Bool,
+                f'/{ns}/arm',
+                partial(self._per_drone_arm_callback, drone_ns=ns),
+                10,
+            )
+            self.create_subscription(
+                Bool,
+                f'/d{drone_id}_arm',
+                partial(self._per_drone_arm_callback, drone_ns=ns),
+                10,
+            )
 
         self.reset_sub = self.create_subscription(
-            Empty,
-            '/swarm/reset',
-            self._reset_callback,
-            10,
+            Empty, '/swarm/reset', self._reset_callback, 10
+        )
+        self.start_wave_sub = self.create_subscription(
+            Empty, '/swarm/start_wave', self._start_wave_callback, 10
+        )
+        self.takeoff_sub = self.create_subscription(
+            Empty, '/swarm/takeoff', self._start_wave_callback, 10
+        )
+        self.align_sub = self.create_subscription(
+            Empty, '/swarm/align', self._align_command_callback, 10
         )
         self.land_sub = self.create_subscription(
-            Empty,
-            '/swarm/land',
-            self._land_command_callback,
-            10,
+            Empty, '/swarm/land', self._land_command_callback, 10
         )
+        self.freeze_sub = self.create_subscription(
+            Bool, '/swarm/hover_freeze', self._hover_freeze_callback, 10
+        )
+        self.estop_sub = self.create_subscription(
+            Empty, '/swarm/emergency_stop', self._emergency_stop_callback, 10
+        )
+        self.arm_sub = self.create_subscription(
+            Bool, '/swarm/arm', self._arm_command_callback, 10
+        )
+
         self.state_pub = self.create_publisher(String, '/swarm/state', 10)
         self.timer = self.create_timer(self.dt, self._control_loop)
 
+        cam_mode = 'single-camera' if self.num_drones == 4 else 'dual-camera'
         self.get_logger().info(
-            f'Initialized CircularStructureGenerator | N={self.num_drones} '
-            f'({self.drone_namespaces}) | source={self.localization_source} | '
+            f'Initialized CircularStructureGenerator | N={self.num_drones} ({cam_mode}) '
+            f'{self.drone_namespaces} | source={self.localization_source} | '
             f'R={self.radius:.2f}m, z_base={self.z_base:.2f}m, amplitude={self.amplitude:.2f}m, '
             f'T_rot={self.t_rot:.1f}s, T_wave={self.t_wave:.1f}s, rate={self.rate_hz:.1f}Hz, '
             f'd_safe={self.d_safe:.2f}m'
@@ -195,8 +240,12 @@ class CircularStructureGenerator(Node):
         self.get_logger().info('State: WAITING_ODOM - Waiting for odometry from all drones...')
 
     def _compute_and_validate_radius(self, requested_radius: float) -> float:
-        """Compute auto-scaled safe radius and check overhead 10 ft camera FOV frustum."""
-        auto_scaled_radius = max(0.80, (self.num_drones * 0.45) / (2.0 * math.pi))
+        """Compute safe radius (0.60 m default for N==4 single-cam, >=0.80 m for N!=4) and check FOV."""
+        if self.num_drones == 4:
+            auto_scaled_radius = self.DEFAULT_FOUR_DRONE_RADIUS
+        else:
+            auto_scaled_radius = max(0.80, (self.num_drones * 0.45) / (2.0 * math.pi))
+
         if self.num_drones > 1:
             chord_safe_radius = (self.d_safe * 1.15) / (2.0 * math.sin(math.pi / self.num_drones))
         else:
@@ -224,18 +273,20 @@ class CircularStructureGenerator(Node):
             )
         else:
             half_fov_rad = math.radians(self.camera_hfov_deg * 0.5)
-            single_cam_y = vertical_clearance * math.tan(half_fov_rad)
-            # 4:3 overhead sensor vertical half-span + dual-camera X offset
-            dual_cam_x = vertical_clearance * (0.75 * math.tan(half_fov_rad)) + self.camera_offset_x
-            frustum_radius = min(single_cam_y, dual_cam_x)
+            wide_half_span = vertical_clearance * math.tan(half_fov_rad)
+            # N == 4 uses a single centered camera (offset = 0.0); N != 4 uses dual offset cameras
+            eff_offset_x = 0.0 if self.num_drones == 4 else self.camera_offset_x
+            narrow_half_span = vertical_clearance * (0.75 * math.tan(half_fov_rad)) + eff_offset_x
+            frustum_radius = min(wide_half_span, narrow_half_span)
+            cam_label = 'Single-camera' if self.num_drones == 4 else 'Dual-camera'
             if radius > frustum_radius:
                 self.get_logger().warn(
-                    f'Circle radius ({radius:.2f}m) exceeds 10ft overhead camera frustum '
+                    f'{cam_label} FOV warning: R={radius:.2f}m exceeds 10ft camera frustum '
                     f'({frustum_radius:.2f}m) at wave crest z={crest_z:.2f}m.'
                 )
             else:
                 self.get_logger().info(
-                    f'Camera FOV check passed: R={radius:.2f}m <= frustum={frustum_radius:.2f}m '
+                    f'{cam_label} FOV check passed: R={radius:.2f}m <= frustum={frustum_radius:.2f}m '
                     f'at wave crest z={crest_z:.2f}m (ceiling={self.ceiling_height:.2f}m).'
                 )
 
@@ -302,6 +353,11 @@ class CircularStructureGenerator(Node):
         self.wave_phase = 0.0
         self.landing_requested = False
         self.ramp_down_start_time = None
+        self.hover_frozen = False
+        self.emergency_stopped = False
+        self.swarm_disarmed = False
+        for ns in self.drone_namespaces:
+            self.drone_armed[ns] = True
         self.last_msg_sim_time.clear()
         self._watchdog_frozen = False
         self._collision_frozen = False
@@ -312,6 +368,74 @@ class CircularStructureGenerator(Node):
         self.get_logger().info(
             '[FSM RESET] Swarm reset triggered; waiting 0.55s for ground settle before re-locking centroid.'
         )
+
+    def _start_wave_callback(self, _msg: Empty) -> None:
+        """Resume from hover freeze or restart mission if previously completed/stopped/disarmed."""
+        if self.hover_frozen:
+            self.hover_frozen = False
+            self.get_logger().info('Resuming wave progression from hover freeze.')
+            return
+        if (
+            self.emergency_stopped
+            or self.swarm_disarmed
+            or self.state == SwarmState.COMPLETED
+            or not all(self.drone_armed.values())
+        ):
+            self._reset_callback(Empty())
+
+    def _per_drone_arm_callback(self, msg: Bool, drone_ns: str) -> None:
+        """Track per-drone arm/disarm overrides from GCS or hardware controllers."""
+        self.drone_armed[drone_ns] = bool(msg.data)
+        if not msg.data:
+            self.vel_pubs[drone_ns].publish(Twist())
+
+    def _align_command_callback(self, _msg: Empty) -> None:
+        """Unfreeze or trigger circle alignment when requested from GCS."""
+        if self.hover_frozen:
+            self.hover_frozen = False
+
+    def _hover_freeze_callback(self, msg: Bool) -> None:
+        """Soft-safety hold: freeze or resume orbital + vertical wave phase progression."""
+        next_freeze = bool(msg.data)
+        if next_freeze != self.hover_frozen:
+            self.hover_frozen = next_freeze
+            self.get_logger().info(
+                f'[FSM] Hover freeze {"ENABLED (holding 3D station)" if next_freeze else "RELEASED"}.'
+            )
+
+    def _emergency_stop_callback(self, _msg: Empty) -> None:
+        """Immediate motor stop latch triggered by /swarm/emergency_stop."""
+        self.emergency_stopped = True
+        self.swarm_disarmed = True
+        self.hover_frozen = False
+        for ns in self.drone_namespaces:
+            self.drone_armed[ns] = False
+        zero_twist = Twist()
+        for ns in self.drone_namespaces:
+            self.vel_pubs[ns].publish(zero_twist)
+        self.state = SwarmState.COMPLETED
+        self.get_logger().error('[EMERGENCY STOP] Halted trajectory output and zeroed command velocities.')
+
+    def _arm_command_callback(self, msg: Bool) -> None:
+        """Handle global /swarm/arm Bool command from GCS (True=rearm & start, False=immediate disarm)."""
+        if bool(msg.data):
+            if (
+                self.emergency_stopped
+                or self.swarm_disarmed
+                or self.state == SwarmState.COMPLETED
+                or not all(self.drone_armed.values())
+            ):
+                self._reset_callback(Empty())
+        else:
+            self.swarm_disarmed = True
+            self.hover_frozen = False
+            for ns in self.drone_namespaces:
+                self.drone_armed[ns] = False
+            zero_twist = Twist()
+            for ns in self.drone_namespaces:
+                self.vel_pubs[ns].publish(zero_twist)
+            self.state = SwarmState.COMPLETED
+            self.get_logger().warn('[GLOBAL DISARM] Disarmed swarm and halted trajectory setpoints.')
 
     def _odom_callback(self, msg: Odometry, drone_ns: str) -> None:
         """Cache latest finite 3D position and detect Gazebo clock rollback."""
@@ -343,6 +467,7 @@ class CircularStructureGenerator(Node):
 
     def _land_command_callback(self, _msg: Empty) -> None:
         """Trigger smooth wave ramp-down and controlled landing on /swarm/land."""
+        self.hover_frozen = False
         now_sec = self._now_sec()
         if self.state == SwarmState.CIRCULAR_WAVE and not self.landing_requested:
             self.landing_requested = True
@@ -371,8 +496,10 @@ class CircularStructureGenerator(Node):
         return s, ds_dt
 
     def _check_telemetry_watchdog(self, now_sec: float) -> bool:
-        """Ensure every drone updated odometry within watchdog_timeout (250 ms)."""
+        """Ensure every armed drone updated odometry within watchdog_timeout (250 ms)."""
         for ns in self.drone_namespaces:
+            if not self.drone_armed.get(ns, True):
+                continue
             if ns not in self.odom_cache:
                 return False
             _, _, _, last_rx = self.odom_cache[ns]
@@ -393,14 +520,15 @@ class CircularStructureGenerator(Node):
         return True
 
     def _compute_min_pairwise_separation(self) -> Tuple[float, Optional[Tuple[str, str]]]:
-        """Return minimum 3D Euclidean distance and closest drone pair."""
+        """Return minimum 3D Euclidean distance and closest pair among armed airborne drones."""
         min_dist = float('inf')
         closest_pair = None
-        for i in range(self.num_drones):
-            ns_i = self.drone_namespaces[i]
+        active = [ns for ns in self.drone_namespaces if self.drone_armed.get(ns, True)]
+        for i in range(len(active)):
+            ns_i = active[i]
             xi, yi, zi, _ = self.odom_cache[ns_i]
-            for j in range(i + 1, self.num_drones):
-                ns_j = self.drone_namespaces[j]
+            for j in range(i + 1, len(active)):
+                ns_j = active[j]
                 xj, yj, zj, _ = self.odom_cache[ns_j]
                 dist = math.sqrt((xi - xj) ** 2 + (yi - yj) ** 2 + (zi - zj) ** 2)
                 if dist < min_dist:
@@ -433,7 +561,7 @@ class CircularStructureGenerator(Node):
         vel: Tuple[float, float, float],
         stamp_msg,
     ) -> None:
-        """Publish time-stamped world-frame PoseStamped and feedforward Twist."""
+        """Publish time-stamped PoseStamped, feedforward Twist, and Pluto Odometry setpoint."""
         pose_msg = PoseStamped()
         pose_msg.header.stamp = stamp_msg
         pose_msg.header.frame_id = 'world'
@@ -453,14 +581,27 @@ class CircularStructureGenerator(Node):
         vel_msg.angular.y = 0.0
         vel_msg.angular.z = 0.0
 
+        sp_odom = Odometry()
+        sp_odom.header.stamp = stamp_msg
+        sp_odom.header.frame_id = 'world'
+        sp_odom.child_frame_id = f'{drone_ns}/base_link'
+        sp_odom.pose.pose = pose_msg.pose
+        sp_odom.twist.twist = vel_msg
+
         self.pose_pubs[drone_ns].publish(pose_msg)
         self.vel_pubs[drone_ns].publish(vel_msg)
+        self.pluto_setpoint_pubs[drone_ns].publish(sp_odom)
         self.last_commanded_poses[drone_ns] = pos
 
     def _publish_state_status(self) -> None:
         """Publish active FSM state string for HUD and external monitoring."""
         msg = String()
-        msg.data = self.state.name
+        if self.emergency_stopped:
+            msg.data = 'EMERGENCY_STOP'
+        elif self.swarm_disarmed:
+            msg.data = 'DISARMED'
+        else:
+            msg.data = self.state.name
         self.state_pub.publish(msg)
 
     def _transition_to(self, next_state: SwarmState, now_sec: float) -> None:
@@ -474,6 +615,12 @@ class CircularStructureGenerator(Node):
         now_sec = self._now_sec()
         stamp_msg = self.get_clock().now().to_msg()
         self._publish_state_status()
+
+        if self.emergency_stopped or self.swarm_disarmed:
+            zero_twist = Twist()
+            for ns in self.drone_namespaces:
+                self.vel_pubs[ns].publish(zero_twist)
+            return
 
         # STATE 0: WAITING_ODOM
         if self.state == SwarmState.WAITING_ODOM:
@@ -501,7 +648,7 @@ class CircularStructureGenerator(Node):
 
         if self.state == SwarmState.COMPLETED:
             for ns in self.drone_namespaces:
-                hold_pos = self.last_commanded_poses[ns]
+                hold_pos = self.last_commanded_poses.get(ns, (0.0, 0.0, 0.05))
                 self._publish_setpoint(ns, hold_pos, (0.0, 0.0, 0.0), stamp_msg)
             return
 
@@ -509,7 +656,9 @@ class CircularStructureGenerator(Node):
         telemetry_ok = self._check_telemetry_watchdog(now_sec)
         separation_ok = self._check_pairwise_separation()
 
-        if not telemetry_ok or not separation_ok:
+        if not telemetry_ok or not separation_ok or self.hover_frozen:
+            if self.hover_frozen and self.state_start_time is not None:
+                self.state_start_time += self.dt
             for ns in self.drone_namespaces:
                 hold_pos = self.last_commanded_poses.get(ns, self.odom_cache[ns][:3])
                 self._publish_setpoint(ns, hold_pos, (0.0, 0.0, 0.0), stamp_msg)
@@ -607,6 +756,8 @@ class CircularStructureGenerator(Node):
             max_err = 0.0
             z_summary = []
             for ns in self.drone_namespaces:
+                if not self.drone_armed.get(ns, True):
+                    continue
                 slot_idx = self.slot_assignment[ns]
                 phase_offset = float(slot_idx) * self.delta_phi
                 theta_i = self.orbital_phase + phase_offset

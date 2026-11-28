@@ -19,6 +19,7 @@ import { MockSwarmSimulator } from '../services/mockSimulator';
 import { ConfigurableTopicAdapter } from '../services/topicAdapter';
 import { RosWebSocketClient } from '../services/wsClient';
 import {
+  computeRecommendedMinRadius,
   evaluateSwarmTelemetry,
   runPreFlightValidation,
 } from './analytics';
@@ -753,9 +754,26 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     },
 
     updateFormationParams: (patch) =>
-      set((s) => ({
-        formationParams: { ...s.formationParams, ...patch },
-      })),
+      set((s) => {
+        const next: FormationParams = { ...s.formationParams, ...patch };
+        if (
+          patch.numDrones !== undefined &&
+          patch.circleRadius === undefined &&
+          patch.numDrones !== s.formationParams.numDrones
+        ) {
+          const prevRec = computeRecommendedMinRadius(
+            s.formationParams.numDrones,
+            s.formationParams.dSafe
+          );
+          if (Math.abs(s.formationParams.circleRadius - prevRec) < 0.02) {
+            next.circleRadius = computeRecommendedMinRadius(
+              next.numDrones,
+              next.dSafe
+            );
+          }
+        }
+        return { formationParams: next };
+      }),
 
     applyParamsToMockSim: () => {
       const cur = get();
@@ -823,7 +841,25 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       }
 
       if (!runtimeWsClient) return;
-      const result = await runtimeWsClient.dispatchCommand(binding, target);
+      const nextFrozen = action === 'hover_freeze' ? !cur.hoverFrozen : cur.hoverFrozen;
+      const effectiveBinding =
+        action === 'hover_freeze'
+          ? { ...binding, payload: { data: nextFrozen } }
+          : binding;
+      const result = await runtimeWsClient.dispatchCommand(effectiveBinding, target);
+      if (result.ok) {
+        if (action === 'hover_freeze') {
+          set({ hoverFrozen: nextFrozen });
+        } else if (
+          action === 'estop' ||
+          action === 'disarm' ||
+          action === 'land' ||
+          action === 'start_wave' ||
+          action === 'takeoff'
+        ) {
+          set({ hoverFrozen: false });
+        }
+      }
       const banner: CommandBannerFeedback = {
         id: `bnr_${Date.now()}`,
         isEStop,
