@@ -12,7 +12,8 @@ to /d{drone_id}_trajectory_setpoint for pluto_trajectory_controller:
 import math
 import rclpy
 from rclpy.node import Node
-from nav_msgs.msg import Odometry
+from geometry_msgs.msg import PoseStamped
+from nav_msgs.msg import Odometry, Path
 from std_msgs.msg import Bool
 
 
@@ -66,6 +67,8 @@ class MoveXPlanner(Node):
         self.sub_arm = self.create_subscription(Bool, f'{prefix}_arm', self._arm_cb, 10)
         self.sub_armed = self.create_subscription(Bool, f'{prefix}_armed', self._arm_cb, 10)
         self.pub_setpoint = self.create_publisher(Odometry, f'{prefix}_trajectory_setpoint', 10)
+        self.pub_path = self.create_publisher(Path, f'{prefix}_trajectory_path', 10)
+        self.last_path_pub = 0.0
 
         self.timer = self.create_timer(self.dt, self._timer_cb)
         self.get_logger().info(
@@ -99,7 +102,7 @@ class MoveXPlanner(Node):
             self.arm_time = None
             self.last_stage = None
 
-    def _compute_setpoint(self, t: float):
+    def _compute_setpoint(self, t: float, log_stage: bool = True):
         x0 = self.spawn_x if self.start_at_current_pos else 0.0
         y0 = self.spawn_y if self.start_at_current_pos else 0.0
         z0 = self.spawn_z if self.start_at_current_pos else self.z_floor
@@ -128,19 +131,42 @@ class MoveXPlanner(Node):
             pos = (x0 + self.dx, y0 + self.dy, self.z_hover)
             vel = (0.0, 0.0, 0.0)
 
-        if stage != self.last_stage:
+        if log_stage and stage != self.last_stage:
             self.last_stage = stage
             self.get_logger().info(f'Drone {self.drone_id} stage: {stage}')
 
         return pos, vel
 
+    def _publish_planned_path(self):
+        now_msg = self.get_clock().now().to_msg()
+        path_msg = Path()
+        path_msg.header.stamp = now_msg
+        path_msg.header.frame_id = 'world'
+        total_t = self.t_lift + self.t_hover_before + self.t_move
+        for k in range(61):
+            t = total_t * k / 60.0
+            (xd, yd, zd), _ = self._compute_setpoint(t, log_stage=False)
+            ps = PoseStamped()
+            ps.header.stamp = now_msg
+            ps.header.frame_id = 'world'
+            ps.pose.position.x = float(xd)
+            ps.pose.position.y = float(yd)
+            ps.pose.position.z = float(zd)
+            ps.pose.orientation.w = 1.0
+            path_msg.poses.append(ps)
+        self.pub_path.publish(path_msg)
+
     def _timer_cb(self):
         if self.start_at_current_pos and not self.has_odom:
             return
+        now = self._now_sec()
+        if now - self.last_path_pub >= 1.0:
+            self._publish_planned_path()
+            self.last_path_pub = now
         if not self.is_armed or self.arm_time is None:
             return
 
-        t = self._now_sec() - self.arm_time - self.arm_warmup_sec
+        t = now - self.arm_time - self.arm_warmup_sec
         if t < 0.0:
             return
 

@@ -11,7 +11,8 @@ to /d{drone_id}_trajectory_setpoint for pluto_trajectory_controller:
 import math
 import rclpy
 from rclpy.node import Node
-from nav_msgs.msg import Odometry
+from geometry_msgs.msg import PoseStamped
+from nav_msgs.msg import Odometry, Path
 from std_msgs.msg import Bool
 
 
@@ -82,6 +83,10 @@ class CircularWavePlanner(Node):
         self.pub_setpoint = self.create_publisher(
             Odometry, f'{prefix}_trajectory_setpoint', 10
         )
+        self.pub_path = self.create_publisher(
+            Path, f'{prefix}_trajectory_path', 10
+        )
+        self.last_path_pub = 0.0
 
         self.timer = self.create_timer(self.dt, self._timer_cb)
         self.get_logger().info(
@@ -172,13 +177,35 @@ class CircularWavePlanner(Node):
 
         return (xd, yd, zd), (vxd, vyd, vzd)
 
+    def _publish_planned_path(self):
+        now_msg = self.get_clock().now().to_msg()
+        path_msg = Path()
+        path_msg.header.stamp = now_msg
+        path_msg.header.frame_id = 'world'
+        total_t = self.t_lift + self.t_transit + self.t_orbit_ramp + (2.0 * math.pi / max(self.w, 0.1))
+        for k in range(121):
+            t = total_t * k / 120.0
+            (xd, yd, zd), _ = self._compute_setpoint(t)
+            ps = PoseStamped()
+            ps.header.stamp = now_msg
+            ps.header.frame_id = 'world'
+            ps.pose.position.x = float(xd)
+            ps.pose.position.y = float(yd)
+            ps.pose.position.z = float(zd)
+            ps.pose.orientation.w = 1.0
+            path_msg.poses.append(ps)
+        self.pub_path.publish(path_msg)
+
     def _timer_cb(self):
         if self.start_at_current_pos and not self.has_odom:
             return
+        now = self._now_sec()
+        if now - self.last_path_pub >= 1.0:
+            self._publish_planned_path()
+            self.last_path_pub = now
         if not self.is_armed:
             return
 
-        now = self._now_sec()
         if self.start_time is None:
             self.start_time = now
 

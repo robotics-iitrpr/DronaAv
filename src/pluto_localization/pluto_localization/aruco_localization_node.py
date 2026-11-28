@@ -26,7 +26,7 @@ from collections import deque
 import cv2
 import numpy as np
 import rclpy
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import Odometry, Path
 from rclpy.duration import Duration
 from rclpy.node import Node
 from std_msgs.msg import Bool
@@ -283,6 +283,9 @@ class ArucoLocalization(Node):
         self.cal_id = self.marker_id if self.marker_id >= 0 else None
         self.sp_pos_cm = None      # latest planner setpoint (world frame, cm)
         self.sp_wall = 0.0
+        self.sp_trail = deque(maxlen=600)
+        self.actual_trail = deque(maxlen=600)
+        self.planned_path_cm = None
         self.armed_status = False
         self.last_pub_wall = 0.0
         self.pub_count = 0
@@ -295,6 +298,7 @@ class ArucoLocalization(Node):
         self.pub_odom = self.create_publisher(Odometry, f'{prefix}_odom', 10)
         self.pub_arm = self.create_publisher(Bool, f'{prefix}_arm', 10)
         self.create_subscription(Odometry, f'{prefix}_trajectory_setpoint', self._setpoint_cb, 10)
+        self.create_subscription(Path, f'{prefix}_trajectory_path', self._path_cb, 10)
         self.create_subscription(Bool, f'{prefix}_armed', self._armed_cb, 10)
 
         self.get_logger().info(
@@ -306,11 +310,26 @@ class ArucoLocalization(Node):
     # ------------------------------------------------------------------ ROS callbacks
     def _setpoint_cb(self, msg: Odometry):
         p = msg.pose.pose.position
-        self.sp_pos_cm = np.array([p.x, p.y, p.z], dtype=np.float64) * 100.0
+        pt_cm = np.array([p.x, p.y, p.z], dtype=np.float64) * 100.0
+        self.sp_pos_cm = pt_cm
         self.sp_wall = time.time()
+        if not self.sp_trail or np.linalg.norm(pt_cm - self.sp_trail[-1]) >= 1.5:
+            self.sp_trail.append(pt_cm)
+
+    def _path_cb(self, msg: Path):
+        if not msg.poses:
+            return
+        self.planned_path_cm = np.array(
+            [[ps.pose.position.x, ps.pose.position.y, ps.pose.position.z] for ps in msg.poses],
+            dtype=np.float64,
+        ) * 100.0
 
     def _armed_cb(self, msg: Bool):
-        self.armed_status = bool(msg.data)
+        armed_now = bool(msg.data)
+        if armed_now and not self.armed_status:
+            self.sp_trail.clear()
+            self.actual_trail.clear()
+        self.armed_status = armed_now
 
     def _warn_throttled(self, key, text, period=2.0):
         now = time.time()
@@ -384,6 +403,8 @@ class ArucoLocalization(Node):
         self.pub_odom.publish(msg)
         self.last_pub_wall = time.time()
         self.pub_count += 1
+        if not self.actual_trail or np.linalg.norm(p_cm - self.actual_trail[-1]) >= 1.5:
+            self.actual_trail.append(p_cm.copy())
 
     def _set_arm(self, arm):
         if arm:
@@ -501,11 +522,45 @@ class ArucoLocalization(Node):
                 p1 = tuple(int(c) for c in pr[1, 0])
                 cv2.arrowedLine(frame, p0, p1, (255, 0, 255), 3, tipLength=0.25)
 
+    def _project_world_polyline(self, pts_world_cm):
+        if self.plane is None or pts_world_cm is None or len(pts_world_cm) < 2:
+            return None
+        pts_cam = np.array([self._world_to_cam(pt) for pt in pts_world_cm], dtype=np.float64)
+        valid = pts_cam[:, 2] > 1.0
+        if np.sum(valid) < 2:
+            return None
+        pts_cam = pts_cam[valid]
+        pr, _ = cv2.projectPoints(
+            pts_cam.reshape(-1, 1, 3), np.zeros(3), np.zeros(3),
+            self.camera_matrix, self.dist_coeffs,
+        )
+        return pr.reshape(-1, 2).astype(np.int32)
+
     def _draw_setpoint(self, frame):
-        """Overlay the planner's target (/dN_trajectory_setpoint) on the camera image."""
-        if self.plane is None or self.sp_pos_cm is None:
+        """Overlay the planned trajectory, trails, and next target on the camera image."""
+        if self.plane is None:
             return
-        if time.time() - self.sp_wall > SETPOINT_MAX_AGE_S:
+
+        # 1. Full planned path preview (/dN_trajectory_path) in amber/yellow
+        if self.planned_path_cm is not None:
+            px_plan = self._project_world_polyline(self.planned_path_cm)
+            if px_plan is not None:
+                cv2.polylines(frame, [px_plan], False, (0, 210, 255), 2, cv2.LINE_AA)
+
+        # 2. Setpoint trail so far in green
+        if len(self.sp_trail) >= 2:
+            px_sp = self._project_world_polyline(np.array(self.sp_trail))
+            if px_sp is not None:
+                cv2.polylines(frame, [px_sp], False, (0, 200, 0), 2, cv2.LINE_AA)
+
+        # 3. Actual drone trail in cyan
+        if len(self.actual_trail) >= 2:
+            px_act = self._project_world_polyline(np.array(self.actual_trail))
+            if px_act is not None:
+                cv2.polylines(frame, [px_act], False, (255, 255, 0), 2, cv2.LINE_AA)
+
+        # 4. Next target point
+        if self.sp_pos_cm is None or time.time() - self.sp_wall > SETPOINT_MAX_AGE_S:
             return
         p_cam = self._world_to_cam(self.sp_pos_cm)
         if p_cam[2] <= 1.0:
