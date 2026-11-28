@@ -72,6 +72,7 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('odom_timeout_sec', 0.30)
         self.declare_parameter('imu_timeout_sec', 0.50)
         self.declare_parameter('setpoint_timeout_sec', 1.00)
+        self.declare_parameter('arm_warmup_sec', 0.50)
 
         self.drone_id = int(self.get_parameter('drone_id').value)
         rate_hz = float(self.get_parameter('control_rate_hz').value)
@@ -99,9 +100,11 @@ class PlutoTrajectoryController(Node):
         self.odom_timeout = float(self.get_parameter('odom_timeout_sec').value)
         self.imu_timeout = float(self.get_parameter('imu_timeout_sec').value)
         self.setpoint_timeout = float(self.get_parameter('setpoint_timeout_sec').value)
+        self.arm_warmup_sec = float(self.get_parameter('arm_warmup_sec').value)
 
         # --- Controller internal state ---
         self.is_armed = False
+        self.arm_start_time = None
         self.int_pos = np.zeros(3, dtype=np.float64)
         self.int_vel = np.zeros(3, dtype=np.float64)
         self.prev_err_vel = np.zeros(3, dtype=np.float64)
@@ -166,14 +169,16 @@ class PlutoTrajectoryController(Node):
         if arm and not self.is_armed:
             self._reset_integrators()
             self.sensor_loss_start = None
+            self.arm_start_time = self._now_sec()
             if self.last_odom_time is not None:
                 self.pos_d = self.pos_meas.copy()
                 self.vel_d.fill(0.0)
             self.is_armed = True
             self.pub_armed.publish(Bool(data=True))
-            self.get_logger().info(f'Drone {self.drone_id} ARMED')
+            self.get_logger().info(f'Drone {self.drone_id} ARMING (holding 1000 us throttle for {self.arm_warmup_sec:.2f}s)')
         elif not arm and self.is_armed:
             self.is_armed = False
+            self.arm_start_time = None
             self._reset_integrators()
             self.pub_armed.publish(Bool(data=False))
             self.get_logger().info(f'Drone {self.drone_id} DISARMED')
@@ -285,6 +290,12 @@ class PlutoTrajectoryController(Node):
             return
 
         now = self._now_sec()
+        # MagisV2 requires rc_throttle <= mincheck (~1000 us) while rc_aux4 = 1500 to arm
+        if self.arm_start_time is not None and (now - self.arm_start_time) < self.arm_warmup_sec:
+            self._reset_integrators()
+            self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=True)
+            return
+
         odom_ok = self.last_odom_time is not None and (now - self.last_odom_time) <= self.odom_timeout
         imu_ok = self.last_imu_time is not None and (now - self.last_imu_time) <= self.imu_timeout
 
