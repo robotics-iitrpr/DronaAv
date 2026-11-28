@@ -346,18 +346,83 @@ export const TopCommandBar: React.FC = () => {
 
 export const EStopAndSafetyBanners: React.FC = () => {
   const sourceMode = useSwarmStore((s) => s.sourceMode);
+  const activeMode = useSwarmStore((s) => s.activeMode);
   const wsConnected = useSwarmStore((s) => s.wsConnected);
   const discoveredTopics = useSwarmStore((s) => s.discoveredTopics);
   const estopBinding = useSwarmStore((s) => s.topicConfig.commands.estop);
+  const swarmState = useSwarmStore((s) => s.swarmState);
   const commandBanner = useSwarmStore((s) => s.commandBanner);
   const dismissCommandBanner = useSwarmStore((s) => s.dismissCommandBanner);
   const requestSessionRestart = useSwarmStore((s) => s.requestSessionRestart);
+  const killOrEvictDrone = useSwarmStore((s) => s.killOrEvictDrone);
+  const cancelActiveFault = useSwarmStore((s) => s.cancelActiveFault);
 
   const estopAllowlisted =
     sourceMode === 'mock' ||
     discoveredTopics.some(
       (t) => t.name === estopBinding.targetTemplate && t.publishable
     );
+
+  const shFsm = swarmState?.fsm_state ?? null;
+  const fault = swarmState?.fault ?? null;
+  const form = swarmState?.formation ?? null;
+  const activeCount = swarmState?.active_drones?.length ?? 0;
+  const totalCount =
+    activeCount + (swarmState?.evicted_drones?.length ?? 0);
+
+  let shProgressPct = 100;
+  let shBannerTone = 'border-sky-200 bg-white text-[#0F172A]';
+  let shBarColor = 'bg-[#0284C7]';
+  let shSummary = '';
+
+  if (shFsm && form) {
+    if (shFsm === 'FAULT_FLY_GRACE' && fault) {
+      shBannerTone = 'border-amber-300 bg-amber-50/90 text-amber-950';
+      shBarColor = 'bg-amber-500';
+      shProgressPct = Math.min(
+        100,
+        Math.max(5, ((3.0 - fault.remaining_to_hover_sec) / 3.0) * 50)
+      );
+      shSummary = `FAULT_FLY_GRACE (0–3s MONITORING) — Suspect ${fault.suspect_drone ?? '?'} (${fault.reason ?? 'fault'}) · Hover in ${fault.remaining_to_hover_sec.toFixed(1)}s · Kill in ${fault.remaining_to_kill_sec.toFixed(1)}s`;
+    } else if (shFsm === 'FAULT_HOVER_WAIT' && fault) {
+      shBannerTone = 'border-orange-400 bg-orange-50 text-orange-950';
+      shBarColor = 'bg-orange-600';
+      shProgressPct = Math.min(
+        100,
+        50 + Math.max(0, ((3.0 - fault.remaining_to_kill_sec) / 3.0) * 50)
+      );
+      shSummary = `FAULT_HOVER_WAIT (3–6s KILL COUNTDOWN) — Holding stationary · Killing ${fault.suspect_drone ?? '?'} in ${fault.remaining_to_kill_sec.toFixed(1)}s`;
+    } else if (shFsm === 'KILL_AND_CLEAR') {
+      shBannerTone = 'border-rose-300 bg-rose-50 text-rose-950';
+      shBarColor = 'bg-[#E11D48]';
+      shProgressPct = 100;
+      const lastEv =
+        swarmState?.evicted_drones?.[swarmState.evicted_drones.length - 1];
+      shSummary = `KILL_AND_CLEAR — Evicted ${lastEv?.drone_id ?? 'drone'} (${lastEv?.reason ?? 'timeout'}) · Holding survivors until floor clearance`;
+    } else if (shFsm === 'LEVEL_Z') {
+      shBannerTone = 'border-indigo-200 bg-indigo-50/80 text-indigo-950';
+      shBarColor = 'bg-indigo-600';
+      shProgressPct = Math.round(form.reconfig_progress * 100);
+      shSummary = `LEVEL_Z (${shProgressPct}%) — Aligning ${activeCount} surviving drones to flat z_base = ${form.z_base.toFixed(2)} m`;
+    } else if (shFsm === 'RECONFIG_XY') {
+      shBannerTone = 'border-sky-300 bg-sky-50/90 text-sky-950';
+      shBarColor = 'bg-[#0284C7]';
+      shProgressPct = Math.round(form.reconfig_progress * 100);
+      shSummary = `RECONFIG_XY (${shProgressPct}%) — Non-crossing polar shrink R: ${form.current_radius.toFixed(2)} → ${form.target_radius.toFixed(2)} m · Δθ = ${form.angular_spacing_deg.toFixed(0)}°`;
+    } else if (shFsm === 'DEGRADED_HOVER') {
+      shBannerTone = 'border-amber-300 bg-amber-50/80 text-amber-950';
+      shBarColor = 'bg-amber-600';
+      shSummary = `DEGRADED_HOVER — Single surviving drone (${swarmState?.active_drones?.[0] ?? '1/1'}) holding permanent centroid (${form.center_xy[0].toFixed(2)}, ${form.center_xy[1].toFixed(2)}, ${form.z_base.toFixed(2)} m)`;
+    } else if (shFsm === 'GLOBAL_FAILSAFE') {
+      shBannerTone = 'border-rose-400 bg-rose-100 text-rose-950';
+      shBarColor = 'bg-[#E11D48]';
+      shSummary =
+        'GLOBAL_FAILSAFE — Correlated multi-drone drop or emergency stop engaged';
+    } else {
+      shBarColor = 'bg-emerald-500';
+      shSummary = `${shFsm} — Active Ring ${activeCount}/${totalCount} Drones · R = ${form.current_radius.toFixed(2)} m (target ${form.target_radius.toFixed(2)} m) · Δθ = ${form.angular_spacing_deg.toFixed(0)}°`;
+    }
+  }
 
   return (
     <div className="mx-auto max-w-[1920px] space-y-1.5 px-3.5 pt-2">
@@ -391,6 +456,68 @@ export const EStopAndSafetyBanners: React.FC = () => {
               </code>
               . Launch via <code className="font-mono">ground_control.launch.py</code>.
             </span>
+          </div>
+        </div>
+      )}
+
+      {activeMode === 'circle_wave' && shFsm && form && (
+        <div
+          className={`overflow-hidden rounded-xl border px-3.5 py-2 text-xs shadow-studio ${shBannerTone}`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-md bg-[#0F172A] px-2 py-0.5 font-mono text-[10px] font-extrabold tracking-wide text-white">
+                {shFsm}
+              </span>
+              <span className="font-semibold">{shSummary}</span>
+              {fault?.early_proximity_triggered && (
+                <span className="animate-pulse rounded-full border border-rose-300 bg-[#E11D48] px-2 py-0.5 font-mono text-[10px] font-extrabold text-white">
+                  ⚠ EARLY REAR-END PROXIMITY GUARD (&lt;0.45m)
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {swarmState && swarmState.evicted_drones.length > 0 && (
+                <span className="rounded border border-slate-300 bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-700">
+                  Evicted:{' '}
+                  {swarmState.evicted_drones.map((e) => e.drone_id).join(', ')}
+                </span>
+              )}
+              {(shFsm === 'FAULT_FLY_GRACE' || shFsm === 'FAULT_HOVER_WAIT') &&
+                fault?.suspect_drone && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void killOrEvictDrone(
+                          fault.suspect_drone!,
+                          'operator_kill_now'
+                        )
+                      }
+                      className="rounded-md bg-[#E11D48] px-2.5 py-1 text-[11px] font-bold text-white shadow-xs hover:bg-rose-700 transition"
+                    >
+                      Kill Now ({fault.suspect_drone})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void cancelActiveFault(fault.suspect_drone!)
+                      }
+                      className="rounded-md border border-emerald-400 bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-xs hover:bg-emerald-700 transition"
+                    >
+                      Cancel Fault
+                    </button>
+                  </>
+                )}
+            </div>
+          </div>
+
+          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
+            <div
+              className={`h-full rounded-full transition-all duration-150 ${shBarColor}`}
+              style={{ width: `${Math.max(4, Math.min(100, shProgressPct))}%` }}
+            />
           </div>
         </div>
       )}

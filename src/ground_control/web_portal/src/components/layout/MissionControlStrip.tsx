@@ -32,10 +32,9 @@ export const MissionControlStrip: React.FC = () => {
   const requestSessionRestart = useSwarmStore((s) => s.requestSessionRestart);
   const transitionActive = useSwarmStore((s) => s.transitionState.active);
   const injectMockDriftSpike = useSwarmStore((s) => s.injectMockDriftSpike);
-  const triggerMockProximityBreach = useSwarmStore(
-    (s) => s.triggerMockProximityBreach
-  );
-  const simulateMockLocLoss = useSwarmStore((s) => s.simulateMockLocLoss);
+  const injectMockFreezeDrone = useSwarmStore((s) => s.injectMockFreezeDrone);
+  const injectMockDropOdom = useSwarmStore((s) => s.injectMockDropOdom);
+  const injectMockInstantKill = useSwarmStore((s) => s.injectMockInstantKill);
 
   const [armConfirmPending, setArmConfirmPending] = useState(false);
 
@@ -205,36 +204,47 @@ export const MissionControlStrip: React.FC = () => {
           </button>
         </div>
 
-        {/* Tier 3: Mock Mode Fault Injectors (ONLY visible in Mock Mode) */}
+        {/* Tier 3: Mock Mode Self-Healing & Fault Injectors (ONLY visible in Mock Mode) */}
         {sourceMode === 'mock' ? (
           <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1">
             <span className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-amber-800 pr-1">
               <Flame className="h-3.5 w-3.5 text-amber-600" />
-              Fault Demos:
+              Self-Healing Sim:
             </span>
             <button
               type="button"
+              onClick={injectMockFreezeDrone}
+              className="flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100 transition"
+              title="Freeze next active drone in-place to trigger 3s Fly-Grace (+0.45m rear-end guard) + 3s Hover-Wait -> Auto-Evict"
+            >
+              <Radar className="h-3 w-3 text-amber-600" />
+              Freeze Drone (3s+3s Auto-Kill)
+            </button>
+            <button
+              type="button"
+              onClick={injectMockDropOdom}
+              className="flex items-center gap-1 rounded-md border border-orange-300 bg-white px-2.5 py-1 text-[11px] font-bold text-orange-800 hover:bg-orange-50 transition"
+              title="Suppress ArUco odometry on next active drone (>250ms timeout -> 3s+3s self-healing)"
+            >
+              <WifiOff className="h-3 w-3 text-orange-600" />
+              Drop Odom
+            </button>
+            <button
+              type="button"
+              onClick={injectMockInstantKill}
+              className="flex items-center gap-1 rounded-md border border-rose-300 bg-[#E11D48] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-700 transition"
+              title="Dispatch immediate KILL_DRONE -> KILL_AND_CLEAR -> LEVEL_Z -> RECONFIG_XY shrink"
+            >
+              <Power className="h-3 w-3" />
+              Instant Kill Drone
+            </button>
+            <button
+              type="button"
               onClick={injectMockDriftSpike}
-              className="flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-amber-100 transition"
+              className="flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-amber-100 transition"
             >
               <AlertTriangle className="h-3 w-3 text-amber-600" />
-              Inject Drift Spike
-            </button>
-            <button
-              type="button"
-              onClick={triggerMockProximityBreach}
-              className="flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 transition"
-            >
-              <Radar className="h-3 w-3 text-rose-600" />
-              Trigger Proximity Breach
-            </button>
-            <button
-              type="button"
-              onClick={simulateMockLocLoss}
-              className="flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 transition"
-            >
-              <WifiOff className="h-3 w-3 text-rose-600" />
-              Simulate Loc Loss
+              Drift Spike
             </button>
           </div>
         ) : (

@@ -6,6 +6,7 @@ import {
 import { telemetryBuffer } from '../store/telemetryBuffer';
 import type {
   FsmStage,
+  SwarmSelfHealingSnapshot,
   TopicConfig,
   WsMessageEnvelope,
 } from '../types/swarm';
@@ -25,18 +26,30 @@ export function normalizeFsmStage(rawText: string): FsmStage | null {
   const upper = rawText.trim().toUpperCase();
   if (!upper) return null;
   if (
-    upper.includes('WAIT') ||
+    upper.includes('WAIT') &&
+    !upper.includes('HOVER_WAIT') &&
+    !upper.includes('FAULT')
+  ) {
+    return 'WAITING_ODOM';
+  }
+  if (
     upper.includes('IDLE') ||
     upper.includes('DISCOVER') ||
     upper.includes('RESET')
   ) {
     return 'WAITING_ODOM';
   }
-  if (upper.includes('TAKEOFF') || upper.includes('STAGE 1') || upper.includes('ASCEND')) {
+  if (
+    upper.includes('TAKEOFF') ||
+    upper.includes('STAGE 1') ||
+    upper.includes('ASCEND')
+  ) {
     return 'TAKEOFF';
   }
   if (
     upper.includes('ALIGN') ||
+    upper.includes('LEVEL_Z') ||
+    upper.includes('RECONFIG_XY') ||
     upper.includes('CONVERG') ||
     upper.includes('SETTLE') ||
     upper.includes('STAGE 2') ||
@@ -46,6 +59,10 @@ export function normalizeFsmStage(rawText: string): FsmStage | null {
   }
   if (
     upper.includes('WAVE') ||
+    upper.includes('FAULT_FLY_GRACE') ||
+    upper.includes('FAULT_HOVER_WAIT') ||
+    upper.includes('KILL_AND_CLEAR') ||
+    upper.includes('DEGRADED_HOVER') ||
     upper.includes('ORBIT') ||
     upper.includes('ACTIVE') ||
     upper.includes('HOVER') ||
@@ -57,6 +74,7 @@ export function normalizeFsmStage(rawText: string): FsmStage | null {
     upper.includes('LAND') ||
     upper.includes('COMPLETE') ||
     upper.includes('ESTOP') ||
+    upper.includes('GLOBAL_FAILSAFE') ||
     upper.includes('DISARM')
   ) {
     return 'LAND';
@@ -70,13 +88,16 @@ export class ConfigurableTopicAdapter {
   private config: TopicConfig;
   private routes: Map<string, TopicRouteHandler[]> = new Map();
   private onFsmStageDetected?: (stage: FsmStage, rawText: string) => void;
+  private onSwarmStateSnapshot?: (snap: SwarmSelfHealingSnapshot) => void;
 
   constructor(
     initialConfig: TopicConfig,
-    onFsmStageDetected?: (stage: FsmStage, rawText: string) => void
+    onFsmStageDetected?: (stage: FsmStage, rawText: string) => void,
+    onSwarmStateSnapshot?: (snap: SwarmSelfHealingSnapshot) => void
   ) {
     this.config = initialConfig;
     this.onFsmStageDetected = onFsmStageDetected;
+    this.onSwarmStateSnapshot = onSwarmStateSnapshot;
     this.rebuildRoutes();
   }
 
@@ -150,6 +171,10 @@ export class ConfigurableTopicAdapter {
 
       const targetTopic = resolveTopicTemplate(tpl.targetPose, slot, idx);
       this.addRoute(targetTopic, (msg, nowMs) => {
+        const d = telemetryBuffer.drones.get(slot.id);
+        if (d && d.selfHealingStatus === 'EVICTED') {
+          return;
+        }
         const tx =
           extractNumberByPath(msg, fp.targetX) ??
           extractNumberByPath(msg, 'pose.pose.position.x') ??
@@ -234,7 +259,6 @@ export class ConfigurableTopicAdapter {
       this.addRoute(batteryTopic, (msg) => {
         const voltage = extractNumberByPath(msg, fp.batteryVoltage);
         if (voltage !== undefined) {
-          // Pluto SensorMsg sometimes reports decivolts or volts; normalize >10 as decivolts
           const normV = voltage > 15 ? voltage * 0.1 : voltage;
           telemetryBuffer.updateBattery(slot.id, normV);
         }
@@ -259,12 +283,32 @@ export class ConfigurableTopicAdapter {
     const fsmTopic = resolveTopicTemplate(tpl.fsmState);
     this.addRoute(fsmTopic, (msg) => {
       const textVal = extractByFieldPath(msg, fp.fsmStateText);
-      if (typeof textVal === 'string' && textVal.trim()) {
-        telemetryBuffer.rawFsmState = textVal;
-        const stage = normalizeFsmStage(textVal);
-        if (stage && this.onFsmStageDetected) {
-          this.onFsmStageDetected(stage, textVal);
+      if (typeof textVal !== 'string' || !textVal.trim()) return;
+      const trimmed = textVal.trim();
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(trimmed) as SwarmSelfHealingSnapshot;
+          if (parsed && typeof parsed.fsm_state === 'string') {
+            telemetryBuffer.rawFsmState = parsed.fsm_state;
+            telemetryBuffer.applySwarmSelfHealingSnapshot(parsed);
+            if (this.onSwarmStateSnapshot) {
+              this.onSwarmStateSnapshot(parsed);
+            }
+            const stage = normalizeFsmStage(parsed.fsm_state);
+            if (stage && this.onFsmStageDetected) {
+              this.onFsmStageDetected(stage, parsed.fsm_state);
+            }
+            return;
+          }
+        } catch {
+          // Fall back to plain string handling if JSON parsing fails
         }
+      }
+      telemetryBuffer.swarmState = null;
+      telemetryBuffer.rawFsmState = trimmed;
+      const stage = normalizeFsmStage(trimmed);
+      if (stage && this.onFsmStageDetected) {
+        this.onFsmStageDetected(stage, trimmed);
       }
     });
 

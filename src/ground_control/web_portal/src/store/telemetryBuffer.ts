@@ -3,8 +3,10 @@ import {
   Z_WAVEFORM_HISTORY_POINTS,
 } from '../config/constants';
 import type {
+  DroneSelfHealingStatus,
   DroneSlotConfig,
   RcPwmReadout,
+  SwarmSelfHealingSnapshot,
   TopicRuntimeStats,
   Vec3,
   WsTopicEntry,
@@ -50,6 +52,8 @@ export interface MutableDroneTelemetry {
   targetTrailCount: number;
   zHistory: ZWaveformPoint[];
   lastZSampleMs: number;
+  selfHealingStatus: DroneSelfHealingStatus;
+  evictedReason: string | null;
 }
 
 interface MutableTopicEntry {
@@ -97,6 +101,8 @@ function createEmptyDroneTelemetry(slot: DroneSlotConfig): MutableDroneTelemetry
     targetTrailCount: 0,
     zHistory: [],
     lastZSampleMs: 0,
+    selfHealingStatus: 'ACTIVE',
+    evictedReason: null,
   };
 }
 
@@ -106,6 +112,7 @@ class HighRateTelemetryBuffer {
   public topics: Map<string, MutableTopicEntry> = new Map();
   public originTagLocked: boolean | null = null;
   public rawFsmState: string | null = null;
+  public swarmState: SwarmSelfHealingSnapshot | null = null;
   private startEpochMs = performance.now();
 
   public syncSlots(slots: DroneSlotConfig[]): void {
@@ -141,8 +148,40 @@ class HighRateTelemetryBuffer {
     this.topics.clear();
     this.originTagLocked = null;
     this.rawFsmState = null;
+    this.swarmState = null;
     this.startEpochMs = performance.now();
     this.syncSlots(slots);
+  }
+
+  public applySwarmSelfHealingSnapshot(snap: SwarmSelfHealingSnapshot): void {
+    this.swarmState = snap;
+    const evictedMap = new Map<string, string>();
+    if (Array.isArray(snap.evicted_drones)) {
+      for (const item of snap.evicted_drones) {
+        if (item && typeof item.drone_id === 'string') {
+          evictedMap.set(item.drone_id, item.reason ?? 'evicted');
+        }
+      }
+    }
+    for (const d of this.drones.values()) {
+      const report = snap.drones?.[d.namespace];
+      if (evictedMap.has(d.namespace) || report?.status === 'EVICTED') {
+        d.selfHealingStatus = 'EVICTED';
+        d.evictedReason = evictedMap.get(d.namespace) ?? 'evicted';
+        d.hasTarget = false;
+        d.armed = false;
+        d.hasArmed = true;
+      } else if (
+        report?.status === 'SUSPECT' ||
+        snap.fault?.suspect_drone === d.namespace
+      ) {
+        d.selfHealingStatus = 'SUSPECT';
+        d.evictedReason = null;
+      } else {
+        d.selfHealingStatus = 'ACTIVE';
+        d.evictedReason = null;
+      }
+    }
   }
 
   public syncTopicDirectory(entries: WsTopicEntry[]): void {
@@ -406,7 +445,7 @@ class HighRateTelemetryBuffer {
 
     for (const id of this.orderedIds) {
       const d = this.drones.get(id);
-      if (!d) continue;
+      if (!d || d.selfHealingStatus === 'EVICTED') continue;
       if (d.hasTarget && Number.isFinite(d.targetPosition.z) && d.targetPosition.z > 0.08) {
         targetSum += d.targetPosition.z;
         targetCount += 1;

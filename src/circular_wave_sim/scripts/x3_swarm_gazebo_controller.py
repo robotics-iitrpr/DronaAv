@@ -1,30 +1,33 @@
 #!/usr/bin/env python3
-"""
-Closed-Loop Gazebo Swarm Drift-Compensating Trajectory Controller.
+"""Closed-Loop Gazebo Swarm Drift-Compensating & True-Kill Controller.
 
-Integrates key control features across the multi-UAV stack:
+Integrates key control and fault-isolation features across the multi-UAV stack:
   - 3D Closed-Loop PID position tracking + analytical feedforward velocity
   - Yaw-compensated world-to-body velocity transformation
-  - Pairwise Artificial Potential Field (APF) repulsion for smooth collision avoidance
-  - Selectable localization feedback ('sim' -> /<ns>/odometry, 'vision' -> /<ns>/vision/odom, 'pluto' -> /d<k>_odom)
-  - GCS Remote E-Stop (/swarm/emergency_stop), global/per-drone arming (/swarm/arm, /<ns>/arm), and /swarm/reset
-  - Automatic Gazebo clock-rollback ('|<<') & multi-burst zero-velocity motor stop on shutdown
+  - Pairwise Artificial Potential Field (APF) repulsion among active drones
+  - Self-healing eviction & KILL_DRONE handling (/swarm/state & /swarm/command):
+      * Immediately clears cached target_pose & ff_twist upon eviction/kill
+      * Cuts Gazebo MulticopterVelocityControl rotors (/enable = False) when bridged,
+        OR executes controlled rapid floor descent (vz = -1.5 m/s until z < 0.15 m)
+        when driven purely by velocity Twist topics (eliminating mid-air hover lock!)
+  - GCS Remote E-Stop (/swarm/emergency_stop), global/per-drone arming, and /swarm/reset
 """
 
 from functools import partial
+import json
 import math
 import subprocess
 import threading
 import time
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
+from geometry_msgs.msg import PoseStamped, Twist
+from nav_msgs.msg import Odometry
 import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from geometry_msgs.msg import PoseStamped, Twist
-from nav_msgs.msg import Odometry
-from std_msgs.msg import Bool, Empty
+from std_msgs.msg import Bool, Empty, String
 
 
 def normalize_angle(angle: float) -> float:
@@ -40,14 +43,14 @@ def quaternion_to_yaw(x: float, y: float, z: float, w: float) -> float:
 
 
 class SwarmGazeboController(Node):
-    """Per-drone 3D PID + feedforward + APF repulsion controller for Gazebo."""
+    """Per-drone 3D PID + feedforward + APF repulsion + true-kill controller."""
 
     def __init__(self) -> None:
         super().__init__('x3_swarm_gazebo_controller')
 
         self.declare_parameter('num_drones', 4)
         self.declare_parameter('drone_prefix', 'X3_')
-        self.declare_parameter('localization_source', 'sim')  # 'sim', 'vision', or 'pluto'
+        self.declare_parameter('localization_source', 'sim')
         self.declare_parameter('control_rate_hz', 50.0)
         self.declare_parameter('kp_xy', 1.8)
         self.declare_parameter('ki_xy', 0.06)
@@ -65,7 +68,9 @@ class SwarmGazeboController(Node):
 
         self.num_drones: int = int(self.get_parameter('num_drones').value)
         drone_prefix: str = str(self.get_parameter('drone_prefix').value)
-        self.localization_source: str = str(self.get_parameter('localization_source').value).lower()
+        self.localization_source: str = str(
+            self.get_parameter('localization_source').value
+        ).lower()
         self.rate_hz: float = float(self.get_parameter('control_rate_hz').value)
         self.dt: float = 1.0 / self.rate_hz
 
@@ -85,34 +90,55 @@ class SwarmGazeboController(Node):
             float(self.get_parameter('kd_z').value),
         ])
         self.kp_yaw: float = float(self.get_parameter('kp_yaw').value)
-        self.repulsion_radius: float = float(self.get_parameter('repulsion_radius').value)
-        self.repulsion_gain: float = float(self.get_parameter('repulsion_gain').value)
+        self.repulsion_radius: float = float(
+            self.get_parameter('repulsion_radius').value
+        )
+        self.repulsion_gain: float = float(
+            self.get_parameter('repulsion_gain').value
+        )
         self.max_vel_xy: float = float(self.get_parameter('max_vel_xy').value)
         self.max_vel_z: float = float(self.get_parameter('max_vel_z').value)
-        self.cmd_timeout: float = float(self.get_parameter('command_timeout_sec').value)
+        self.cmd_timeout: float = float(
+            self.get_parameter('command_timeout_sec').value
+        )
         self.world_name: str = str(self.get_parameter('world_name').value)
 
-        self.namespaces = [f'{drone_prefix}{i + 1}' for i in range(self.num_drones)]
+        self.namespaces: List[str] = [
+            f'{drone_prefix}{i + 1}' for i in range(self.num_drones)
+        ]
 
-        self.odom_state: Dict[str, dict] = {}
-        self.gt_xy: Dict[str, tuple] = {}
-        self.target_pose: Dict[str, dict] = {}
-        self.ff_twist: Dict[str, dict] = {}
-        self.integrals: Dict[str, np.ndarray] = {ns: np.zeros(3) for ns in self.namespaces}
-        self.prev_pos_err: Dict[str, Optional[np.ndarray]] = {ns: None for ns in self.namespaces}
+        self.odom_state: Dict[str, Dict[str, Any]] = {}
+        self.gt_xy: Dict[str, Tuple[float, float]] = {}
+        self.target_pose: Dict[str, Dict[str, Any]] = {}
+        self.ff_twist: Dict[str, Dict[str, Any]] = {}
+        self.integrals: Dict[str, np.ndarray] = {
+            ns: np.zeros(3) for ns in self.namespaces
+        }
+        self.prev_pos_err: Dict[str, Optional[np.ndarray]] = {
+            ns: None for ns in self.namespaces
+        }
         self.drone_enabled: Dict[str, bool] = {ns: True for ns in self.namespaces}
+        self.evicted_drones: Set[str] = set()
+        self.descending_killed: Set[str] = set()
         self.last_sim_time: Dict[str, float] = {}
         self.idle_until_wall: float = 0.0
 
+        self.create_subscription(String, '/swarm/state', self._swarm_state_cb, 10)
+        self.create_subscription(
+            String, '/swarm/command', self._swarm_command_cb, 10
+        )
         self.create_subscription(Empty, '/swarm/reset', self._reset_cb, 10)
         self.create_subscription(Empty, '/swarm/start_wave', self._rearm_all_cb, 10)
         self.create_subscription(Empty, '/swarm/takeoff', self._rearm_all_cb, 10)
-        self.create_subscription(Empty, '/swarm/emergency_stop', self._estop_cb, 10)
+        self.create_subscription(
+            Empty, '/swarm/emergency_stop', self._estop_cb, 10
+        )
         self.create_subscription(Bool, '/swarm/arm', self._global_arm_cb, 10)
 
-        self.gz_pubs = {}
-        self.gz_enable_pubs = {}
-        self.arm_state_pubs = {}
+        self.gz_pubs: Dict[str, Any] = {}
+        self.gz_enable_pubs: Dict[str, Any] = {}
+        self.arm_state_pubs: Dict[str, Any] = {}
+
         for idx, ns in enumerate(self.namespaces):
             drone_id = idx + 1
             if self.localization_source == 'vision':
@@ -164,8 +190,6 @@ class SwarmGazeboController(Node):
                 f'/{ns}/gazebo/command/twist',
                 10,
             )
-            # Bridges to Gazebo MulticopterVelocityControl <enableSubTopic>enable</enableSubTopic>
-            # Bool(False) cuts all 4 rotors immediately; Bool(True) re-enables flight control.
             self.gz_enable_pubs[ns] = self.create_publisher(
                 Bool,
                 f'/{ns}/enable',
@@ -183,28 +207,108 @@ class SwarmGazeboController(Node):
             f'(source={self.localization_source}, rate={self.rate_hz:.1f}Hz).'
         )
 
-    def _set_drone_motor_enabled(self, ns: str, enabled: bool, publish_arm_topic: bool = False) -> None:
+    def _set_drone_motor_enabled(
+        self, ns: str, enabled: bool, publish_arm_topic: bool = False
+    ) -> None:
         prev = self.drone_enabled.get(ns, True)
         self.drone_enabled[ns] = bool(enabled)
-        # Note: In Gazebo MulticopterVelocityControl, publishing ANY Twist message re-activates
-        # controllerActive=True! Therefore, when disarming (enabled=False), publish ONLY
-        # Bool(False) to /{ns}/enable and NEVER publish Twist while disarmed.
         enable_msg = Bool(data=bool(enabled))
         self.gz_enable_pubs[ns].publish(enable_msg)
         if not enabled:
+            self.target_pose.pop(ns, None)
+            self.ff_twist.pop(ns, None)
             self.integrals[ns] = np.zeros(3)
             self.prev_pos_err[ns] = None
         if publish_arm_topic and prev != bool(enabled):
             self.arm_state_pubs[ns].publish(enable_msg)
 
+    def _kill_or_drop_drone(self, ns: str, reason: str) -> None:
+        """Execute true Gazebo kill/drop so evicted drone leaves the flight plane."""
+        if ns not in self.namespaces:
+            return
+        already_evicted = ns in self.evicted_drones
+        self.evicted_drones.add(ns)
+        self.target_pose.pop(ns, None)
+        self.ff_twist.pop(ns, None)
+        self.integrals[ns] = np.zeros(3)
+        self.prev_pos_err[ns] = None
+
+        has_enable_bridge = self.gz_enable_pubs[ns].get_subscription_count() > 0
+        if has_enable_bridge:
+            self.descending_killed.discard(ns)
+            self._set_drone_motor_enabled(ns, False, publish_arm_topic=True)
+            if not already_evicted:
+                self.get_logger().warn(
+                    f'[Gazebo Eviction] Cut rotors (/enable=False) on {ns} ({reason}).'
+                )
+        else:
+            # Pure MulticopterVelocityControl fallback without /enable bridge:
+            # command rapid vertical descent until z < 0.15 m, then zero twist.
+            self.descending_killed.add(ns)
+            self.arm_state_pubs[ns].publish(Bool(data=False))
+            if not already_evicted:
+                self.get_logger().warn(
+                    f'[Gazebo Eviction] Commanding rapid floor drop (vz=-1.5m/s) on {ns} ({reason}).'
+                )
+
+    def _swarm_state_cb(self, msg: String) -> None:
+        raw = msg.data.strip()
+        if not raw.startswith('{'):
+            return
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(payload, dict):
+            return
+
+        evicted_list = payload.get('evicted_drones', [])
+        if isinstance(evicted_list, list):
+            if (
+                len(evicted_list) == 0
+                and self.evicted_drones
+                and payload.get('fsm_state') == 'WAITING_ODOM'
+            ):
+                self.evicted_drones.clear()
+                self.descending_killed.clear()
+            for entry in evicted_list:
+                if isinstance(entry, dict):
+                    did = str(entry.get('drone_id', '')).strip()
+                    reason = str(entry.get('reason', 'evicted'))
+                    if did and did not in self.evicted_drones:
+                        self._kill_or_drop_drone(did, reason)
+
+    def _swarm_command_cb(self, msg: String) -> None:
+        raw = msg.data.strip()
+        if not raw.startswith('{'):
+            return
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(payload, dict):
+            return
+
+        action = str(payload.get('action', '')).strip().upper()
+        if action == 'KILL_DRONE':
+            did = str(payload.get('drone_id', '')).strip()
+            reason = str(payload.get('reason', 'manual_kill'))
+            if did:
+                self._kill_or_drop_drone(did, reason)
+        elif action == 'ESTOP':
+            self._estop_cb(Empty())
+
     def _drone_arm_cb(self, msg: Bool, ns: str) -> None:
         desired = bool(msg.data)
-        if self.drone_enabled.get(ns, True) == desired:
+        if not desired:
+            self._kill_or_drop_drone(ns, 'arm_false')
             return
-        self._set_drone_motor_enabled(ns, desired, publish_arm_topic=False)
-        self.get_logger().warn(
-            f'[Gazebo Rotor Control] {ns} {"ARMED (motors enabled)" if desired else "DISARMED (motors cut)"}'
-        )
+        if self.drone_enabled.get(ns, True) == desired and ns not in self.evicted_drones:
+            return
+        self.evicted_drones.discard(ns)
+        self.descending_killed.discard(ns)
+        self._set_drone_motor_enabled(ns, True, publish_arm_topic=False)
+        self.get_logger().warn(f'[Gazebo Rotor Control] {ns} ARMED (motors enabled)')
 
     def _gt_xy_cb(self, msg: Odometry, ns: str) -> None:
         p = msg.pose.pose.position
@@ -212,17 +316,23 @@ class SwarmGazeboController(Node):
             self.gt_xy[ns] = (float(p.x), float(p.y))
 
     def _upright_drones_in_gazebo(self) -> None:
-        """Reset Gazebo world poses upright after an E-Stop/Disarm crash so ArUco tags face up."""
         world = self.world_name
 
         def _worker() -> None:
             subprocess.run(
                 [
-                    'gz', 'service', '-s', f'/world/{world}/control',
-                    '--reqtype', 'gz.msgs.WorldControl',
-                    '--reptype', 'gz.msgs.Boolean',
-                    '--timeout', '1500',
-                    '--req', 'reset: {all: true}, pause: false',
+                    'gz',
+                    'service',
+                    '-s',
+                    f'/world/{world}/control',
+                    '--reqtype',
+                    'gz.msgs.WorldControl',
+                    '--reptype',
+                    'gz.msgs.Boolean',
+                    '--timeout',
+                    '1500',
+                    '--req',
+                    'reset: {all: true}, pause: false',
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -233,10 +343,16 @@ class SwarmGazeboController(Node):
 
     def _global_arm_cb(self, msg: Bool) -> None:
         desired = bool(msg.data)
-        was_any_disarmed = any(not v for v in self.drone_enabled.values())
-        if desired and was_any_disarmed:
-            self._upright_drones_in_gazebo()
-            self.idle_until_wall = time.monotonic() + 0.45
+        was_any_disarmed = (
+            any(not v for v in self.drone_enabled.values())
+            or bool(self.evicted_drones)
+        )
+        if desired:
+            self.evicted_drones.clear()
+            self.descending_killed.clear()
+            if was_any_disarmed:
+                self._upright_drones_in_gazebo()
+                self.idle_until_wall = time.monotonic() + 0.45
         for ns in self.namespaces:
             self._set_drone_motor_enabled(ns, desired, publish_arm_topic=True)
         self.get_logger().warn(
@@ -244,7 +360,12 @@ class SwarmGazeboController(Node):
         )
 
     def _rearm_all_cb(self, _msg: Empty) -> None:
-        was_any_disarmed = any(not v for v in self.drone_enabled.values())
+        was_any_disarmed = (
+            any(not v for v in self.drone_enabled.values())
+            or bool(self.evicted_drones)
+        )
+        self.evicted_drones.clear()
+        self.descending_killed.clear()
         if was_any_disarmed:
             self._upright_drones_in_gazebo()
             self.idle_until_wall = time.monotonic() + 0.45
@@ -253,14 +374,21 @@ class SwarmGazeboController(Node):
                 self._set_drone_motor_enabled(ns, True, publish_arm_topic=True)
 
     def _estop_cb(self, _msg: Empty) -> None:
+        self.descending_killed.clear()
         for _ in range(3):
             for ns in self.namespaces:
                 self._set_drone_motor_enabled(ns, False, publish_arm_topic=True)
-        self.get_logger().error('[REMOTE E-STOP] Cut Gazebo rotors (/enable=False) on all drones!')
+        self.get_logger().error(
+            '[REMOTE E-STOP] Cut Gazebo rotors (/enable=False) on all drones!'
+        )
 
     def _reset_cb(self, _msg: Empty) -> None:
-        """Zero PID integrals, upright fallen drones if disarmed, and re-enable motors."""
-        was_any_disarmed = any(not v for v in self.drone_enabled.values())
+        was_any_disarmed = (
+            any(not v for v in self.drone_enabled.values())
+            or bool(self.evicted_drones)
+        )
+        self.evicted_drones.clear()
+        self.descending_killed.clear()
         if was_any_disarmed:
             self._upright_drones_in_gazebo()
         self.odom_state.clear()
@@ -302,7 +430,7 @@ class SwarmGazeboController(Node):
         }
 
     def _target_pose_cb(self, msg: PoseStamped, ns: str) -> None:
-        if time.monotonic() < self.idle_until_wall:
+        if time.monotonic() < self.idle_until_wall or ns in self.evicted_drones:
             return
         p = msg.pose.position
         q = msg.pose.orientation
@@ -317,20 +445,27 @@ class SwarmGazeboController(Node):
         }
 
     def _cmd_vel_cb(self, msg: Twist, ns: str) -> None:
-        if time.monotonic() < self.idle_until_wall:
+        if time.monotonic() < self.idle_until_wall or ns in self.evicted_drones:
             return
         self.ff_twist[ns] = {
-            'lin': np.array([msg.linear.x, msg.linear.y, msg.linear.z], dtype=float),
+            'lin': np.array(
+                [msg.linear.x, msg.linear.y, msg.linear.z], dtype=float
+            ),
             'ang_z': float(msg.angular.z),
             'time': time.monotonic(),
         }
 
     def _compute_apf_repulsion(self, ns: str, now: float) -> np.ndarray:
-        """Compute smooth 3D Artificial Potential Field repulsion when d_ij < repulsion_radius."""
+        """Compute smooth 3D APF repulsion across healthy active drones only."""
         rep = np.zeros(3, dtype=float)
         pi = self.odom_state[ns]['pos']
         for other in self.namespaces:
-            if other == ns or other not in self.odom_state:
+            if (
+                other == ns
+                or other in self.evicted_drones
+                or not self.drone_enabled.get(other, True)
+                or other not in self.odom_state
+            ):
                 continue
             if (now - self.odom_state[other]['time']) > self.cmd_timeout:
                 continue
@@ -350,8 +485,32 @@ class SwarmGazeboController(Node):
             return
 
         for ns in self.namespaces:
-            if not self.drone_enabled.get(ns, True):
-                # Keep MulticopterVelocityControl disabled; do NOT publish Twist (which re-enables it)
+            if ns in self.descending_killed:
+                # Velocity-only fallback when /enable is unbridged: drop to z < 0.15 m
+                if self.gz_enable_pubs[ns].get_subscription_count() > 0:
+                    self.descending_killed.discard(ns)
+                    self._set_drone_motor_enabled(ns, False, publish_arm_topic=True)
+                    continue
+                odom_entry = self.odom_state.get(ns)
+                z_cur = (
+                    float(odom_entry['pos'][2])
+                    if odom_entry is not None
+                    else 0.0
+                )
+                if z_cur >= 0.15:
+                    drop_twist = Twist()
+                    drop_twist.linear.x = 0.0
+                    drop_twist.linear.y = 0.0
+                    drop_twist.linear.z = -1.5
+                    self.gz_pubs[ns].publish(drop_twist)
+                else:
+                    self.gz_pubs[ns].publish(Twist())
+                    self.descending_killed.discard(ns)
+                    self.drone_enabled[ns] = False
+                continue
+
+            if ns in self.evicted_drones or not self.drone_enabled.get(ns, True):
+                # Keep MulticopterVelocityControl disabled; do NOT publish Twist
                 self.gz_enable_pubs[ns].publish(Bool(data=False))
                 continue
 
@@ -370,14 +529,23 @@ class SwarmGazeboController(Node):
             if not has_pose_cmd and has_vel_cmd:
                 ff = self.ff_twist[ns]
                 out = Twist()
-                out.linear.x = float(np.clip(ff['lin'][0], -self.max_vel_xy, self.max_vel_xy))
-                out.linear.y = float(np.clip(ff['lin'][1], -self.max_vel_xy, self.max_vel_xy))
-                out.linear.z = float(np.clip(ff['lin'][2], -self.max_vel_z, self.max_vel_z))
+                out.linear.x = float(
+                    np.clip(ff['lin'][0], -self.max_vel_xy, self.max_vel_xy)
+                )
+                out.linear.y = float(
+                    np.clip(ff['lin'][1], -self.max_vel_xy, self.max_vel_xy)
+                )
+                out.linear.z = float(
+                    np.clip(ff['lin'][2], -self.max_vel_z, self.max_vel_z)
+                )
                 out.angular.z = float(ff['ang_z'])
                 self.gz_pubs[ns].publish(out)
                 continue
 
-            if ns not in self.odom_state or (now - self.odom_state[ns]['time']) > self.cmd_timeout:
+            if (
+                ns not in self.odom_state
+                or (now - self.odom_state[ns]['time']) > self.cmd_timeout
+            ):
                 self.gz_pubs[ns].publish(Twist())
                 continue
 
@@ -422,7 +590,7 @@ class SwarmGazeboController(Node):
             vz_body = float(np.clip(vz_body, -self.max_vel_z, self.max_vel_z))
 
             yaw_err = normalize_angle(target['yaw'] - yaw)
-            wz = float(np.clip(self.kp_yaw * yaw_err, -1.5, 1.5))
+            wz = float(np.clip(self.kp_yaw * yaw_err, -0.8, 0.8))
 
             out = Twist()
             out.linear.x = float(vx_body)
@@ -434,12 +602,13 @@ class SwarmGazeboController(Node):
     def stop_all(self) -> None:
         zero = Twist()
         for _ in range(5):
-            for pub in self.gz_pubs.values():
-                pub.publish(zero)
+            for ns, pub in self.gz_pubs.items():
+                if ns not in self.evicted_drones and self.drone_enabled.get(ns, True):
+                    pub.publish(zero)
             time.sleep(0.02)
 
 
-def main(args=None) -> None:
+def main(args: Optional[List[str]] = None) -> None:
     rclpy.init(args=args)
     node = SwarmGazeboController()
     try:

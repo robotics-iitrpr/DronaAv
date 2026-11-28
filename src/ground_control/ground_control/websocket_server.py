@@ -1,9 +1,7 @@
-from __future__ import annotations
-
 import asyncio
 import json
 import re
-from typing import Any
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 import rclpy
 import websockets
@@ -26,14 +24,14 @@ IGNORED_SYSTEM_TOPICS = frozenset({
 })
 
 LOCALHOST_ORIGIN_RE = re.compile(r'^https?://(localhost|127\.0\.0\.1)(:\d+)?$')
-MAX_DRAIN_PER_TICK = 256
+MAX_DRAIN_PER_TICK = 512
 IDLE_SPIN_SLEEP_SEC = 0.002
 
 
-def _parse_allowlist_entries(raw: str) -> tuple[set[str], dict[str, str]]:
+def _parse_allowlist_entries(raw: str) -> Tuple[Set[str], Dict[str, str]]:
     """Parse comma-separated 'name' or 'name:pkg/interface/Type' entries."""
-    names: set[str] = set()
-    explicit_types: dict[str, str] = {}
+    names: Set[str] = set()
+    explicit_types: Dict[str, str] = {}
     for entry in raw.split(','):
         token = entry.strip()
         if not token:
@@ -92,15 +90,15 @@ class TopicWebSocketBridge(Node):
             srv_raw
         )
 
-        self._discovered_topics: dict[str, list[str]] = {}
-        self._discovered_services: dict[str, list[str]] = {}
-        self._subscriptions_by_topic: dict[tuple[str, str], Any] = {}
-        self._publishers_by_topic: dict[str, tuple[str, Any, Any]] = {}
-        self._service_clients_by_name: dict[str, tuple[str, Any, Any]] = {}
-        self._ws_clients: set[Any] = set()
+        self._discovered_topics: Dict[str, List[str]] = {}
+        self._discovered_services: Dict[str, List[str]] = {}
+        self._subscriptions_by_topic: Dict[Tuple[str, str], Any] = {}
+        self._publishers_by_topic: Dict[str, Tuple[str, Any, Any]] = {}
+        self._service_clients_by_name: Dict[str, Tuple[str, Any, Any]] = {}
+        self._ws_clients: Set[Any] = set()
         self._message_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=2048)
         self._queue_full_warning = False
-        self._last_topics_message: str | None = None
+        self._last_topics_message: Optional[str] = None
         self._ros_work_counter = 0
 
     def _is_topic_allowlisted(self, topic_name: str) -> bool:
@@ -110,7 +108,7 @@ class TopicWebSocketBridge(Node):
         return '*' in self._service_allowlist or service_name in self._service_allowlist
 
     def _topic_message(self) -> str:
-        topics: list[dict[str, Any]] = []
+        topics: List[Dict[str, Any]] = []
         known_topics = dict(self._discovered_topics)
         for pub_topic, (pub_type, _, _) in self._publishers_by_topic.items():
             if pub_topic not in known_topics:
@@ -130,7 +128,7 @@ class TopicWebSocketBridge(Node):
                     'is_image': type_name in IMAGE_MESSAGE_TYPES,
                 })
 
-        services: list[dict[str, Any]] = []
+        services: List[Dict[str, Any]] = []
         for srv_name, srv_types in sorted(self._discovered_services.items()):
             for srv_type in srv_types:
                 services.append({
@@ -146,8 +144,8 @@ class TopicWebSocketBridge(Node):
         })
 
     def _ensure_publisher(
-        self, topic_name: str, fallback_type_name: str | None = None
-    ) -> tuple[str, Any, Any] | None:
+        self, topic_name: str, fallback_type_name: Optional[str] = None
+    ) -> Optional[Tuple[str, Any, Any]]:
         existing = self._publishers_by_topic.get(topic_name)
         if existing is not None:
             return existing
@@ -187,8 +185,8 @@ class TopicWebSocketBridge(Node):
             return None
 
     def _ensure_service_client(
-        self, service_name: str, fallback_type_name: str | None = None
-    ) -> tuple[str, Any, Any] | None:
+        self, service_name: str, fallback_type_name: Optional[str] = None
+    ) -> Optional[Tuple[str, Any, Any]]:
         existing = self._service_clients_by_name.get(service_name)
         if existing is not None:
             return existing
@@ -228,12 +226,12 @@ class TopicWebSocketBridge(Node):
             return None
 
     def _refresh_topics(self) -> None:
-        discovered: dict[str, list[str]] = {}
+        discovered: Dict[str, List[str]] = {}
         for topic_name, type_names in self.get_topic_names_and_types():
             discovered[topic_name] = sorted(set(type_names))
         self._discovered_topics = discovered
 
-        discovered_services: dict[str, list[str]] = {}
+        discovered_services: Dict[str, List[str]] = {}
         for srv_name, srv_types in self.get_service_names_and_types():
             if srv_name.endswith((
                 '/describe_parameters',
@@ -248,7 +246,6 @@ class TopicWebSocketBridge(Node):
             discovered_services[srv_name] = sorted(set(srv_types))
         self._discovered_services = discovered_services
 
-        # Prune subscriptions whose topic/type disappeared
         active_keys = {
             (t_name, ty_name)
             for t_name, ty_list in discovered.items()
@@ -349,8 +346,9 @@ class TopicWebSocketBridge(Node):
             if self._message_queue.qsize() < self._message_queue.maxsize // 2:
                 self._queue_full_warning = False
 
-    async def _handle_client(self, websocket: Any, _path: str | None = None) -> None:
-        # Cross-version Origin validation compatible with websockets 10.x (Humble/Jazzy apt) through 13+
+    async def _handle_client(
+        self, websocket: Any, _path: Optional[str] = None
+    ) -> None:
         headers = getattr(websocket, 'request_headers', None)
         if headers is None and hasattr(websocket, 'request'):
             headers = getattr(websocket.request, 'headers', None)
@@ -371,13 +369,15 @@ class TopicWebSocketBridge(Node):
             self._ws_clients.discard(websocket)
 
     async def _send_reply(
-        self, websocket: Any, payload: dict[str, Any], req_id: Any = None
+        self, websocket: Any, payload: Dict[str, Any], req_id: Any = None
     ) -> None:
         if req_id is not None:
             payload['id'] = req_id
         await websocket.send(json.dumps(payload))
 
-    async def _handle_client_message(self, websocket: Any, raw_message: str | bytes) -> None:
+    async def _handle_client_message(
+        self, websocket: Any, raw_message: Union[str, bytes]
+    ) -> None:
         try:
             request = json.loads(raw_message)
         except json.JSONDecodeError as error:
@@ -414,7 +414,7 @@ class TopicWebSocketBridge(Node):
             )
 
     async def _handle_publish_request(
-        self, websocket: Any, request: dict[str, Any], req_id: Any
+        self, websocket: Any, request: Dict[str, Any], req_id: Any
     ) -> None:
         topic_name = request.get('topic')
         message_values = request.get('msg')
@@ -456,7 +456,18 @@ class TopicWebSocketBridge(Node):
         type_name, publisher, message_type = publisher_data
         message = message_type()
         try:
-            set_message_fields(message, message_values)
+            # Allow dict payloads under std_msgs/msg/String.data by JSON-encoding cleanly if needed
+            if (
+                type_name == 'std_msgs/msg/String'
+                and 'data' in message_values
+                and isinstance(message_values['data'], dict)
+            ):
+                normalized_values: Dict[str, Any] = {
+                    'data': json.dumps(message_values['data'])
+                }
+            else:
+                normalized_values = message_values
+            set_message_fields(message, normalized_values)
         except (AssertionError, AttributeError, TypeError, ValueError) as error:
             await self._send_reply(
                 websocket,
@@ -481,7 +492,7 @@ class TopicWebSocketBridge(Node):
         )
 
     async def _handle_service_request(
-        self, websocket: Any, request: dict[str, Any], req_id: Any
+        self, websocket: Any, request: Dict[str, Any], req_id: Any
     ) -> None:
         service_name = request.get('service')
         request_values = request.get('request', {})
@@ -624,7 +635,7 @@ class TopicWebSocketBridge(Node):
             self._refresh_topics()
 
     async def _spin_ros(self) -> None:
-        """Bounded callback-drain loop removing the legacy 100 msg/s throughput ceiling."""
+        """Drain all queued ROS callbacks per tick without a 100 msg/s ceiling."""
         executor = SingleThreadedExecutor()
         executor.add_node(self)
         try:
@@ -652,9 +663,9 @@ class TopicWebSocketBridge(Node):
             executor.shutdown()
 
 
-def main(args: list[str] | None = None) -> None:
+def main(args: Optional[List[str]] = None) -> None:
     rclpy.init(args=args)
-    node: TopicWebSocketBridge | None = None
+    node: Optional[TopicWebSocketBridge] = None
     try:
         node = TopicWebSocketBridge()
         asyncio.run(node.run())

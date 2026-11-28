@@ -161,41 +161,103 @@ export const Circle2DView: React.FC = () => {
         .map((id) => telemetryBuffer.drones.get(id))
         .filter((d): d is NonNullable<typeof d> => Boolean(d));
 
-      // Plot ROS-received target orbit ring / polygon from received target poses
+      // Plot self-healing target orbit ring & equidistant angular spokes from /swarm/state.formation
+      const shSnap = telemetryBuffer.swarmState;
       if (overlays.expectedPath) {
-        const activeTargets = drones.filter((d) => d.hasTarget);
-        if (activeTargets.length > 0) {
-          const meanRx =
-            activeTargets.reduce((s, d) => s + d.targetPosition.x, 0) /
-            activeTargets.length;
-          const meanRy =
-            activeTargets.reduce((s, d) => s + d.targetPosition.y, 0) /
-            activeTargets.length;
-          const meanRadius =
-            activeTargets.reduce(
-              (s, d) =>
-                s +
-                Math.hypot(
-                  d.targetPosition.x - meanRx,
-                  d.targetPosition.y - meanRy
-                ),
-              0
-            ) / activeTargets.length;
+        const activeTargets = drones.filter(
+          (d) => d.selfHealingStatus !== 'EVICTED' && d.hasTarget
+        );
+        const centerRx =
+          shSnap?.formation?.center_xy?.[0] ??
+          (activeTargets.length > 0
+            ? activeTargets.reduce((s, d) => s + d.targetPosition.x, 0) /
+              activeTargets.length
+            : 0);
+        const centerRy =
+          shSnap?.formation?.center_xy?.[1] ??
+          (activeTargets.length > 0
+            ? activeTargets.reduce((s, d) => s + d.targetPosition.y, 0) /
+              activeTargets.length
+            : 0);
+        const curRadius =
+          shSnap?.formation?.current_radius ??
+          (activeTargets.length > 0
+            ? activeTargets.reduce(
+                (s, d) =>
+                  s +
+                  Math.hypot(
+                    d.targetPosition.x - centerRx,
+                    d.targetPosition.y - centerRy
+                  ),
+                0
+              ) / activeTargets.length
+            : 0);
+        const tgtRadius = shSnap?.formation?.target_radius ?? curRadius;
 
-          if (meanRadius > 0.05) {
-            ctx.save();
-            ctx.strokeStyle = '#0284C7';
-            ctx.lineWidth = 1.8;
-            ctx.setLineDash([6, 4]);
+        if (
+          shSnap &&
+          tgtRadius > 0.05 &&
+          Math.abs(curRadius - tgtRadius) > 0.012
+        ) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(5, 150, 105, 0.55)';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.arc(
+            toX(centerRx),
+            toY(centerRy),
+            tgtRadius * pxPerM,
+            0,
+            Math.PI * 2
+          );
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        if (curRadius > 0.05) {
+          ctx.save();
+          ctx.strokeStyle = '#0284C7';
+          ctx.lineWidth = 1.9;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          ctx.arc(
+            toX(centerRx),
+            toY(centerRy),
+            curRadius * pxPerM,
+            0,
+            Math.PI * 2
+          );
+          ctx.stroke();
+
+          // Equidistant radial spokes (90° -> 120° -> 180°)
+          ctx.strokeStyle = 'rgba(2, 132, 199, 0.30)';
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([3, 3]);
+          for (const d of activeTargets) {
             ctx.beginPath();
-            ctx.arc(toX(meanRx), toY(meanRy), meanRadius * pxPerM, 0, Math.PI * 2);
+            ctx.moveTo(toX(centerRx), toY(centerRy));
+            ctx.lineTo(toX(d.targetPosition.x), toY(d.targetPosition.y));
             ctx.stroke();
-            ctx.restore();
+          }
+          ctx.restore();
+
+          if (shSnap?.formation) {
+            ctx.fillStyle = '#0369A1';
+            ctx.font = 'bold 10px ui-monospace, monospace';
+            ctx.textAlign = 'right';
+            ctx.fillText(
+              `R=${curRadius.toFixed(2)}m (tgt ${tgtRadius.toFixed(2)}m) · Δθ=${shSnap.formation.angular_spacing_deg.toFixed(0)}°`,
+              width - 12,
+              18
+            );
           }
         }
       }
 
-      const odomDrones = drones.filter((d) => d.hasOdom);
+      const odomDrones = drones.filter(
+        (d) => d.selfHealingStatus !== 'EVICTED' && d.hasOdom
+      );
       for (let i = 0; i < odomDrones.length; i += 1) {
         for (let j = i + 1; j < odomDrones.length; j += 1) {
           const a = odomDrones[i];
@@ -219,14 +281,44 @@ export const Circle2DView: React.FC = () => {
       }
 
       for (const d of drones) {
+        const isEvicted = d.selfHealingStatus === 'EVICTED';
+        const isSuspect = d.selfHealingStatus === 'SUSPECT';
         const ax = toX(d.position.x);
         const ay = toY(d.position.y);
         const tx = toX(d.targetPosition.x);
         const ty = toY(d.targetPosition.y);
         const isLost =
+          !isEvicted &&
           d.hasOdom &&
           (d.lastOdomMs === 0 ||
             nowMs - d.lastOdomMs > SAFETY_THRESHOLDS.locStaleTimeoutMs);
+
+        if (isEvicted) {
+          if (d.hasOdom) {
+            ctx.save();
+            ctx.fillStyle = '#CBD5E1';
+            ctx.strokeStyle = '#64748B';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.arc(ax, ay, 6.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.strokeStyle = '#475569';
+            ctx.lineWidth = 2.0;
+            ctx.beginPath();
+            ctx.moveTo(ax - 5.5, ay - 5.5);
+            ctx.lineTo(ax + 5.5, ay + 5.5);
+            ctx.moveTo(ax + 5.5, ay - 5.5);
+            ctx.lineTo(ax - 5.5, ay + 5.5);
+            ctx.stroke();
+            ctx.font = 'bold 9.5px ui-monospace, monospace';
+            ctx.fillStyle = '#64748B';
+            ctx.textAlign = 'center';
+            ctx.fillText(`${d.namespace} [EVICTED]`, ax, ay - 11);
+            ctx.restore();
+          }
+          continue;
+        }
 
         // Received ROS target trail
         if (overlays.expectedPath && d.hasTarget && d.targetTrailCount >= 2) {
@@ -291,6 +383,13 @@ export const Circle2DView: React.FC = () => {
         // Actual Drone Marker + Yaw Heading Arrow
         if (d.hasOdom) {
           ctx.save();
+          if (isSuspect) {
+            ctx.strokeStyle = '#F59E0B';
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.arc(ax, ay, 11, 0, Math.PI * 2);
+            ctx.stroke();
+          }
           ctx.globalAlpha = isLost ? 0.3 : 1.0;
           const yawRad = ((d.yawDeg ?? 0) * Math.PI) / 180;
           const tipX = ax + Math.cos(yawRad) * 15;
@@ -400,6 +499,28 @@ export const Circle2DView: React.FC = () => {
         .map((id) => telemetryBuffer.drones.get(id))
         .filter((d): d is NonNullable<typeof d> => Boolean(d));
 
+      // Highlight flat z_base reference line for LEVEL_Z / RECONFIG_XY clarity
+      const zBaseRef =
+        telemetryBuffer.swarmState?.formation?.z_base ?? params.zBase;
+      const pyBase = toY(zBaseRef);
+      ctx.save();
+      ctx.strokeStyle = '#94B8D7';
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(padL, pyBase);
+      ctx.lineTo(padL + plotW, pyBase);
+      ctx.stroke();
+      ctx.restore();
+
+      const shFsmTag = telemetryBuffer.swarmState?.fsm_state;
+      if (shFsmTag) {
+        ctx.fillStyle = '#0369A1';
+        ctx.font = 'bold 10px ui-monospace, monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText(shFsmTag, width - 12, 18);
+      }
+
       let latestT = 16;
       for (const d of drones) {
         if (d.zHistory.length > 0) {
@@ -413,9 +534,10 @@ export const Circle2DView: React.FC = () => {
       let plottedAny = false;
       for (const d of drones) {
         if (d.zHistory.length < 2) continue;
+        const isEvicted = d.selfHealingStatus === 'EVICTED';
 
         // Dashed ROS-received target Z*(t)
-        if (overlays.expectedPath) {
+        if (overlays.expectedPath && !isEvicted) {
           ctx.save();
           ctx.strokeStyle = d.color;
           ctx.globalAlpha = 0.5;
@@ -441,8 +563,9 @@ export const Circle2DView: React.FC = () => {
 
         // Solid ROS-received actual Z(t)
         ctx.save();
-        ctx.strokeStyle = d.color;
-        ctx.lineWidth = 2.1;
+        ctx.strokeStyle = isEvicted ? '#94A3B8' : d.color;
+        ctx.globalAlpha = isEvicted ? 0.35 : 1.0;
+        ctx.lineWidth = isEvicted ? 1.4 : 2.1;
         ctx.beginPath();
         let started = false;
         for (const pt of d.zHistory) {

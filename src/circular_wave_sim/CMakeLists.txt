@@ -26,7 +26,10 @@ install(
 
 install(
   PROGRAMS
+  circular_motion/ring_geometry.py
+  circular_motion/fault_monitor.py
   circular_motion/circular_structure_generator.py
+  circular_motion/circular_structure_generator_baseline.py
   circular_motion/aruco_odometry_bridge.py
   circular_motion/preflight_circular_wave_validator.py
   circular_motion/pluto_cascaded_rc_controller.py
@@ -41,6 +44,12 @@ install(
   PROGRAMS circular_motion/circular_structure_generator.py
   DESTINATION lib/${PROJECT_NAME}
   RENAME circular_wave_generator
+)
+
+install(
+  PROGRAMS circular_motion/circular_structure_generator_baseline.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME circular_wave_generator_baseline
 )
 
 install(

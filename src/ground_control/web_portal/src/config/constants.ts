@@ -65,7 +65,7 @@ export const DEFAULT_FORMATION_PARAMS: FormationParams = {
   tWave: 6.0,
   dSafe: SAFETY_THRESHOLDS.defaultSafeSeparationM,
   ceilingHeight: SAFETY_THRESHOLDS.ceilingHeightM,
-  cameraHfovDeg: 70,
+  cameraHfovDeg: 80,
   geofenceHalfX: 2.0,
   geofenceHalfY: 2.0,
   geofenceMaxZ: 2.5,
@@ -73,7 +73,7 @@ export const DEFAULT_FORMATION_PARAMS: FormationParams = {
   totalCycles: 5,
   lineSpacing: 0.50,
   lineAxis: 'Y',
-  circleRadius: 0.60,
+  circleRadius: 0.80,
   tRot: 12.0,
 };
 

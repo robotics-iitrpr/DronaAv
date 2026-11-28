@@ -24,7 +24,7 @@ export const SwarmHealthPanel: React.FC = () => {
   const boundarySafe = !kpis.geofenceBreached && !kpis.fovBreached;
   const allTracked =
     kpis.receivedAnyOdomCount > 0 &&
-    kpis.trackedCount === kpis.totalDrones &&
+    kpis.trackedCount === kpis.activeDroneCount &&
     kpis.originTagLocked !== false;
 
   return (
@@ -147,13 +147,18 @@ export const SwarmHealthPanel: React.FC = () => {
                   : 'text-[#E11D48]'
             }`}
           >
-            {kpis.trackedCount}/{kpis.totalDrones} OK (
+            {kpis.trackedCount}/{kpis.activeDroneCount} OK (
             {kpis.localizationUptimePct !== null
               ? `${kpis.localizationUptimePct.toFixed(0)}%`
               : 'N/A'}
             )
           </div>
           <div className="font-mono text-[10px] text-[#475569]">
+            {kpis.evictedCount > 0 ? (
+              <span className="font-bold text-slate-600">
+                {kpis.evictedCount} Evicted ·{' '}
+              </span>
+            ) : null}
             Origin ID {SAFETY_THRESHOLDS.originArucoTagId}:{' '}
             {kpis.originTagLocked === null
               ? 'N/A'

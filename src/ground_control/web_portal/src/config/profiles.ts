@@ -164,6 +164,8 @@ export const PRESET_PROFILES: Record<Exclude<ProfileId, 'custom'>, TopicConfig> 
     wsUrl: 'ws://127.0.0.1:8765',
     videoUrl: 'http://127.0.0.1:8080',
     defaultCameraTopic: '/overhead_camera/image',
+    swarmCommandTopic: '/swarm/command',
+    mockFaultTopic: '/swarm/mock_fault',
     drones: buildDroneSlots(4, 'sim_circular_x3'),
     telemetryTemplates: {
       odometry: '/{ns}/odometry',
@@ -200,6 +202,8 @@ export const PRESET_PROFILES: Record<Exclude<ProfileId, 'custom'>, TopicConfig> 
     wsUrl: 'ws://127.0.0.1:8765',
     videoUrl: 'http://127.0.0.1:8080',
     defaultCameraTopic: '/overhead_camera/aruco_debug',
+    swarmCommandTopic: '/swarm/command',
+    mockFaultTopic: '/swarm/mock_fault',
     drones: buildDroneSlots(4, 'sim_aruco_line'),
     telemetryTemplates: {
       odometry: '/aruco/{ns}/odometry',
@@ -245,6 +249,8 @@ export const PRESET_PROFILES: Record<Exclude<ProfileId, 'custom'>, TopicConfig> 
     wsUrl: 'ws://127.0.0.1:8765',
     videoUrl: 'http://127.0.0.1:8080',
     defaultCameraTopic: '/overhead_camera/aruco_debug',
+    swarmCommandTopic: '/swarm/command',
+    mockFaultTopic: '/swarm/mock_fault',
     drones: buildDroneSlots(4, 'hardware_pluto'),
     telemetryTemplates: {
       odometry: '/{ns}_odom',

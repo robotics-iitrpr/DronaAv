@@ -215,12 +215,16 @@ A single `960x540` RGB camera frame is $\sim 1.55\text{ MB}$ raw (`>2 MB` if ser
 - **`ground_control.launch.py`:** Starts `websocket_server` and `video_server` standalone with pre-configured `publish_allowlist` entries for `/swarm/*` lifecycle commands, `/d1_arm..d10_arm`, `/drone_0..9/enable`, `/X3_1..10/arm`, and `service_allowlist` entries for `/d1_arm..d10_arm:std_srvs/srv/SetBool`.
 - **`circular_wave_live.launch.py`:** Unified single-command launcher (provided in `src/circular_wave_sim/launch/circular_wave_live.launch.py` and mirrored in `src/ground_control/launch/circular_wave_live.launch.py`) that spawns Gazebo Harmonic (`x3_sim.launch.py`), `circular_wave_generator`, `pluto_cascaded_rc_controller`, `px4_rpyt_bridge`, `websocket_server`, and `video_server` inside a single ROS 2 DDS discovery session.
 
-### 4.4 Standalone Circular Wave Simulation Package (`src/circular_wave_sim`)
-To integrate the Circular Wave simulation stack cleanly onto `feat/swarm-gcs` without git path or `colcon` package-name collisions against other branches, the complete Gazebo X3 simulation and trajectory control suite is packaged inside its own dedicated folder `src/circular_wave_sim/` (`ament_cmake` package `circular_wave_sim`):
-- **`circular_wave_generator` (`circular_motion/circular_structure_generator.py`):** `50 Hz` dual-formation FSM supporting both **Task 2 (`WAITING_ODOM -> TAKEOFF -> ALIGN_CIRCLE -> CIRCULAR_WAVE -> LAND -> COMPLETED`)** and **Task 1 (`WAITING_ODOM -> TAKEOFF -> ALIGN_LINE -> LINE_WAVE -> LAND -> COMPLETED`)** with live `/swarm/set_task` (`std_msgs/msg/String`) switching, exact $O(N^3)$ Kuhn-Munkres non-crossing collinear slot assignment (`line_spacing = 0.50 m` default for `N = 4`), non-crossing minimum-chord circular slot assignment (`R = 0.60 m` for `N = 4`, `R >= 0.80 m` for `N != 4`), zero-endpoint vertical clearance lanes (`16*tau^2*(1-tau)^2`) during convergence, `250 ms` odometry watchdog, `0.40 m` 3D collision guard, and live handlers for `/swarm/emergency_stop`, `/swarm/arm`, `/swarm/reset`, and `/swarm/hover_freeze`.Passing `enable_line_wave:=false` disables Task 1 switching on the ROS node to allow deterministic testing of the frontend `Task 1: Line Wave — Not Available (N/A)` interlock.
-- **`pluto_cascaded_rc_controller` & `px4_rpyt_bridge`:** `50 Hz` cascaded Position PI + Velocity PID + nonlinear 3D thrust-vectoring controller aligned with `pluto_trajectory_controller` (`5.0 us/deg`, `+-20°`, `AUX4 = 1500/1200`, `is_auto_pilot_on = False`) publishing `1000–2000 us` MagisV2 RC PWM on `/X3_1..N/magis_rc` and `/d1..dN_drone_command` alongside PX4 NED attitude/thrust setpoints, while `x3_swarm_gazebo_controller` bridges `/X3_i/enable` directly to Gazebo's `MulticopterVelocityControl` plugin so Remote E-Stop and Global/Per-Drone Disarm cut simulated rotors immediately.
-- **`aruco_odometry_bridge`:** Single centered `10 ft` (`3.048 m`) overhead ArUco `solvePnPGeneric` + LM localizer (`/X3_1..N/vision/odom`, `/d1..dN_odom`, `/overhead_camera/aruco_debug`) in 4-drone mode (automatically switching to dual cameras when `num_drones != 4`).
-- **Live Telemetry vs. `N/A` Contract:** In live Gazebo runs, `/X3_i/odometry`, `/X3_i/target_pose`, `/X3_i/cmd_vel`, `/X3_i/magis_rc`, `/swarm/state`, and `/overhead_camera/image` stream live into the Web Portal (`LIVE WS` mode), while unsimulated sensors (`Battery: N/A`, `Origin ID 100: N/A`, `Cycle N/A`, `Win N/A`) strictly display `N/A` with zero synthetic fallback values.
+### 4.4 Standalone Resilient Circular Wave Simulation Package (`src/circular_wave_sim`)
+To integrate the fault-tolerant Circular Wave simulation stack cleanly onto `feat/swarm-gcs` without git path or `colcon` package-name collisions against other branches, the complete Gazebo X3 simulation, pure-Python geometry/fault modules, and trajectory control suite is packaged inside `src/circular_wave_sim/` (`ament_cmake` package `circular_wave_sim`):
+- **Modular Pure-Python Architecture (`ring_geometry.py` & `fault_monitor.py`, zero `rclpy` imports):**
+  - `ring_geometry.py` implements dynamic collision-safe ring scaling (`N=4 -> 0.80 m`, `N=3 -> 0.65 m`, `N=2 -> 0.50 m`, `N=1 -> 0.00 m` centroid hover, `N>=5 -> max(0.80, ...)`), `10 ft` (`3.05 m`) camera frustum bounds (`compute_max_camera_fov_radius`), branch-cut safe `wrap_angle_pi`, circular-mean minimum-displacement CCW cyclic slot assignment (`solve_minimum_displacement_slots` — zero path crossings; `270°` anchored at `0°` shift when `90°` is evicted), minimum-jerk quintic splines, C1 velocity-continuous cubic Hermite splines (`LevelZSpline`, `PolarReconfigSpline`), and exact analytical polar + product-rule wave feedforward derivatives.
+  - `fault_monitor.py` implements the deterministic `50 Hz` `SwarmFaultMonitor` tracking `ACTIVE`, `SUSPECT`, and `EVICTED` drones across four triggers (`odom_timeout > 0.25 s`, `tracking_error > 0.40 m`, ArUco Z-spike-protected `0.30 s` `grounded_floor` persistence, and manual `KILL_DRONE` / disarm), `0.50 s` recovery hysteresis (`< 0.25 m` error), `< 0.45 m` rear-end collision guard, and `1.50 s` rolling correlated multi-drone drop guard (`GLOBAL_FAILSAFE`).
+- **Self-Healing `circular_wave_generator` (`circular_motion/circular_structure_generator.py`, alongside verbatim backup `circular_structure_generator_baseline.py`):**
+  - Executes the sequential **`3.0 s` `FAULT_FLY_GRACE` + `3.0 s` `FAULT_HOVER_WAIT` (with `0.70 s` constant-$\alpha$ braking) $\to$ `KILL_AND_CLEAR` (immediate setpoint halt for evicted drone + `1.20..5.00 s` floor-clearance hold) $\to$ `LEVEL_Z` (`1.80 s` flat $z_{\text{base}}$ alignment) $\to$ `RECONFIG_XY` (`2.80 s` non-crossing polar shrink) $\to$ `CIRCULAR_WAVE` (`N-1` wave resync) / `DEGRADED_HOVER` (`N=1` permanent centroid hover)** FSM, while retaining live `/swarm/set_task` switching into Task 1 `LINE_WAVE`.
+  - Exposes the lean JSON contract on `/swarm/command` (`KILL_DRONE`, `CANCEL_FAULT`, `LAND_ALL`, `ESTOP`) and `/swarm/state` (`10 Hz` JSON snapshot + immediate transition/ACK push embedding `active_drones`, `evicted_drones`, `formation`, `fault`, `drones`, `last_cmd_ack`, and the last 20 `recent_events`).
+- **True Gazebo Eviction & Rotor Cutoff (`x3_swarm_gazebo_controller.py`):** Subscribes to `/swarm/state` and `/swarm/command`; upon eviction or `KILL_DRONE`, immediately clears cached setpoints and cuts `/X3_i/enable = False` without publishing `Twist` (or commands `-1.5 m/s` rapid descent until $z < 0.15\text{ m}$ if `/enable` is unbridged), physically dropping the killed quadrotor out of the shrinking flight plane while excluding it from active APF repulsion.
+- **`aruco_odometry_bridge` & `preflight_circular_wave_validator`:** Centered `10 ft` (`80°` HFOV) ArUco `solvePnPGeneric` + LM localizer plus `/swarm/mock_fault` (`drop_odom`, `freeze_pose`, `recover`) offline harness, and multi-ring (`N = 4, 3, 2` + polar shrink `4 -> 3 -> 2`) pre-flight verifier.
 
 ---
 
@@ -461,12 +465,14 @@ All mode switches (`Task 1: Line Wave` $\leftrightarrow$ `Task 2: Circular Wave`
 Clicking **CSV** in the top bar starts recording synchronized fleet telemetry snapshots at `10 Hz` (`100 ms` intervals). Clicking **Stop** halts recording and opens the **Post-Flight Telemetry & Accuracy Report** modal displaying:
 - Total Flight Duration ($\text{s}$), Total Sample Rows, Overall Fleet RMS Drift ($\text{cm}$), Peak 3D Drift ($\text{cm}$), Minimum Pairwise Separation $d_{\min}$ ($\text{m}$), Localization Uptime ($\%$), and Fault Alerts Logged.
 
-### Exported CSV Schema (`18` Columns)
+### Exported CSV Schema (`20` Columns — Self-Healing Aware)
+Evicted drones are recorded with `drone_status = EVICTED` and `target_radius_m` reflecting the active ring target (`0.80 -> 0.65 -> 0.50 -> 0.00 m`), while post-flight RMS drift, peak error, minimum separation, and localization uptime exclude intentionally evicted vehicles so active fleet accuracy is never corrupted:
 ```csv
-t_sec,mode,fsm_stage,drone_id,x,y,z,tx,ty,tz,dx,dy,dz,err_3d,yaw_deg,battery_v,min_sep_m,loc_ok
-0.100,line_wave,WAVE,X3_1,0.0082,-0.9714,1.0412,0.0000,-0.9750,1.0500,0.0082,0.0036,-0.0088,0.0126,0.00,4.110,0.6512,1
+t_sec,mode,fsm_stage,drone_id,drone_status,target_radius_m,x,y,z,tx,ty,tz,dx,dy,dz,err_3d,yaw_deg,battery_v,min_sep_m,loc_ok
+4.200,circle_wave,RECONFIG_XY,X3_1,ACTIVE,0.650,0.6312,0.3644,1.2988,0.6350,0.3666,1.3000,-0.0038,-0.0022,-0.0012,0.0045,120.00,4.110,1.1260,1
+4.200,circle_wave,RECONFIG_XY,X3_2,EVICTED,0.650,0.0014,0.7992,0.0500,N/A,N/A,N/A,N/A,N/A,N/A,N/A,90.00,4.080,1.1260,0
 ```
-Operators can also download the structured session **Event Log JSON** (`{ summary, events }`) with one click.
+Operators can also download the structured session **Event Log JSON** (`{ summary, events }`) capturing every `FAULT_DETECTED`, `EARLY_PROXIMITY_HOLD`, `DRONE_KILLED`, `STATE_CHANGE` (`LEVEL_Z`, `RECONFIG_XY`), and `WAVE_RESYNC` event with one click.
 
 ---
 
@@ -486,20 +492,33 @@ Operators can also download the structured session **Event Log JSON** (`{ summar
 
 ## 12. Deployment, Verification & Troubleshooting Runbook
 
-### 12.1 Automated Verification Commands
+### 12.1 Environment Installation (`apt` + `requirements.txt` + `npm`) & Verification
 
 ```bash
-# 1. Verify Python 3.10 / 3.12 syntax & build ROS 2 packages
+# 0. Install Python dependencies via root requirements.txt (preserving ROS 2 rclpy site-packages)
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# 1. Verify Python 3.10 / 3.12 syntax, unit tests, pre-flight validator & colcon build
+source /opt/ros/jazzy/setup.bash
+pytest src/circular_wave_sim/circular_motion/test_self_healing_circular_swarm.py -v
 python3 -m py_compile \
+  src/circular_wave_sim/circular_motion/ring_geometry.py \
+  src/circular_wave_sim/circular_motion/fault_monitor.py \
+  src/circular_wave_sim/circular_motion/circular_structure_generator.py \
+  src/circular_wave_sim/scripts/x3_swarm_gazebo_controller.py \
   src/ground_control/ground_control/video_server.py \
   src/ground_control/ground_control/websocket_server.py \
   src/ground_control/launch/ground_control.launch.py \
-  src/ground_control/launch/circular_wave_live.launch.py \
   src/circular_wave_sim/launch/circular_wave_live.launch.py
 colcon build --symlink-install --packages-select circular_wave_sim ground_control
+source install/setup.bash
+ros2 run circular_wave_sim preflight_circular_wave_validator
 
 # 2. Verify strict TypeScript & offline production bundle
 cd src/ground_control/web_portal
+npm install
 npx tsc --noEmit
 npm run build
 

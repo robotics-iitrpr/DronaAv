@@ -124,7 +124,19 @@ export function loadPersistedTopicConfig(): TopicConfig {
       parsed.fieldPaths &&
       parsed.commands
     ) {
-      return parsed as TopicConfig;
+      return {
+        ...parsed,
+        swarmCommandTopic:
+          typeof parsed.swarmCommandTopic === 'string' &&
+          parsed.swarmCommandTopic.trim()
+            ? parsed.swarmCommandTopic.trim()
+            : '/swarm/command',
+        mockFaultTopic:
+          typeof parsed.mockFaultTopic === 'string' &&
+          parsed.mockFaultTopic.trim()
+            ? parsed.mockFaultTopic.trim()
+            : '/swarm/mock_fault',
+      } as TopicConfig;
     }
   } catch {
     // Fall back to default preset if storage is unavailable or corrupted

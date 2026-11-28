@@ -1,11 +1,11 @@
-from __future__ import annotations
-
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 DEFAULT_PUBLISH_ALLOWLIST = ','.join([
+    '/swarm/command:std_msgs/msg/String',
+    '/swarm/mock_fault:std_msgs/msg/String',
     '/swarm/emergency_stop:std_msgs/msg/Empty',
     '/swarm/arm:std_msgs/msg/Bool',
     '/swarm/takeoff:std_msgs/msg/Empty',

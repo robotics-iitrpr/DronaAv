@@ -8,6 +8,90 @@ export type LineProjectionPlane = 'XZ' | 'YZ';
 
 export type FsmStage = 'WAITING_ODOM' | 'TAKEOFF' | 'ALIGN' | 'WAVE' | 'LAND';
 
+export type SelfHealingFsmState =
+  | 'WAITING_ODOM'
+  | 'TAKEOFF'
+  | 'ALIGN_CIRCLE'
+  | 'CIRCULAR_WAVE'
+  | 'FAULT_FLY_GRACE'
+  | 'FAULT_HOVER_WAIT'
+  | 'KILL_AND_CLEAR'
+  | 'LEVEL_Z'
+  | 'RECONFIG_XY'
+  | 'DEGRADED_HOVER'
+  | 'GLOBAL_FAILSAFE'
+  | 'ALIGN_LINE'
+  | 'LINE_WAVE'
+  | 'LAND'
+  | 'COMPLETED';
+
+export type DroneSelfHealingStatus = 'ACTIVE' | 'SUSPECT' | 'EVICTED';
+
+export interface EvictedDroneRecord {
+  drone_id: string;
+  reason: string;
+  evicted_at: number;
+}
+
+export interface SwarmFormationSnapshot {
+  center_xy: [number, number];
+  z_base: number;
+  amplitude: number;
+  current_radius: number;
+  target_radius: number;
+  angular_spacing_deg: number;
+  wave_envelope: number;
+  orbit_envelope: number;
+  reconfig_progress: number;
+}
+
+export interface SwarmFaultSnapshot {
+  suspect_drone: string | null;
+  stage: string;
+  reason: string | null;
+  elapsed_sec: number;
+  remaining_to_hover_sec: number;
+  remaining_to_kill_sec: number;
+  early_proximity_triggered: boolean;
+}
+
+export interface SwarmDroneReportItem {
+  status: DroneSelfHealingStatus;
+  slot_angle_deg: number | null;
+  wave_phase_deg: number | null;
+  tracking_error_m: number | null;
+  odom_age_ms: number | null;
+}
+
+export interface SwarmCommandAck {
+  cmd_id: string;
+  action: string;
+  ok: boolean;
+  message: string;
+}
+
+export interface SwarmRecentEvent {
+  ts: number;
+  type: string;
+  drone_id: string | null;
+  detail: string;
+}
+
+export interface SwarmSelfHealingSnapshot {
+  timestamp: number;
+  fsm_state: string;
+  task_mode?: SwarmTaskMode;
+  hover_frozen?: boolean;
+  enable_self_healing: boolean;
+  active_drones: string[];
+  evicted_drones: EvictedDroneRecord[];
+  formation: SwarmFormationSnapshot;
+  fault: SwarmFaultSnapshot;
+  drones: Record<string, SwarmDroneReportItem>;
+  last_cmd_ack: SwarmCommandAck | null;
+  recent_events: SwarmRecentEvent[];
+}
+
 export type ProfileId =
   | 'sim_circular_x3'
   | 'sim_aruco_line'
@@ -92,6 +176,8 @@ export interface TopicConfig {
   wsUrl: string;
   videoUrl: string;
   defaultCameraTopic: string;
+  swarmCommandTopic: string;
+  mockFaultTopic: string;
   drones: DroneSlotConfig[];
   telemetryTemplates: TelemetryTopicTemplates;
   fieldPaths: FieldPathMapping;
@@ -212,6 +298,10 @@ export interface DroneLiveSnapshot {
   locHz: number | null;
   lastOdomMs: number;
   locLost: boolean;
+  selfHealingStatus: DroneSelfHealingStatus;
+  evictedReason: string | null;
+  slotAngleDeg: number | null;
+  wavePhaseDeg: number | null;
 }
 
 export interface ProximityPairAlert {
@@ -256,6 +346,8 @@ export interface SwarmKpiSummary {
   trackedCount: number;
   receivedAnyOdomCount: number;
   totalDrones: number;
+  activeDroneCount: number;
+  evictedCount: number;
   originTagLocked: boolean | null;
   localizationUptimePct: number | null;
   proximityPairs: ProximityPairAlert[];
@@ -341,6 +433,8 @@ export interface FlightSampleRow {
   mode: SwarmTaskMode;
   fsmStage: string;
   droneId: string;
+  droneStatus: DroneSelfHealingStatus;
+  targetRadiusM: number | null;
   x: number | null;
   y: number | null;
   z: number | null;

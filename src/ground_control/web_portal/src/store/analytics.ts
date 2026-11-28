@@ -4,11 +4,13 @@ import type {
   CircleAccuracyMetrics,
   DataSourceMode,
   DroneLiveSnapshot,
+  DroneSelfHealingStatus,
   FormationParams,
   LineAccuracyMetrics,
   PreFlightReport,
   ProximityPairAlert,
   SwarmKpiSummary,
+  SwarmSelfHealingSnapshot,
   SwarmTaskMode,
   ValidationAssertion,
   ValidationSeverity,
@@ -21,10 +23,12 @@ export function computeRecommendedMinRadius(
 ): number {
   const n = Math.max(1, numDrones);
   if (n === 1) return 0.5;
-  const perimeterBound = (n * Math.max(0.45, dSafe * 1.12)) / (2 * Math.PI);
   const chordBound = (dSafe * 1.15) / (2 * Math.sin(Math.PI / n));
-  const baseMin = n === 4 ? 0.6 : 0.8;
-  return Math.round(Math.max(baseMin, perimeterBound, chordBound) * 100) / 100;
+  if (n === 2) return Math.round(Math.max(0.5, chordBound) * 100) / 100;
+  if (n === 3) return Math.round(Math.max(0.65, chordBound) * 100) / 100;
+  if (n === 4) return Math.round(Math.max(0.8, chordBound) * 100) / 100;
+  const perimeterBound = (n * (dSafe + 0.05)) / (2 * Math.PI);
+  return Math.round(Math.max(0.8, perimeterBound, chordBound) * 100) / 100;
 }
 
 export function computeVisibleCrestWidth(
@@ -53,13 +57,28 @@ export function computeVisibleFootprintAtHeight(
 }
 
 export function detectReportedModeFromFsm(
-  rawFsmState: string | null
+  rawFsmState: string | null,
+  swarmState: SwarmSelfHealingSnapshot | null = null
 ): SwarmTaskMode | null {
+  if (swarmState?.task_mode) {
+    return swarmState.task_mode;
+  }
   if (!rawFsmState) return null;
   const upper = rawFsmState.trim().toUpperCase();
   if (!upper) return null;
   if (upper.includes('LINE')) return 'line_wave';
-  if (upper.includes('CIRC') || upper.includes('ORBIT')) return 'circle_wave';
+  if (
+    upper.includes('CIRC') ||
+    upper.includes('ORBIT') ||
+    upper.includes('FAULT_FLY_GRACE') ||
+    upper.includes('FAULT_HOVER_WAIT') ||
+    upper.includes('KILL_AND_CLEAR') ||
+    upper.includes('LEVEL_Z') ||
+    upper.includes('RECONFIG_XY') ||
+    upper.includes('DEGRADED_HOVER')
+  ) {
+    return 'circle_wave';
+  }
   return null;
 }
 
@@ -104,6 +123,7 @@ export interface LiveEvalContext {
   sourceMode: DataSourceMode;
   wsConnected: boolean;
   rawFsmState: string | null;
+  swarmState?: SwarmSelfHealingSnapshot | null;
 }
 
 export function evaluateSwarmTelemetry(
@@ -117,6 +137,7 @@ export function evaluateSwarmTelemetry(
     sourceMode: 'mock',
     wsConnected: true,
     rawFsmState: null,
+    swarmState: null,
   }
 ): {
   drones: DroneLiveSnapshot[];
@@ -128,23 +149,53 @@ export function evaluateSwarmTelemetry(
   let peakErrM = 0;
   let trackedCount = 0;
   let receivedAnyOdomCount = 0;
+  let evictedCount = 0;
   let sumValidTicks = 0;
   let sumTotalTicks = 0;
   let geofenceBreached = false;
   let fovBreached = false;
   let breachReason: string | null = null;
 
+  const swarmSnap = liveContext.swarmState ?? null;
+  const evictedReasons = new Map<string, string>();
+  if (swarmSnap && Array.isArray(swarmSnap.evicted_drones)) {
+    for (const item of swarmSnap.evicted_drones) {
+      if (item && typeof item.drone_id === 'string') {
+        evictedReasons.set(item.drone_id, item.reason ?? 'evicted');
+      }
+    }
+  }
+
   for (const id of orderedIds) {
     const raw = droneMap.get(id);
     if (!raw) continue;
 
-    const hasOdom = raw.hasOdom;
-    const hasTarget = raw.hasTarget;
-    const ageMs = hasOdom && raw.lastOdomMs > 0 ? nowMs - raw.lastOdomMs : Infinity;
-    // locLost is ONLY true if odometry was previously received and then stalled >250ms
-    const locLost = hasOdom && ageMs > SAFETY_THRESHOLDS.locStaleTimeoutMs;
+    const droneReport = swarmSnap?.drones?.[raw.namespace];
+    let selfHealingStatus: DroneSelfHealingStatus = raw.selfHealingStatus ?? 'ACTIVE';
+    if (evictedReasons.has(raw.namespace) || droneReport?.status === 'EVICTED') {
+      selfHealingStatus = 'EVICTED';
+    } else if (
+      droneReport?.status === 'SUSPECT' ||
+      swarmSnap?.fault?.suspect_drone === raw.namespace
+    ) {
+      selfHealingStatus = 'SUSPECT';
+    } else if (swarmSnap) {
+      selfHealingStatus = 'ACTIVE';
+    }
 
-    if (hasOdom) {
+    const isEvicted = selfHealingStatus === 'EVICTED';
+    if (isEvicted) {
+      evictedCount += 1;
+    }
+
+    const hasOdom = raw.hasOdom;
+    const hasTarget = !isEvicted && raw.hasTarget;
+    const ageMs = hasOdom && raw.lastOdomMs > 0 ? nowMs - raw.lastOdomMs : Infinity;
+    // Evicted drones are excluded from active LOC LOST alarms & uptime penalties
+    const locLost =
+      !isEvicted && hasOdom && ageMs > SAFETY_THRESHOLDS.locStaleTimeoutMs;
+
+    if (hasOdom && !isEvicted) {
       receivedAnyOdomCount += 1;
       raw.totalHealthSamples += 1;
       if (!locLost) {
@@ -161,12 +212,15 @@ export function evaluateSwarmTelemetry(
     }
     let locHz: number | null = null;
     if (hasOdom) {
-      if (!locLost && raw.rxTimestampsMs.length >= 2) {
+      if (!isEvicted && !locLost && raw.rxTimestampsMs.length >= 2) {
         const spanSec =
           (raw.rxTimestampsMs[raw.rxTimestampsMs.length - 1] -
             raw.rxTimestampsMs[0]) *
           0.001;
-        locHz = spanSec > 0.04 ? Math.round(((raw.rxTimestampsMs.length - 1) / spanSec) * 10) / 10 : 0;
+        locHz =
+          spanSec > 0.04
+            ? Math.round(((raw.rxTimestampsMs.length - 1) / spanSec) * 10) / 10
+            : 0;
       } else {
         locHz = 0;
       }
@@ -174,7 +228,7 @@ export function evaluateSwarmTelemetry(
 
     let driftDelta: Vec3 | null = null;
     let drift3dM: number | null = null;
-    if (hasOdom && hasTarget) {
+    if (!isEvicted && hasOdom && hasTarget) {
       const dx = raw.position.x - raw.targetPosition.x;
       const dy = raw.position.y - raw.targetPosition.y;
       const dz = raw.position.z - raw.targetPosition.z;
@@ -187,7 +241,7 @@ export function evaluateSwarmTelemetry(
       }
     }
 
-    if (hasOdom && !locLost && raw.position.z > 0.12) {
+    if (!isEvicted && hasOdom && !locLost && raw.position.z > 0.12) {
       if (
         Math.abs(raw.position.x) > params.geofenceHalfX ||
         Math.abs(raw.position.y) > params.geofenceHalfY ||
@@ -273,13 +327,19 @@ export function evaluateSwarmTelemetry(
       locHz,
       lastOdomMs: raw.lastOdomMs,
       locLost,
+      selfHealingStatus,
+      evictedReason: isEvicted
+        ? (evictedReasons.get(raw.namespace) ?? raw.evictedReason ?? 'evicted')
+        : null,
+      slotAngleDeg: droneReport?.slot_angle_deg ?? null,
+      wavePhaseDeg: droneReport?.wave_phase_deg ?? null,
     });
   }
 
-  // Pairwise 3D separation strictly across drones with received odometry
+  // Pairwise 3D separation strictly across NON-EVICTED drones with received odometry
   const activeOdomDrones = snapshots.filter(
     (s): s is DroneLiveSnapshot & { position: Vec3 } =>
-      s.hasOdom && s.position !== null
+      s.selfHealingStatus !== 'EVICTED' && s.hasOdom && s.position !== null
   );
 
   let minSeparationM: number | null = null;
@@ -335,7 +395,10 @@ export function evaluateSwarmTelemetry(
   const odomPoints = activeOdomDrones.map((s) => s.position);
   const geomSample = targetPoints.length >= 2 ? targetPoints : odomPoints;
   const pca = computeHorizontalPcaSpread(geomSample);
-  const rosReportedMode = detectReportedModeFromFsm(liveContext.rawFsmState);
+  const rosReportedMode = detectReportedModeFromFsm(
+    liveContext.rawFsmState,
+    swarmSnap
+  );
   const modeTitle =
     mode === 'line_wave' ? 'Task 1: Line Wave' : 'Task 2: Circular Wave';
 
@@ -410,7 +473,7 @@ export function evaluateSwarmTelemetry(
       };
 
   const circleMetrics: CircleAccuracyMetrics = modeAvailable
-    ? computeCircleAccuracy(snapshots, params)
+    ? computeCircleAccuracy(snapshots, params, swarmSnap)
     : {
         meanRadialErrorM: null,
         maxRadialErrorM: null,
@@ -427,6 +490,8 @@ export function evaluateSwarmTelemetry(
   const localizationUptimePct =
     sumTotalTicks > 0 ? (sumValidTicks / sumTotalTicks) * 100 : null;
 
+  const activeDroneCount = Math.max(0, snapshots.length - evictedCount);
+
   return {
     drones: snapshots,
     kpis: {
@@ -441,6 +506,8 @@ export function evaluateSwarmTelemetry(
       trackedCount,
       receivedAnyOdomCount,
       totalDrones: snapshots.length,
+      activeDroneCount,
+      evictedCount,
       originTagLocked,
       localizationUptimePct,
       proximityPairs,
@@ -542,11 +609,12 @@ function computeLineAccuracy(
 
 function computeCircleAccuracy(
   drones: DroneLiveSnapshot[],
-  params: FormationParams
+  params: FormationParams,
+  swarmSnap: SwarmSelfHealingSnapshot | null = null
 ): CircleAccuracyMetrics {
   const withOdom = drones.filter(
     (d): d is DroneLiveSnapshot & { position: Vec3 } =>
-      d.hasOdom && d.position !== null
+      d.selfHealingStatus !== 'EVICTED' && d.hasOdom && d.position !== null
   );
   if (withOdom.length === 0) {
     return {
@@ -563,13 +631,17 @@ function computeCircleAccuracy(
   let zErrCount = 0;
   const anglesRad: number[] = [];
 
+  const cx = swarmSnap?.formation?.center_xy?.[0] ?? 0;
+  const cy = swarmSnap?.formation?.center_xy?.[1] ?? 0;
+  const fallbackRadius =
+    swarmSnap?.formation?.current_radius ?? params.circleRadius;
+
   for (const d of withOdom) {
-    // Compare against ROS target radius if target exists, else configured circleRadius
     const refRadius =
       d.hasTarget && d.targetPosition !== null
-        ? Math.hypot(d.targetPosition.x, d.targetPosition.y)
-        : params.circleRadius;
-    const rActual = Math.hypot(d.position.x, d.position.y);
+        ? Math.hypot(d.targetPosition.x - cx, d.targetPosition.y - cy)
+        : fallbackRadius;
+    const rActual = Math.hypot(d.position.x - cx, d.position.y - cy);
     const rErr = Math.abs(rActual - refRadius);
     sumRadialErr += rErr;
     if (rErr > maxRadialErr) maxRadialErr = rErr;
@@ -579,7 +651,7 @@ function computeCircleAccuracy(
       zErrCount += 1;
     }
 
-    let ang = Math.atan2(d.position.y, d.position.x);
+    let ang = Math.atan2(d.position.y - cy, d.position.x - cx);
     if (ang < 0) ang += 2 * Math.PI;
     anglesRad.push(ang);
   }
@@ -814,8 +886,11 @@ export function runPreFlightValidation(
         : `Peak speeds and ${peakAccel.toFixed(2)} m/s² acceleration are well within Pluto 1.2 flight envelope.`,
   });
 
-  // 5. Live System & Hardware Readiness Gate
-  const activeSlice = readiness.drones.slice(0, n);
+  // 5. Live System & Hardware Readiness Gate (excluding intentionally evicted drones)
+  const activeSlice = readiness.drones
+    .slice(0, n)
+    .filter((d) => d.selfHealingStatus !== 'EVICTED');
+  const expectedActiveCount = Math.max(1, activeSlice.length);
   const freshOdomCount = activeSlice.filter(
     (d) => d.hasOdom && !d.locLost
   ).length;
@@ -845,20 +920,20 @@ export function runPreFlightValidation(
     sysMeasured = 'WS Disconnected';
     sysDetail = 'ROS 2 WebSocket server (127.0.0.1:8765) is unreachable.';
   } else if (
-    freshOdomCount < n ||
+    freshOdomCount < expectedActiveCount ||
     lowBatDrones.length > 0 ||
     !readiness.estopPublishable
   ) {
     sysStatus = 'FAIL';
-    sysMeasured = `Odom ${freshOdomCount}/${n} | E-Stop ${readiness.estopPublishable ? 'OK' : 'LOCKED'}`;
+    sysMeasured = `Odom ${freshOdomCount}/${expectedActiveCount} | E-Stop ${readiness.estopPublishable ? 'OK' : 'LOCKED'}`;
     sysDetail = !readiness.estopPublishable
       ? 'Remote E-Stop topic is not in websocket_server publish_allowlist!'
       : lowBatDrones.length > 0
         ? `Critical battery (<15%) reported on ${lowBatDrones.map((d) => d.namespace).join(', ')}.`
-        : `Only ${freshOdomCount}/${n} drones have fresh ROS odometry (<250 ms).`;
+        : `Only ${freshOdomCount}/${expectedActiveCount} active drones have fresh ROS odometry (<250 ms).`;
   } else if (!readiness.videoHealthy) {
     sysStatus = 'WARN';
-    sysMeasured = `Odom ${freshOdomCount}/${n} | Video Offline`;
+    sysMeasured = `Odom ${freshOdomCount}/${expectedActiveCount} | Video Offline`;
     sysDetail =
       'Telemetry & E-Stop ready, but local MJPEG video_server (8080) is not responding.';
   } else {

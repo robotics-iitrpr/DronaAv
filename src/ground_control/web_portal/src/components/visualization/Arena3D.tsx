@@ -403,6 +403,10 @@ const RosTargetFormationCurve3D: React.FC<{
     stems: [],
   });
   const [circlePts, setCirclePts] = useState<[number, number, number][]>([]);
+  const [flatRingPts, setFlatRingPts] = useState<[number, number, number][]>([]);
+  const [spokeSegs, setSpokeSegs] = useState<
+    Array<[[number, number, number], [number, number, number]]>
+  >([]);
   const lastUpdateRef = useRef(0);
 
   useFrame(({ clock }) => {
@@ -423,6 +427,7 @@ const RosTargetFormationCurve3D: React.FC<{
       const d = telemetryBuffer.drones.get(id);
       if (
         d &&
+        d.selfHealingStatus !== 'EVICTED' &&
         d.hasTarget &&
         Number.isFinite(d.targetPosition.x) &&
         Number.isFinite(d.targetPosition.y) &&
@@ -430,6 +435,35 @@ const RosTargetFormationCurve3D: React.FC<{
       ) {
         receivedTargets.push({ ...d.targetPosition });
       }
+    }
+
+    const shForm = telemetryBuffer.swarmState?.formation;
+    if (mode === 'circle_wave' && shForm && shForm.current_radius > 0.05) {
+      const rRing = shForm.current_radius;
+      const cx0 = shForm.center_xy[0];
+      const cy0 = shForm.center_xy[1];
+      const z0 = shForm.z_base;
+      const ring: [number, number, number][] = [];
+      for (let k = 0; k <= 64; k += 1) {
+        const ang = (k / 64) * Math.PI * 2;
+        ring.push(
+          enuToThree({
+            x: cx0 + rRing * Math.cos(ang),
+            y: cy0 + rRing * Math.sin(ang),
+            z: z0,
+          })
+        );
+      }
+      setFlatRingPts(ring);
+      setSpokeSegs(
+        receivedTargets.map((p) => [
+          enuToThree({ x: cx0, y: cy0, z: z0 }),
+          enuToThree({ x: p.x, y: p.y, z: z0 }),
+        ])
+      );
+    } else {
+      setFlatRingPts((prev) => (prev.length === 0 ? prev : []));
+      setSpokeSegs((prev) => (prev.length === 0 ? prev : []));
     }
 
     if (receivedTargets.length < 2) {
@@ -544,18 +578,47 @@ const RosTargetFormationCurve3D: React.FC<{
     );
   }
 
-  if (circlePts.length < 2) return null;
+  if (circlePts.length < 2 && flatRingPts.length < 2) return null;
   return (
-    <Line
-      points={circlePts}
-      color="#0284C7"
-      lineWidth={1.8}
-      dashed
-      dashSize={0.08}
-      gapSize={0.06}
-      transparent
-      opacity={0.75}
-    />
+    <group>
+      {flatRingPts.length >= 2 && (
+        <Line
+          points={flatRingPts}
+          color="#94B8D7"
+          lineWidth={1.3}
+          dashed
+          dashSize={0.07}
+          gapSize={0.05}
+          transparent
+          opacity={0.65}
+        />
+      )}
+      {spokeSegs.map((seg, idx) => (
+        <Line
+          key={idx}
+          points={seg}
+          color="#38BDF8"
+          lineWidth={1.1}
+          dashed
+          dashSize={0.05}
+          gapSize={0.04}
+          transparent
+          opacity={0.45}
+        />
+      ))}
+      {circlePts.length >= 2 && (
+        <Line
+          points={circlePts}
+          color="#0284C7"
+          lineWidth={1.8}
+          dashed
+          dashSize={0.08}
+          gapSize={0.06}
+          transparent
+          opacity={0.75}
+        />
+      )}
+    </group>
   );
 };
 
@@ -572,8 +635,10 @@ const LiveDroneActor3D: React.FC<{
 
   const [locLostUi, setLocLostUi] = useState(false);
   const [hasOdomUi, setHasOdomUi] = useState(false);
+  const [evictedUi, setEvictedUi] = useState(false);
   const locLostRef = useRef(false);
   const hasOdomRef = useRef(false);
+  const evictedRef = useRef(false);
 
   const rawSlot = telemetryBuffer.drones.get(droneId);
   const baseColor = rawSlot?.color ?? '#2563EB';
@@ -635,9 +700,11 @@ const LiveDroneActor3D: React.FC<{
     }
 
     const nowMs = performance.now();
+    const isEvicted = d.selfHealingStatus === 'EVICTED';
     const hasOdom = d.hasOdom;
-    const hasTarget = d.hasTarget;
+    const hasTarget = !isEvicted && d.hasTarget;
     const isLost =
+      !isEvicted &&
       hasOdom &&
       (d.lastOdomMs === 0 ||
         nowMs - d.lastOdomMs > SAFETY_THRESHOLDS.locStaleTimeoutMs);
@@ -649,6 +716,10 @@ const LiveDroneActor3D: React.FC<{
     if (isLost !== locLostRef.current) {
       locLostRef.current = isLost;
       setLocLostUi(isLost);
+    }
+    if (isEvicted !== evictedRef.current) {
+      evictedRef.current = isEvicted;
+      setEvictedUi(isEvicted);
     }
 
     const [tx, ty, tz] = enuToThree(d.targetPosition);
@@ -671,13 +742,16 @@ const LiveDroneActor3D: React.FC<{
     }
 
     if (bodyMatRef.current) {
-      bodyMatRef.current.opacity = isLost ? 0.28 : 1.0;
+      bodyMatRef.current.color.set(isEvicted ? '#94A3B8' : baseColor);
+      bodyMatRef.current.opacity = isEvicted ? 0.42 : isLost ? 0.28 : 1.0;
     }
     if (arrowMatRef.current) {
-      arrowMatRef.current.opacity = isLost ? 0.28 : 1.0;
+      arrowMatRef.current.color.set(isEvicted ? '#94A3B8' : baseColor);
+      arrowMatRef.current.opacity = isEvicted ? 0.35 : isLost ? 0.28 : 1.0;
     }
 
-    const showTether = overlays.driftTethers && hasOdom && hasTarget;
+    const showTether =
+      !isEvicted && overlays.driftTethers && hasOdom && hasTarget;
     tetherLineObj.visible = showTether;
     if (showTether) {
       const attr = tetherLineObj.geometry.getAttribute(
@@ -697,7 +771,8 @@ const LiveDroneActor3D: React.FC<{
       );
     }
 
-    const showTrail = overlays.actualTrails && hasOdom && d.trailCount >= 2;
+    const showTrail =
+      !isEvicted && overlays.actualTrails && hasOdom && d.trailCount >= 2;
     trailLineObj.visible = showTrail;
     if (showTrail) {
       const attr = trailLineObj.geometry.getAttribute(
@@ -828,14 +903,14 @@ const LiveDroneActor3D: React.FC<{
               <span
                 className="whitespace-nowrap rounded border px-1.5 py-0.2 font-mono text-[9px] font-bold shadow-xs"
                 style={{
-                  backgroundColor: '#FFFFFFEE',
-                  borderColor: baseColor,
-                  color: '#0F172A',
+                  backgroundColor: evictedUi ? '#F1F5F9EE' : '#FFFFFFEE',
+                  borderColor: evictedUi ? '#94A3B8' : baseColor,
+                  color: evictedUi ? '#64748B' : '#0F172A',
                 }}
               >
-                {labelText}
+                {evictedUi ? `✕ ${labelText} [EVICTED]` : labelText}
               </span>
-              {locLostUi && (
+              {locLostUi && !evictedUi && (
                 <span className="animate-pulse whitespace-nowrap rounded bg-[#E11D48] px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-white shadow">
                   LOC LOST
                 </span>
