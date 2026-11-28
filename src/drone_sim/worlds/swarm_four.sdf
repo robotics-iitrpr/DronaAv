@@ -2,7 +2,7 @@
 <!--
   Four-Drone Pluto-Scaled Quadrotor Swarm World for Gazebo Harmonic
   Models: X3_1, X3_2, X3_3, X3_4 with top-mounted DICT_4X4_50 ArUco markers (IDs 0..3)
-  Sensor: Single centered 10 ft (3.048 m) overhead ceiling camera for 4-drone R=0.60 m wave coverage
+  Sensor: Single centered 10 ft (3.048 m) overhead ceiling camera covering R=0.80->0.65->0.50 m rings
 -->
 <sdf version="1.6">
   <world name="swarm_four">
@@ -100,7 +100,7 @@
           <visualize>false</visualize>
           <topic>/overhead_camera/image</topic>
           <camera>
-            <horizontal_fov>1.221730</horizontal_fov>
+            <horizontal_fov>1.396263</horizontal_fov>
             <image>
               <width>1280</width>
               <height>960</height>

@@ -1,29 +1,59 @@
-# Multi-Drone Circular Rotating Wave Module (`circular_motion`)
+# Fault-Tolerant, Self-Healing Circular Rotating Wave Module (`circular_motion`)
 
-ROS 2 trajectory generator, anti-flip single/dual-camera overhead ArUco localization + live HUD bridge, cascaded 3D thrust-vectoring MagisV2 RC controller, PX4 NED/FRD attitude bridge, and offline pre-flight validator for a scalable multi-quadrotor **Circular Rotating Wave** formation (`X3_1` to `X3_N`, default `N = 4` using a single centered `10 ft` camera and `R = 0.60 m`).
-
----
-
-## Module Files & Executables
-
-- `circular_structure_generator.py` (`ros2 run drone_sim circular_wave_generator`): 50 Hz 5-stage FSM, `R = 0.60 m` default in 4-drone single-camera mode (`R >= 0.80 m` for `N != 4`), `/d1..dN_trajectory_setpoint` mirror, `250 ms` watchdog, `0.40 m` 3D collision guard, and live `/swarm/emergency_stop`, `/swarm/arm`, and `/swarm/hover_freeze` handlers.
-- `aruco_odometry_bridge.py` (`ros2 run drone_sim aruco_odometry_bridge`): Offline mock odometry bridge + single centered `10 ft` Gazebo camera `solvePnPGeneric` + LM localizer for 4-drone mode (dual cameras for `N != 4`) with **upright-normal (`R_cam[2,2] <= 0`) anti-flip gating**, `/d1..dN_odom` + `/overhead_camera/aruco_debug` outputs, and interactive OpenCV HUD (`R`, `N`, `L`).
-- `pluto_cascaded_rc_controller.py` (`ros2 run drone_sim pluto_cascaded_rc_controller`): 50 Hz 2-stage Cascaded Position PI + Velocity PID controller aligned with `pluto_trajectory_controller` (`5.0 us/deg`, `+-20 deg`, `AUX4 = 1500/1200`, `is_auto_pilot_on = False`) outputting `/<ns>/magis_rc`, `/<ns>/attitude_thrust_sp`, `/d1..dN_armed`, and `/d1..dN_drone_command`.
-- `px4_rpyt_bridge.py` (`ros2 run drone_sim px4_rpyt_bridge`): Converts ENU/FLU `(roll, pitch, thrust, yaw)` setpoints into PX4 **World NED / Body FRD** quaternions and `-Z` upward thrust (`/<ns>/px4_ned/...`, plus native `/fmu/in/*_v1` `px4_msgs` topics with `1.5 s` pre-arm streaming when `px4_msgs` is sourced).
-- `preflight_circular_wave_validator.py` (`ros2 run drone_sim preflight_circular_wave_validator`): Offline NumPy/Matplotlib verifier outputting `circular_wave_validation.png`.
-- `OVERVIEW_FOR_REVIEW.md`: Detailed architectural and mathematical guide.
+Modular ROS 2 Jazzy / Humble (Python 3.10-compatible) trajectory planning, fault monitoring, single/dual-camera overhead ArUco localization, cascaded 3D thrust-vectoring MagisV2 RC control, PX4 NED/FRD attitude bridging, and offline pre-flight verification for a resilient multi-quadrotor **Circular Rotating Wave** formation (`4 -> 3 -> 2 -> 1`, generalizable to any initial `N >= 2`).
 
 ---
 
-## Process to Build & Run
+## Prerequisites & Installation (`requirements.txt`)
 
 ```bash
-# 1. Build & validate from workspace root:
+# Install ROS 2 / Gazebo system packages and Python requirements from workspace root:
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+---
+
+## Module Architecture & Files
+
+- **`ring_geometry.py`** *(Pure Python, zero `rclpy` imports)*:
+  - Dynamic collision-safe radius schedule (`N=4 -> 0.80 m`, `N=3 -> 0.65 m`, `N=2 -> 0.50 m`, `N=1 -> 0.00 m`, `N>=5 -> max(0.80, ...)`), 10 ft (`3.05 m`) camera frustum clearance, `wrap_angle_pi` branch-cut protection, circular-mean minimum-displacement CCW slot solver (`solve_minimum_displacement_slots`), quintic & C1 Hermite splines (`LevelZSpline`, `PolarReconfigSpline`), and exact analytical polar + product-rule wave feedforward velocities.
+- **`fault_monitor.py`** *(Pure Python, zero `rclpy` imports)*:
+  - 50 Hz `SwarmFaultMonitor` tracking `ACTIVE`, `SUSPECT`, and `EVICTED` drones across 4 triggers (`odom_timeout > 0.25 s`, `tracking_error > 0.40 m`, ArUco-spike-protected `grounded_floor` persistence `0.30 s`, and explicit `KILL_DRONE` / disarm), `0.50 s` recovery hysteresis (`< 0.25 m` error), `1.50 s` correlated multi-drone drop failsafe guard, and `< 0.45 m` rear-end proximity guard.
+- **`circular_structure_generator.py`** (`ros2 run drone_sim circular_wave_generator`):
+  - 50 Hz deterministic self-healing FSM (`WAITING_ODOM -> TAKEOFF -> ALIGN_CIRCLE -> CIRCULAR_WAVE -> FAULT_FLY_GRACE -> FAULT_HOVER_WAIT -> KILL_AND_CLEAR -> LEVEL_Z -> RECONFIG_XY -> CIRCULAR_WAVE / DEGRADED_HOVER / GLOBAL_FAILSAFE`) plus Task 1 collinear `LINE_WAVE` compatibility and lean JSON `/swarm/command` & `/swarm/state` contract.
+- **`circular_structure_generator_baseline.py`** (`ros2 run drone_sim circular_wave_generator_baseline`):
+  - Preserved verbatim backup of the pre-self-healing baseline generator.
+- **`aruco_odometry_bridge.py`** (`ros2 run drone_sim aruco_odometry_bridge`):
+  - Overhead `solvePnPGeneric` + LM ArUco localizer, standalone closed-loop mock responder, and `/swarm/mock_fault` (`drop_odom`, `freeze_pose`, `recover`) fault-injection harness.
+- **`preflight_circular_wave_validator.py`** (`ros2 run drone_sim preflight_circular_wave_validator`):
+  - Validates `N = 4` (`0.80 m`), `N = 3` (`0.65 m`), and `N = 2` (`0.50 m`) rings, polar shrink transitions (`4 -> 3 -> 2`), dynamic limits, and 10 ft ceiling camera FOV clearance.
+- **`test_self_healing_circular_swarm.py`**:
+  - Offline unit test suite verifying every mathematical, spline, hysteresis, and safety invariant.
+- **`OVERVIEW_FOR_REVIEW.md`**:
+  - In-depth mathematical derivations, timing proofs, Gazebo physics audit, and architecture reference.
+
+---
+
+## Build, Test & Run Commands
+
+```bash
+# 1. Run pure-Python unit tests & multi-ring pre-flight validator:
+pytest src/drone_sim/circular_motion/test_self_healing_circular_swarm.py -v
+python3 src/drone_sim/circular_motion/preflight_circular_wave_validator.py
+
+# 2. Build ROS 2 packages:
 source /opt/ros/jazzy/setup.bash
+[ -f .venv/bin/activate ] && source .venv/bin/activate
 colcon build --symlink-install --packages-select drone_sim
 source install/setup.bash
-ros2 run drone_sim preflight_circular_wave_validator
 
-# 2. Launch unified Gazebo + Circular Wave + Ground Control live stack:
-ros2 launch drone_sim x3_sim.launch.py
+# 3. Launch full Gazebo + Self-Healing Circular Swarm + Ground Control bridges:
+ros2 launch drone_sim x3_sim.launch.py localization:=sim
+
+# 4. Or run standalone headless Mock Mode + fault injection without Gazebo:
+ros2 run drone_sim aruco_odometry_bridge --ros-args -p use_mock:=true -p simulate_motion:=true
+ros2 run drone_sim circular_wave_generator
+ros2 topic pub --once /swarm/mock_fault std_msgs/msg/String '{data: "{\"drone_id\":\"X3_2\",\"mode\":\"freeze_pose\"}"}'
 ```

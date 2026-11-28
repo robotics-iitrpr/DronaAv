@@ -1,59 +1,149 @@
 #!/usr/bin/env python3
+"""Fault-Tolerant, Self-Healing Multi-UAV Circular & Line Wave Trajectory Node.
+
+ROS 2 Jazzy / Humble (Python 3.10 syntax-compatible) 50 Hz trajectory generator
+implementing sequential fault tolerance and self-healing ring shrinkage
+(N -> N-1 -> ... -> 1) alongside Task 1 collinear line-wave compatibility:
+
+  WAITING_ODOM -> TAKEOFF -> ALIGN_CIRCLE -> CIRCULAR_WAVE
+    -> FAULT_FLY_GRACE (0..3s keep flying + 0.45m rear-end proximity guard)
+    -> FAULT_HOVER_WAIT (3..6s smooth brake + stationary recovery check)
+    -> KILL_AND_CLEAR (evict, stop setpoints, hold until floor clearance)
+    -> LEVEL_Z (1D vertical spline to z_base)
+    -> RECONFIG_XY (non-crossing polar minimum-displacement shrink 0.80->0.65->0.50m)
+    -> CIRCULAR_WAVE (smoothly re-execute (N-1)-drone rotating wave)
+    -> DEGRADED_HOVER (single surviving drone at permanent initial centroid)
 """
-Scalable Multi-UAV Circular Rotating Wave Trajectory Generator.
 
-ROS 2 Jazzy/Humble node implementing a 5-stage finite state machine and decoupled
-orbital + vertical travelling-wave trajectory generator for N >= 1 quadrotors.
-
-Key Integrated Capabilities:
-  - Dedicated 4-drone single-camera mode (R=0.60 m default) vs scalable N!=4 dual-camera mode (R>=0.80 m)
-  - Selectable localization source ('sim' -> /<ns>/odometry, 'vision' -> /<ns>/vision/odom, 'pluto' -> /d<k>_odom)
-  - Dual setpoint output: /<ns>/target_pose + /<ns>/cmd_vel AND /d<k>_trajectory_setpoint (nav_msgs/Odometry)
-  - Non-crossing minimum-chord circular slot assignment from arbitrary/scattered spawns
-  - Symmetric zero-jerk quintic minimum-jerk splines & wave ramp-in / ramp-out envelopes
-  - Single/dual 10 ft (3.05 m) overhead camera FOV frustum validation at wave crest
-  - Continuous 50 Hz 250 ms telemetry watchdog, 3D pairwise collision guard (d_safe = 0.40 m),
-    GCS /swarm/hover_freeze phase hold, and /swarm/emergency_stop motor cutoff
-"""
-
+from collections import deque
 from enum import Enum
 from functools import partial
+import json
 import math
-import time
-from typing import Dict, List, Optional, Tuple
+from pathlib import Path
+import sys
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
-import rclpy
-from rclpy.executors import ExternalShutdownException
-from rclpy.node import Node
-from geometry_msgs.msg import PoseStamped, Twist
-from nav_msgs.msg import Odometry
-from std_msgs.msg import Bool, Empty, String
+_MODULE_DIR = str(Path(__file__).resolve().parent)
+if _MODULE_DIR not in sys.path:
+    sys.path.insert(0, _MODULE_DIR)
+
+from fault_monitor import DroneHealthStatus, SwarmFaultMonitor  # noqa: E402
+from geometry_msgs.msg import PoseStamped, Twist  # noqa: E402
+from nav_msgs.msg import Odometry  # noqa: E402
+import rclpy  # noqa: E402
+from rclpy.executors import ExternalShutdownException  # noqa: E402
+from rclpy.node import Node  # noqa: E402
+from ring_geometry import (  # noqa: E402
+    LevelZSpline,
+    PolarReconfigSpline,
+    compute_max_camera_fov_radius,
+    compute_target_radius,
+    eval_polar_pose_vel,
+    eval_wave_z_vz,
+    hermite_eval,
+    quintic_profile,
+    solve_minimum_displacement_slots,
+    wrap_angle_pi,
+)
+from std_msgs.msg import Bool, Empty, String  # noqa: E402
 
 
-class SwarmState(Enum):
-    """Finite state machine phases for circular wave execution."""
+class SwarmState(str, Enum):
+    """Deterministic FSM states for self-healing circular wave and line wave."""
 
-    WAITING_ODOM = 0
-    TAKEOFF = 1
-    ALIGN_CIRCLE = 2
-    CIRCULAR_WAVE = 3
-    LAND = 4
-    COMPLETED = 5
+    WAITING_ODOM = 'WAITING_ODOM'
+    TAKEOFF = 'TAKEOFF'
+    ALIGN_CIRCLE = 'ALIGN_CIRCLE'
+    CIRCULAR_WAVE = 'CIRCULAR_WAVE'
+    FAULT_FLY_GRACE = 'FAULT_FLY_GRACE'
+    FAULT_HOVER_WAIT = 'FAULT_HOVER_WAIT'
+    KILL_AND_CLEAR = 'KILL_AND_CLEAR'
+    LEVEL_Z = 'LEVEL_Z'
+    RECONFIG_XY = 'RECONFIG_XY'
+    DEGRADED_HOVER = 'DEGRADED_HOVER'
+    GLOBAL_FAILSAFE = 'GLOBAL_FAILSAFE'
+    ALIGN_LINE = 'ALIGN_LINE'
+    LINE_WAVE = 'LINE_WAVE'
+    LAND = 'LAND'
+    COMPLETED = 'COMPLETED'
+
+
+def _solve_hungarian(cost_matrix: List[List[float]]) -> List[int]:
+    """Exact O(N^3) Kuhn-Munkres assignment returning slot index for each row."""
+    n = len(cost_matrix)
+    if n == 0:
+        return []
+    u = [0.0] * (n + 1)
+    v = [0.0] * (n + 1)
+    p = [0] * (n + 1)
+    way = [0] * (n + 1)
+
+    for i in range(1, n + 1):
+        p[0] = i
+        j0 = 0
+        minv = [float('inf')] * (n + 1)
+        used = [False] * (n + 1)
+        while True:
+            used[j0] = True
+            i0 = p[j0]
+            delta = float('inf')
+            j1 = 0
+            row_i0 = cost_matrix[i0 - 1]
+            for j in range(1, n + 1):
+                if not used[j]:
+                    cur = row_i0[j - 1] - u[i0] - v[j]
+                    if cur < minv[j]:
+                        minv[j] = cur
+                        way[j] = j0
+                    if minv[j] < delta:
+                        delta = minv[j]
+                        j1 = j
+            for j in range(n + 1):
+                if used[j]:
+                    u[p[j]] += delta
+                    v[j] -= delta
+                else:
+                    minv[j] -= delta
+            j0 = j1
+            if p[j0] == 0:
+                break
+        while True:
+            j1 = way[j0]
+            p[j0] = p[j1]
+            j0 = j1
+            if j0 == 0:
+                break
+
+    perm = [0] * n
+    for j in range(1, n + 1):
+        if p[j] > 0:
+            perm[p[j] - 1] = j - 1
+    return perm
+
+
+def _yaw_to_quat_zw(yaw_rad: float) -> Tuple[float, float]:
+    half = 0.5 * float(yaw_rad)
+    return math.sin(half), math.cos(half)
 
 
 class CircularStructureGenerator(Node):
-    """Scalable N-drone circular rotating wave trajectory generator node."""
+    """Fault-tolerant 50 Hz circular rotating wave & collinear line wave node."""
 
-    DEFAULT_FOUR_DRONE_RADIUS = 0.60
+    DEFAULT_FOUR_DRONE_LINE_SPACING = 0.50
 
     def __init__(self) -> None:
         super().__init__('circular_structure_generator')
 
-        # 1. Declare ROS 2 parameters (radius <= 0 selects 0.60 m for N=4, >=0.80 m for N!=4)
+        # 1. Baseline ROS 2 parameters
         self.declare_parameter('num_drones', 4)
         self.declare_parameter('drone_prefix', 'X3_')
-        self.declare_parameter('localization_source', 'sim')  # 'sim', 'vision', or 'pluto'
+        self.declare_parameter('localization_source', 'sim')
+        self.declare_parameter('task_mode', 'circle_wave')
+        self.declare_parameter('enable_line_wave', True)
         self.declare_parameter('radius', 0.0)
+        self.declare_parameter('line_spacing', 0.0)
+        self.declare_parameter('line_axis', 'Y')
         self.declare_parameter('z_base', 1.30)
         self.declare_parameter('amplitude', 0.30)
         self.declare_parameter('t_rot', 12.0)
@@ -61,7 +151,7 @@ class CircularStructureGenerator(Node):
         self.declare_parameter('rate_hz', 50.0)
         self.declare_parameter('d_safe', 0.40)
         self.declare_parameter('takeoff_duration', 4.0)
-        self.declare_parameter('align_duration', 5.0)
+        self.declare_parameter('align_duration', 4.8)
         self.declare_parameter('wave_ramp_duration', 2.0)
         self.declare_parameter('max_wave_duration', 0.0)
         self.declare_parameter('land_duration', 4.0)
@@ -71,39 +161,159 @@ class CircularStructureGenerator(Node):
         self.declare_parameter('camera_hfov_deg', 70.0)
         self.declare_parameter('camera_offset_x', 0.30)
 
-        # 2. Read and validate parameters
+        # 2. Self-healing ROS 2 parameters
+        self.declare_parameter('enable_self_healing', True)
+        self.declare_parameter('publish_cmd_vel', True)
+        self.declare_parameter('fly_grace_sec', 3.0)
+        self.declare_parameter('hover_wait_sec', 3.0)
+        self.declare_parameter('brake_ramp_sec', 0.70)
+        self.declare_parameter('tracking_error_threshold', 0.40)
+        self.declare_parameter('recovery_error_threshold', 0.25)
+        self.declare_parameter('recovery_hysteresis_sec', 0.50)
+        self.declare_parameter('proximity_early_hold_dist', 0.45)
+        self.declare_parameter('clearance_min_sec', 1.20)
+        self.declare_parameter('clearance_max_sec', 5.00)
+        self.declare_parameter('floor_z_threshold', 0.25)
+        self.declare_parameter('floor_vz_threshold', 0.20)
+        self.declare_parameter('floor_persist_sec', 0.30)
+        self.declare_parameter('level_z_duration', 1.80)
+        self.declare_parameter('reconfig_xy_duration', 2.80)
+        self.declare_parameter('correlated_fault_window_sec', 1.50)
+        self.declare_parameter('auto_land_on_single_drone', False)
+        self.declare_parameter('tangent_yaw', False)
+
+        # 3. Read & validate parameters
         self.num_drones: int = int(self.get_parameter('num_drones').value)
         if self.num_drones < 1:
             raise ValueError('Parameter num_drones must be >= 1.')
 
         self.drone_prefix: str = str(self.get_parameter('drone_prefix').value)
-        self.localization_source: str = str(self.get_parameter('localization_source').value).lower()
+        self.localization_source: str = str(
+            self.get_parameter('localization_source').value
+        ).lower()
         self.drone_namespaces: List[str] = [
             f'{self.drone_prefix}{i + 1}' for i in range(self.num_drones)
         ]
 
-        requested_radius: float = float(self.get_parameter('radius').value)
+        raw_task = str(self.get_parameter('task_mode').value).strip().lower()
+        self.enable_line_wave: bool = bool(
+            self.get_parameter('enable_line_wave').value
+        )
+        if raw_task == 'line_wave' and self.enable_line_wave:
+            self.task_mode: str = 'line_wave'
+        else:
+            self.task_mode = 'circle_wave'
+
+        raw_axis = str(self.get_parameter('line_axis').value).strip().upper()
+        self.line_axis: str = 'X' if raw_axis == 'X' else 'Y'
+
+        self.requested_radius: float = float(self.get_parameter('radius').value)
+        requested_spacing: float = float(
+            self.get_parameter('line_spacing').value
+        )
         self.z_base: float = float(self.get_parameter('z_base').value)
         self.amplitude: float = float(self.get_parameter('amplitude').value)
         self.t_rot: float = float(self.get_parameter('t_rot').value)
         self.t_wave: float = float(self.get_parameter('t_wave').value)
         self.rate_hz: float = float(self.get_parameter('rate_hz').value)
         self.d_safe: float = float(self.get_parameter('d_safe').value)
-        self.takeoff_duration: float = float(self.get_parameter('takeoff_duration').value)
-        self.align_duration: float = float(self.get_parameter('align_duration').value)
-        self.wave_ramp_duration: float = float(self.get_parameter('wave_ramp_duration').value)
-        self.max_wave_duration: float = float(self.get_parameter('max_wave_duration').value)
-        self.land_duration: float = float(self.get_parameter('land_duration').value)
-        self.settle_tolerance: float = float(self.get_parameter('settle_tolerance').value)
-        self.watchdog_timeout: float = float(self.get_parameter('watchdog_timeout').value)
-        self.ceiling_height: float = float(self.get_parameter('ceiling_height').value)
-        self.camera_hfov_deg: float = float(self.get_parameter('camera_hfov_deg').value)
-        self.camera_offset_x: float = abs(float(self.get_parameter('camera_offset_x').value))
+        self.takeoff_duration: float = max(
+            0.2, float(self.get_parameter('takeoff_duration').value)
+        )
+        self.align_duration: float = max(
+            0.2, float(self.get_parameter('align_duration').value)
+        )
+        self.wave_ramp_duration: float = max(
+            0.2, float(self.get_parameter('wave_ramp_duration').value)
+        )
+        self.max_wave_duration: float = float(
+            self.get_parameter('max_wave_duration').value
+        )
+        self.land_duration: float = max(
+            0.2, float(self.get_parameter('land_duration').value)
+        )
+        self.settle_tolerance: float = max(
+            0.01, float(self.get_parameter('settle_tolerance').value)
+        )
+        self.watchdog_timeout: float = max(
+            0.05, float(self.get_parameter('watchdog_timeout').value)
+        )
+        self.ceiling_height: float = float(
+            self.get_parameter('ceiling_height').value
+        )
+        self.camera_hfov_deg: float = float(
+            self.get_parameter('camera_hfov_deg').value
+        )
+        self.camera_offset_x: float = abs(
+            float(self.get_parameter('camera_offset_x').value)
+        )
+
+        self.enable_self_healing: bool = bool(
+            self.get_parameter('enable_self_healing').value
+        )
+        self.publish_cmd_vel: bool = bool(
+            self.get_parameter('publish_cmd_vel').value
+        )
+        self.fly_grace_sec: float = max(
+            0.1, float(self.get_parameter('fly_grace_sec').value)
+        )
+        self.hover_wait_sec: float = max(
+            0.1, float(self.get_parameter('hover_wait_sec').value)
+        )
+        self.brake_ramp_sec: float = max(
+            0.05,
+            min(
+                self.hover_wait_sec,
+                float(self.get_parameter('brake_ramp_sec').value),
+            ),
+        )
+        self.tracking_error_threshold: float = max(
+            0.05, float(self.get_parameter('tracking_error_threshold').value)
+        )
+        self.recovery_error_threshold: float = max(
+            0.02, float(self.get_parameter('recovery_error_threshold').value)
+        )
+        self.recovery_hysteresis_sec: float = max(
+            0.05, float(self.get_parameter('recovery_hysteresis_sec').value)
+        )
+        self.proximity_early_hold_dist: float = max(
+            0.10, float(self.get_parameter('proximity_early_hold_dist').value)
+        )
+        self.clearance_min_sec: float = max(
+            0.10, float(self.get_parameter('clearance_min_sec').value)
+        )
+        self.clearance_max_sec: float = max(
+            self.clearance_min_sec,
+            float(self.get_parameter('clearance_max_sec').value),
+        )
+        self.floor_z_threshold: float = max(
+            0.02, float(self.get_parameter('floor_z_threshold').value)
+        )
+        self.floor_vz_threshold: float = max(
+            0.02, float(self.get_parameter('floor_vz_threshold').value)
+        )
+        self.floor_persist_sec: float = max(
+            0.02, float(self.get_parameter('floor_persist_sec').value)
+        )
+        self.level_z_duration: float = max(
+            0.20, float(self.get_parameter('level_z_duration').value)
+        )
+        self.reconfig_xy_duration: float = max(
+            0.20, float(self.get_parameter('reconfig_xy_duration').value)
+        )
+        self.correlated_fault_window_sec: float = max(
+            0.10, float(self.get_parameter('correlated_fault_window_sec').value)
+        )
+        self.auto_land_on_single_drone: bool = bool(
+            self.get_parameter('auto_land_on_single_drone').value
+        )
+        self.tangent_yaw: bool = bool(
+            self.get_parameter('tangent_yaw').value
+        )
 
         if self.rate_hz <= 0.0:
             raise ValueError('Parameter rate_hz must be > 0.')
 
-        # Clamp wave amplitude if needed so wave troughs never strike the arena floor
         max_safe_amp = max(0.0, self.z_base - 0.20)
         if self.amplitude > max_safe_amp:
             self.get_logger().warn(
@@ -111,58 +321,129 @@ class CircularStructureGenerator(Node):
             )
             self.amplitude = max_safe_amp
 
-        # 3. Compute safe formation radius and verify 10 ft ceiling camera frustum
-        self.radius: float = self._compute_and_validate_radius(requested_radius)
+        self.target_radius: float = compute_target_radius(
+            n_active=self.num_drones,
+            d_safe=self.d_safe,
+            requested_radius=self.requested_radius,
+            n_initial=self.num_drones,
+        )
+        self.current_radius: float = self.target_radius
+        self._validate_camera_fov(self.target_radius)
+        self.line_spacing: float = self._compute_and_validate_line_spacing(
+            requested_spacing
+        )
 
-        # 4. Precompute angular rates and phase spacing
-        self.omega_rot: float = (2.0 * math.pi) / self.t_rot if self.t_rot > 0.0 else 0.0
-        self.omega_wave: float = (2.0 * math.pi) / self.t_wave if self.t_wave > 0.0 else 0.0
-        self.delta_phi: float = (2.0 * math.pi) / float(self.num_drones)
+        self.omega_rot: float = (
+            (2.0 * math.pi) / self.t_rot if self.t_rot > 0.0 else 0.0
+        )
+        self.omega_wave: float = (
+            (2.0 * math.pi) / self.t_wave if self.t_wave > 0.0 else 0.0
+        )
         self.dt: float = 1.0 / self.rate_hz
 
-        # 5. Finite State Machine & phase integrators
+        # 4. Fault monitor & self-healing state containers
+        self.fault_monitor = SwarmFaultMonitor(
+            drone_ids=self.drone_namespaces,
+            watchdog_timeout=self.watchdog_timeout,
+            tracking_error_threshold=self.tracking_error_threshold,
+            recovery_error_threshold=self.recovery_error_threshold,
+            recovery_hysteresis_sec=self.recovery_hysteresis_sec,
+            floor_z_threshold=self.floor_z_threshold,
+            floor_vz_threshold=self.floor_vz_threshold,
+            floor_persist_sec=self.floor_persist_sec,
+            correlated_fault_window_sec=self.correlated_fault_window_sec,
+            proximity_early_hold_dist=self.proximity_early_hold_dist,
+        )
+
+        self.active_drones: List[str] = list(self.drone_namespaces)
+        self.evicted_drones: List[Dict[str, Any]] = []
+        self.recent_events: Deque[Dict[str, Any]] = deque(maxlen=20)
+        self.last_cmd_ack: Optional[Dict[str, Any]] = None
+
+        # Permanent formation center (locked once in WAITING_ODOM)
+        self.center_x: float = 0.0
+        self.center_y: float = 0.0
+        self.center_locked: bool = False
+
+        # Explicit per-drone orbital angle psi[ns] and wave phase lag phi[ns]
+        self.drone_psi: Dict[str, float] = {
+            ns: (2.0 * math.pi * i) / float(max(1, self.num_drones))
+            for i, ns in enumerate(self.drone_namespaces)
+        }
+        self.drone_phi: Dict[str, float] = {
+            ns: -(2.0 * math.pi * i) / float(max(1, self.num_drones))
+            for i, ns in enumerate(self.drone_namespaces)
+        }
+        self.line_slot_assignment: Dict[str, int] = {
+            ns: i for i, ns in enumerate(self.drone_namespaces)
+        }
+
+        # Three decoupled wave/orbit scalar gains
+        self.wave_amp_gain: float = 0.0
+        self.orbit_gain: float = 0.0
+        self.wave_vel_gain: float = 0.0
+        self._wave_ramp_elapsed: float = 0.0
+        self._wave_resuming_from_hover: bool = False
+        self._resume_elapsed: float = 0.0
+        self._resume_beta_start: float = 0.0
+        self._resume_gamma_start: float = 0.0
+        self._brake_alpha_start: float = 0.0
+        self._brake_beta_start: float = 0.0
+        self._brake_gamma_start: float = 0.0
+
+        self.wave_phase: float = 0.0
+        self.wave_elapsed_active: float = 0.0
+        self.reconfig_progress: float = 0.0
+
+        # Active fault tracking
+        self.suspect_drone: Optional[str] = None
+        self.early_proximity_triggered: bool = False
+        self.clearing_drone_id: Optional[str] = None
+        self.pending_manual_kills: Deque[Tuple[str, str]] = deque()
+
+        # Spline state containers
+        self.takeoff_start_poses: Dict[str, Tuple[float, float, float]] = {}
+        self.align_line_start_poses: Dict[str, Tuple[float, float, float]] = {}
+        self.land_start_poses: Dict[str, Tuple[float, float, float]] = {}
+        self.level_z_splines: Dict[str, LevelZSpline] = {}
+        self.polar_splines: Dict[str, PolarReconfigSpline] = {}
+        self.brake_splines: Dict[
+            str, Tuple[Tuple[float, float, float], Tuple[float, float, float]]
+        ] = {}
+        self._reconfig_spline_elapsed: float = 0.0
+        self._reconfig_separation_paused: bool = False
+        self._reconfig_pause_started_t: Optional[float] = None
+
+        self.last_commanded_poses: Dict[str, Tuple[float, float, float]] = {}
+        self.last_commanded_vels: Dict[str, Tuple[float, float, float]] = {}
+        self.last_commanded_yaw: Dict[str, float] = {}
+        self.last_msg_sim_time: Dict[str, float] = {}
+        self.ignore_odom_until_sec: float = -1.0
+        self._last_loop_sec: Optional[float] = None
+        self._last_state_pub_sec: float = -10.0
+
         self.state: SwarmState = SwarmState.WAITING_ODOM
         self.state_start_time: Optional[float] = None
-        self.wave_active_time: float = 0.0
-        self.orbital_phase: float = 0.0
-        self.wave_phase: float = 0.0
         self.landing_requested: bool = False
         self.ramp_down_start_time: Optional[float] = None
         self.hover_frozen: bool = False
         self.emergency_stopped: bool = False
         self.swarm_disarmed: bool = False
-        self.drone_armed: Dict[str, bool] = {
-            ns: True for ns in self.drone_namespaces
-        }
-
-        self.center_x: float = 0.0
-        self.center_y: float = 0.0
-        self.slot_assignment: Dict[str, int] = {
-            ns: i for i, ns in enumerate(self.drone_namespaces)
-        }
-        self.odom_cache: Dict[str, Tuple[float, float, float, float]] = {}
-        self.takeoff_start_poses: Dict[str, Tuple[float, float, float]] = {}
-        self.align_start_poses: Dict[str, Tuple[float, float, float]] = {}
-        self.land_start_poses: Dict[str, Tuple[float, float, float]] = {}
-        self.last_commanded_poses: Dict[str, Tuple[float, float, float]] = {}
-
-        self.last_msg_sim_time: Dict[str, float] = {}
-        self.ignore_odom_until_wall: float = 0.0
         self._watchdog_frozen: bool = False
         self._collision_frozen: bool = False
 
-        # 6. Create per-drone subscribers and publishers
-        self.odom_subs = {}
-        self.pose_pubs = {}
-        self.vel_pubs = {}
-        self.pluto_setpoint_pubs = {}
+        # 5. Per-drone ROS 2 subscriptions & publishers
+        self.odom_subs: Dict[str, Any] = {}
+        self.pose_pubs: Dict[str, Any] = {}
+        self.vel_pubs: Dict[str, Any] = {}
+        self.pluto_setpoint_pubs: Dict[str, Any] = {}
 
         for idx, ns in enumerate(self.drone_namespaces):
-            drone_id = idx + 1
+            drone_num = idx + 1
             if self.localization_source == 'vision':
                 odom_topic = f'/{ns}/vision/odom'
             elif self.localization_source in ('pluto', 'hardware'):
-                odom_topic = f'/d{drone_id}_odom'
+                odom_topic = f'/d{drone_num}_odom'
             else:
                 odom_topic = f'/{ns}/odometry'
 
@@ -182,10 +463,9 @@ class CircularStructureGenerator(Node):
                 f'/{ns}/cmd_vel',
                 10,
             )
-            # Mirror combined pose + velocity setpoint for pluto_trajectory_controller & localization HUD
             self.pluto_setpoint_pubs[ns] = self.create_publisher(
                 Odometry,
-                f'/d{drone_id}_trajectory_setpoint',
+                f'/d{drone_num}_trajectory_setpoint',
                 10,
             )
             self.create_subscription(
@@ -196,13 +476,20 @@ class CircularStructureGenerator(Node):
             )
             self.create_subscription(
                 Bool,
-                f'/d{drone_id}_arm',
+                f'/d{drone_num}_arm',
                 partial(self._per_drone_arm_callback, drone_ns=ns),
                 10,
             )
 
+        # 6. Lean JSON command/state topics + existing fleet command topics
+        self.command_sub = self.create_subscription(
+            String, '/swarm/command', self._swarm_command_callback, 10
+        )
         self.reset_sub = self.create_subscription(
             Empty, '/swarm/reset', self._reset_callback, 10
+        )
+        self.set_task_sub = self.create_subscription(
+            String, '/swarm/set_task', self._set_task_callback, 10
         )
         self.start_wave_sub = self.create_subscription(
             Empty, '/swarm/start_wave', self._start_wave_callback, 10
@@ -229,620 +516,1866 @@ class CircularStructureGenerator(Node):
         self.state_pub = self.create_publisher(String, '/swarm/state', 10)
         self.timer = self.create_timer(self.dt, self._control_loop)
 
-        cam_mode = 'single-camera' if self.num_drones == 4 else 'dual-camera'
         self.get_logger().info(
-            f'Initialized CircularStructureGenerator | N={self.num_drones} ({cam_mode}) '
+            f'Initialized SelfHealingSwarmGenerator | mode={self.task_mode} | '
+            f'self_healing={self.enable_self_healing} | N={self.num_drones} '
             f'{self.drone_namespaces} | source={self.localization_source} | '
-            f'R={self.radius:.2f}m, z_base={self.z_base:.2f}m, amplitude={self.amplitude:.2f}m, '
-            f'T_rot={self.t_rot:.1f}s, T_wave={self.t_wave:.1f}s, rate={self.rate_hz:.1f}Hz, '
-            f'd_safe={self.d_safe:.2f}m'
+            f'R_init={self.target_radius:.2f}m, z_base={self.z_base:.2f}m, '
+            f'A={self.amplitude:.2f}m, T_rot={self.t_rot:.1f}s, '
+            f'T_wave={self.t_wave:.1f}s, rate={self.rate_hz:.1f}Hz'
         )
-        self.get_logger().info('State: WAITING_ODOM - Waiting for odometry from all drones...')
-
-    def _compute_and_validate_radius(self, requested_radius: float) -> float:
-        """Compute safe radius (0.60 m default for N==4 single-cam, >=0.80 m for N!=4) and check FOV."""
-        if self.num_drones == 4:
-            auto_scaled_radius = self.DEFAULT_FOUR_DRONE_RADIUS
-        else:
-            auto_scaled_radius = max(0.80, (self.num_drones * 0.45) / (2.0 * math.pi))
-
-        if self.num_drones > 1:
-            chord_safe_radius = (self.d_safe * 1.15) / (2.0 * math.sin(math.pi / self.num_drones))
-        else:
-            chord_safe_radius = 0.0
-        min_safe_radius = max((self.num_drones * 0.45) / (2.0 * math.pi), chord_safe_radius)
-
-        if requested_radius <= 0.0:
-            radius = max(auto_scaled_radius, min_safe_radius)
-        elif requested_radius < min_safe_radius:
-            self.get_logger().warn(
-                f'Requested radius {requested_radius:.2f}m is below safe multi-drone bound '
-                f'{min_safe_radius:.2f}m for N={self.num_drones}; scaling up to {min_safe_radius:.2f}m.'
-            )
-            radius = min_safe_radius
-        else:
-            radius = requested_radius
-
-        # 10 ft (3.05 m) ceiling camera frustum validation at wave crest (z_base + amplitude)
-        crest_z = self.z_base + self.amplitude
-        vertical_clearance = self.ceiling_height - crest_z
-        if vertical_clearance <= 0.20:
-            self.get_logger().error(
-                f'Wave crest ({crest_z:.2f}m) violates ceiling clearance '
-                f'(ceiling={self.ceiling_height:.2f}m)!'
-            )
-        else:
-            half_fov_rad = math.radians(self.camera_hfov_deg * 0.5)
-            wide_half_span = vertical_clearance * math.tan(half_fov_rad)
-            # N == 4 uses a single centered camera (offset = 0.0); N != 4 uses dual offset cameras
-            eff_offset_x = 0.0 if self.num_drones == 4 else self.camera_offset_x
-            narrow_half_span = vertical_clearance * (0.75 * math.tan(half_fov_rad)) + eff_offset_x
-            frustum_radius = min(wide_half_span, narrow_half_span)
-            cam_label = 'Single-camera' if self.num_drones == 4 else 'Dual-camera'
-            if radius > frustum_radius:
-                self.get_logger().warn(
-                    f'{cam_label} FOV warning: R={radius:.2f}m exceeds 10ft camera frustum '
-                    f'({frustum_radius:.2f}m) at wave crest z={crest_z:.2f}m.'
-                )
-            else:
-                self.get_logger().info(
-                    f'{cam_label} FOV check passed: R={radius:.2f}m <= frustum={frustum_radius:.2f}m '
-                    f'at wave crest z={crest_z:.2f}m (ceiling={self.ceiling_height:.2f}m).'
-                )
-
-        return radius
-
-    def _assign_non_crossing_slots(self) -> None:
-        """Assign drones to perimeter slots theta_k = k*(2*pi/N) without crossing paths."""
-        if self.num_drones == 1:
-            self.slot_assignment = {self.drone_namespaces[0]: 0}
-            return
-
-        # Sort drones CCW around the locked centroid (center_x, center_y)
-        def polar_angle(ns: str) -> float:
-            x0, y0, _, _ = self.odom_cache[ns]
-            ang = math.atan2(y0 - self.center_y, x0 - self.center_x)
-            return ang if ang >= 0.0 else ang + 2.0 * math.pi
-
-        ccw_drones = sorted(self.drone_namespaces, key=polar_angle)
-
-        # Pick cyclic shift minimizing total squared chord travel to perimeter slots
-        best_shift = 0
-        best_cost = float('inf')
-        for shift in range(self.num_drones):
-            cost = 0.0
-            for rank, ns in enumerate(ccw_drones):
-                slot = (rank + shift) % self.num_drones
-                theta_slot = float(slot) * self.delta_phi
-                gx = self.center_x + self.radius * math.cos(theta_slot)
-                gy = self.center_y + self.radius * math.sin(theta_slot)
-                x0, y0, _, _ = self.odom_cache[ns]
-                cost += (gx - x0) ** 2 + (gy - y0) ** 2
-            if cost < best_cost - 1e-9:
-                best_cost = cost
-                best_shift = shift
-
-        self.slot_assignment = {
-            ns: (rank + best_shift) % self.num_drones
-            for rank, ns in enumerate(ccw_drones)
-        }
-        summary = ', '.join(
-            f'{ns}->slot {self.slot_assignment[ns]} ({math.degrees(self.slot_assignment[ns] * self.delta_phi):.0f}deg)'
-            for ns in self.drone_namespaces
-        )
-        self.get_logger().info(f'Non-crossing circular slot assignment: {summary}')
 
     def _now_sec(self) -> float:
-        """Return current ROS clock time in seconds."""
-        return self.get_clock().now().nanoseconds * 1e-9
+        """Return strictly ROS clock time in seconds."""
+        return float(self.get_clock().now().nanoseconds) * 1e-9
 
-    def _reset_callback(self, _msg: Empty) -> None:
-        """Reset FSM, phase accumulators, and pose caches for live simulation restart."""
-        zero_twist = Twist()
-        for ns in self.drone_namespaces:
-            self.vel_pubs[ns].publish(zero_twist)
-
-        self.odom_cache.clear()
-        self.takeoff_start_poses.clear()
-        self.align_start_poses.clear()
-        self.land_start_poses.clear()
-        self.last_commanded_poses.clear()
-
-        self.wave_active_time = 0.0
-        self.orbital_phase = 0.0
-        self.wave_phase = 0.0
-        self.landing_requested = False
-        self.ramp_down_start_time = None
-        self.hover_frozen = False
-        self.emergency_stopped = False
-        self.swarm_disarmed = False
-        for ns in self.drone_namespaces:
-            self.drone_armed[ns] = True
-        self.last_msg_sim_time.clear()
-        self._watchdog_frozen = False
-        self._collision_frozen = False
-        self.ignore_odom_until_wall = time.monotonic() + 0.55
-
-        self.state = SwarmState.WAITING_ODOM
-        self.state_start_time = None
-        self.get_logger().info(
-            '[FSM RESET] Swarm reset triggered; waiting 0.55s for ground settle before re-locking centroid.'
+    def _validate_camera_fov(self, radius: float) -> None:
+        r_max = compute_max_camera_fov_radius(
+            ceiling_height=self.ceiling_height,
+            z_base=self.z_base,
+            amplitude=self.amplitude,
+            camera_hfov_deg=self.camera_hfov_deg,
+            margin=0.20,
         )
-
-    def _start_wave_callback(self, _msg: Empty) -> None:
-        """Resume from hover freeze or restart mission if previously completed/stopped/disarmed."""
-        if self.hover_frozen:
-            self.hover_frozen = False
-            self.get_logger().info('Resuming wave progression from hover freeze.')
-            return
-        if (
-            self.emergency_stopped
-            or self.swarm_disarmed
-            or self.state == SwarmState.COMPLETED
-            or not all(self.drone_armed.values())
-        ):
-            self._reset_callback(Empty())
-
-    def _per_drone_arm_callback(self, msg: Bool, drone_ns: str) -> None:
-        """Track per-drone arm/disarm overrides from GCS or hardware controllers."""
-        self.drone_armed[drone_ns] = bool(msg.data)
-        if not msg.data:
-            self.vel_pubs[drone_ns].publish(Twist())
-
-    def _align_command_callback(self, _msg: Empty) -> None:
-        """Unfreeze or trigger circle alignment when requested from GCS."""
-        if self.hover_frozen:
-            self.hover_frozen = False
-
-    def _hover_freeze_callback(self, msg: Bool) -> None:
-        """Soft-safety hold: freeze or resume orbital + vertical wave phase progression."""
-        next_freeze = bool(msg.data)
-        if next_freeze != self.hover_frozen:
-            self.hover_frozen = next_freeze
+        crest_z = self.z_base + self.amplitude
+        if radius > r_max:
+            self.get_logger().warn(
+                f'Overhead FOV warning: R={radius:.2f}m exceeds 10ft camera margin '
+                f'R_max={r_max:.2f}m at crest z={crest_z:.2f}m.'
+            )
+        else:
             self.get_logger().info(
-                f'[FSM] Hover freeze {"ENABLED (holding 3D station)" if next_freeze else "RELEASED"}.'
+                f'Overhead FOV check passed: R={radius:.2f}m <= R_max={r_max:.2f}m '
+                f'at crest z={crest_z:.2f}m.'
             )
 
-    def _emergency_stop_callback(self, _msg: Empty) -> None:
-        """Immediate motor stop latch triggered by /swarm/emergency_stop."""
-        self.emergency_stopped = True
-        self.swarm_disarmed = True
-        self.hover_frozen = False
-        for ns in self.drone_namespaces:
-            self.drone_armed[ns] = False
-        zero_twist = Twist()
-        for ns in self.drone_namespaces:
-            self.vel_pubs[ns].publish(zero_twist)
-        self.state = SwarmState.COMPLETED
-        self.get_logger().error('[EMERGENCY STOP] Halted trajectory output and zeroed command velocities.')
+    def _compute_and_validate_line_spacing(self, requested_spacing: float) -> float:
+        min_safe_spacing = max(0.46, self.d_safe * 1.15)
+        if requested_spacing <= 0.0:
+            if self.num_drones <= 4:
+                return max(self.DEFAULT_FOUR_DRONE_LINE_SPACING, min_safe_spacing)
+            crest_z = self.z_base + self.amplitude
+            clearance = max(0.4, self.ceiling_height - crest_z)
+            max_span = (
+                1.75
+                * clearance
+                * math.tan(math.radians(self.camera_hfov_deg * 0.5))
+            )
+            return max(
+                min_safe_spacing,
+                min(0.55, max_span / float(max(1, self.num_drones - 1))),
+            )
+        return max(min_safe_spacing, requested_spacing)
 
-    def _arm_command_callback(self, msg: Bool) -> None:
-        """Handle global /swarm/arm Bool command from GCS (True=rearm & start, False=immediate disarm)."""
-        if bool(msg.data):
-            if (
-                self.emergency_stopped
-                or self.swarm_disarmed
-                or self.state == SwarmState.COMPLETED
-                or not all(self.drone_armed.values())
-            ):
-                self._reset_callback(Empty())
-        else:
-            self.swarm_disarmed = True
-            self.hover_frozen = False
-            for ns in self.drone_namespaces:
-                self.drone_armed[ns] = False
-            zero_twist = Twist()
-            for ns in self.drone_namespaces:
-                self.vel_pubs[ns].publish(zero_twist)
-            self.state = SwarmState.COMPLETED
-            self.get_logger().warn('[GLOBAL DISARM] Disarmed swarm and halted trajectory setpoints.')
+    def _record_event(
+        self, now_sec: float, ev_type: str, drone_id: Optional[str], detail: str
+    ) -> None:
+        self.recent_events.append(
+            {
+                'ts': round(float(now_sec), 3),
+                'type': ev_type,
+                'drone_id': drone_id,
+                'detail': detail,
+            }
+        )
 
+    def _set_cmd_ack(
+        self,
+        cmd_id: str,
+        action: str,
+        ok: bool,
+        message: str,
+        now_sec: Optional[float] = None,
+    ) -> None:
+        self.last_cmd_ack = {
+            'cmd_id': str(cmd_id),
+            'action': str(action),
+            'ok': bool(ok),
+            'message': str(message),
+        }
+        ts = now_sec if (now_sec is not None and now_sec > 0.0) else self._now_sec()
+        if ts > 0.0:
+            self._publish_swarm_state(ts, force=True)
+
+    def _transition_to(
+        self,
+        next_state: SwarmState,
+        now_sec: float,
+        detail: Optional[str] = None,
+    ) -> None:
+        prev_state = self.state
+        self.state = next_state
+        self.state_start_time = now_sec
+        if prev_state != next_state:
+            msg_detail = (
+                detail
+                if detail is not None
+                else f'{prev_state.value} -> {next_state.value}'
+            )
+            self._record_event(now_sec, 'STATE_CHANGE', self.suspect_drone, msg_detail)
+            self.get_logger().info(f'[FSM] {msg_detail}')
+        self._publish_swarm_state(now_sec, force=True)
+
+    def _current_cmd_or_odom_pos(self, ns: str) -> Tuple[float, float, float]:
+        if ns in self.last_commanded_poses:
+            return self.last_commanded_poses[ns]
+        rec = self.fault_monitor.records.get(ns)
+        if rec is not None and rec.has_odom:
+            return (rec.x, rec.y, rec.z)
+        return (self.center_x, self.center_y, self.z_base)
+
+    def _current_cmd_vel(self, ns: str) -> Tuple[float, float, float]:
+        return self.last_commanded_vels.get(ns, (0.0, 0.0, 0.0))
+
+    def _is_formation_airborne(self) -> bool:
+        return self.state in (
+            SwarmState.ALIGN_CIRCLE,
+            SwarmState.CIRCULAR_WAVE,
+            SwarmState.FAULT_FLY_GRACE,
+            SwarmState.FAULT_HOVER_WAIT,
+            SwarmState.KILL_AND_CLEAR,
+            SwarmState.LEVEL_Z,
+            SwarmState.RECONFIG_XY,
+            SwarmState.DEGRADED_HOVER,
+            SwarmState.ALIGN_LINE,
+            SwarmState.LINE_WAVE,
+        )
+
+    # ------------------------------------------------------------------
+    # ROS 2 Callbacks
+    # ------------------------------------------------------------------
     def _odom_callback(self, msg: Odometry, drone_ns: str) -> None:
-        """Cache latest finite 3D position and detect Gazebo clock rollback."""
-        if time.monotonic() < self.ignore_odom_until_wall:
+        now_sec = self._now_sec()
+        if now_sec <= 0.0:
+            now_sec = (
+                float(msg.header.stamp.sec)
+                + float(msg.header.stamp.nanosec) * 1e-9
+            )
+        if self.ignore_odom_until_sec > 0.0 and now_sec < self.ignore_odom_until_sec:
             return
 
-        t_msg = float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9
+        t_msg = (
+            float(msg.header.stamp.sec)
+            + float(msg.header.stamp.nanosec) * 1e-9
+        )
         prev_t = self.last_msg_sim_time.get(drone_ns)
         if prev_t is not None and t_msg > 0.0 and t_msg < prev_t - 0.5:
-            self.get_logger().info('Detected simulation clock rollback; auto-resetting trajectory FSM.')
-            self._reset_callback(Empty())
+            self.get_logger().warn(
+                'Detected simulation clock rollback; resetting trajectory generator.'
+            )
+            self._reset_internal(now_sec=t_msg)
             return
         if t_msg > 0.0:
             self.last_msg_sim_time[drone_ns] = t_msg
 
         pos = msg.pose.pose.position
-        if not (math.isfinite(pos.x) and math.isfinite(pos.y) and math.isfinite(pos.z)):
-            self.get_logger().warn(
-                f'Ignoring non-finite odometry sample on {drone_ns}.',
-                throttle_duration_sec=2.0,
-            )
-            return
-        self.odom_cache[drone_ns] = (
-            float(pos.x),
-            float(pos.y),
-            float(pos.z),
-            self._now_sec(),
+        lin = msg.twist.twist.linear
+        vz_opt: Optional[float] = (
+            float(lin.z) if math.isfinite(lin.z) else None
+        )
+        # If twist linear.z is identically 0 while z moved significantly, let finite-diff assist
+        rec = self.fault_monitor.records.get(drone_ns)
+        if (
+            vz_opt is not None
+            and abs(vz_opt) < 1e-6
+            and rec is not None
+            and rec.has_odom
+            and abs(float(pos.z) - rec.z) > 0.005
+        ):
+            vz_opt = None
+
+        self.fault_monitor.update_odometry(
+            drone_id=drone_ns,
+            x=float(pos.x),
+            y=float(pos.y),
+            z=float(pos.z),
+            now=now_sec,
+            vz=vz_opt,
         )
 
-    def _land_command_callback(self, _msg: Empty) -> None:
-        """Trigger smooth wave ramp-down and controlled landing on /swarm/land."""
-        self.hover_frozen = False
+    def _swarm_command_callback(self, msg: String) -> None:
+        """Process structured JSON commands on /swarm/command."""
         now_sec = self._now_sec()
-        if self.state == SwarmState.CIRCULAR_WAVE and not self.landing_requested:
-            self.landing_requested = True
-            self.ramp_down_start_time = self.wave_active_time
-            self.get_logger().info('Landing requested: ramping wave smoothly to z_base before descent.')
-        elif self.state in (SwarmState.TAKEOFF, SwarmState.ALIGN_CIRCLE):
-            for ns in self.drone_namespaces:
-                self.land_start_poses[ns] = self.last_commanded_poses.get(
-                    ns, self.odom_cache[ns][:3]
+        try:
+            payload = json.loads(msg.data)
+        except (TypeError, ValueError) as exc:
+            self._set_cmd_ack('unknown', 'INVALID_JSON', False, f'Bad JSON: {exc}', now_sec)
+            return
+
+        if not isinstance(payload, dict):
+            self._set_cmd_ack('unknown', 'INVALID_PAYLOAD', False, 'Expected JSON object', now_sec)
+            return
+
+        cmd_id = str(payload.get('cmd_id', '0'))
+        action = str(payload.get('action', '')).strip().upper()
+        drone_id = str(payload.get('drone_id', '')).strip()
+        reason = str(payload.get('reason', 'manual_disarm')).strip() or 'manual_disarm'
+
+        if action == 'KILL_DRONE':
+            if drone_id not in self.drone_namespaces:
+                self._set_cmd_ack(
+                    cmd_id, action, False, f'Unknown drone_id {drone_id}', now_sec
                 )
-            self._transition_to(SwarmState.LAND, now_sec)
+                return
+            if drone_id not in self.active_drones:
+                self._set_cmd_ack(
+                    cmd_id, action, True, f'{drone_id} already evicted', now_sec
+                )
+                return
+            self.fault_monitor.request_manual_kill(drone_id, max(0.0, now_sec), reason)
+            self.pending_manual_kills.append((drone_id, reason))
+            self._set_cmd_ack(
+                cmd_id, action, True, f'Evicting {drone_id} ({reason})', now_sec
+            )
+            if now_sec > 0.0:
+                self._process_pending_manual_kills(now_sec)
+            return
 
-    @staticmethod
-    def _quintic_scaling(tau: float, duration: float) -> Tuple[float, float]:
-        """Compute minimum-jerk quintic s(tau) in [0, 1] and time derivative ds/dt."""
-        if duration <= 0.0:
-            return 1.0, 0.0
-        tau_c = max(0.0, min(1.0, tau))
-        s = 10.0 * (tau_c ** 3) - 15.0 * (tau_c ** 4) + 6.0 * (tau_c ** 5)
-        if tau <= 0.0 or tau >= 1.0:
-            ds_dt = 0.0
+        if action == 'CANCEL_FAULT':
+            target_opt = drone_id if drone_id else None
+            cleared = self.fault_monitor.cancel_fault(target_opt)
+            if self.suspect_drone and (target_opt is None or target_opt == self.suspect_drone):
+                self._record_event(
+                    max(0.0, now_sec),
+                    'FAULT_CANCELLED',
+                    self.suspect_drone,
+                    f'Operator cancelled fault on {self.suspect_drone}',
+                )
+                self._recover_from_fault_to_wave(max(0.0, now_sec))
+            self._set_cmd_ack(
+                cmd_id,
+                action,
+                True,
+                f'Cleared fault state for {cleared}' if cleared else 'No active suspect fault',
+                now_sec,
+            )
+            return
+
+        if action == 'LAND_ALL':
+            self._land_command_callback(Empty())
+            self._set_cmd_ack(cmd_id, action, True, 'Initiated fleet landing', now_sec)
+            return
+
+        if action == 'ESTOP':
+            self._emergency_stop_callback(Empty())
+            self._set_cmd_ack(cmd_id, action, True, 'Executed global emergency stop', now_sec)
+            return
+
+        self._set_cmd_ack(
+            cmd_id, action or 'UNKNOWN', False, f'Unsupported action "{action}"', now_sec
+        )
+
+    def _per_drone_arm_callback(self, msg: Bool, drone_ns: str) -> None:
+        desired = bool(msg.data)
+        now_sec = self._now_sec()
+        self.fault_monitor.update_armed(drone_ns, desired)
+        if not desired and drone_ns in self.active_drones:
+            if self.enable_self_healing and self.task_mode == 'circle_wave':
+                self.fault_monitor.request_manual_kill(
+                    drone_ns, max(0.0, now_sec), 'manual_disarm'
+                )
+                self.pending_manual_kills.append((drone_ns, 'manual_disarm'))
+                if now_sec > 0.0:
+                    self._process_pending_manual_kills(now_sec)
+            elif self.publish_cmd_vel:
+                self.vel_pubs[drone_ns].publish(Twist())
+
+    def _set_task_callback(self, msg: String) -> None:
+        req = msg.data.strip().lower()
+        if req == 'land':
+            self._land_command_callback(Empty())
+            return
+        if req not in ('line_wave', 'circle_wave'):
+            self.get_logger().warn(f'Ignoring unsupported task_mode "{msg.data}".')
+            return
+        if req == 'line_wave' and not self.enable_line_wave:
+            self.get_logger().warn(
+                'line_wave requested, but enable_line_wave:=False; staying in circle_wave.'
+            )
+            return
+
+        prev_mode = self.task_mode
+        self.task_mode = req
+        now_sec = self._now_sec()
+        self._record_event(
+            max(0.0, now_sec), 'MODE_SWITCH', None, f'Task mode -> {self.task_mode}'
+        )
+
+        if (
+            self.emergency_stopped
+            or self.swarm_disarmed
+            or self.state == SwarmState.WAITING_ODOM
+        ):
+            if now_sec > 0.0:
+                self._publish_swarm_state(now_sec, force=True)
+            return
+
+        if self.state == SwarmState.COMPLETED:
+            self._reset_internal(now_sec=now_sec)
+            return
+
+        if prev_mode != req or self.state in (
+            SwarmState.CIRCULAR_WAVE,
+            SwarmState.LINE_WAVE,
+            SwarmState.ALIGN_CIRCLE,
+            SwarmState.ALIGN_LINE,
+        ):
+            self.hover_frozen = False
+            self.landing_requested = False
+            self.ramp_down_start_time = None
+            if self.task_mode == 'line_wave':
+                self._seed_align_line(now_sec)
+                self._transition_to(SwarmState.ALIGN_LINE, now_sec)
+            else:
+                self._seed_polar_circle_splines(now_sec, self.align_duration)
+                self._transition_to(SwarmState.ALIGN_CIRCLE, now_sec)
+
+    def _reset_internal(self, now_sec: float = 0.0) -> None:
+        if self.publish_cmd_vel:
+            zero_twist = Twist()
+            for ns in self.drone_namespaces:
+                self.vel_pubs[ns].publish(zero_twist)
+
+        self.fault_monitor.reset(self.drone_namespaces)
+        self.active_drones = list(self.drone_namespaces)
+        self.evicted_drones.clear()
+        self.pending_manual_kills.clear()
+        self.suspect_drone = None
+        self.early_proximity_triggered = False
+        self.clearing_drone_id = None
+
+        self.center_locked = False
+        self.center_x = 0.0
+        self.center_y = 0.0
+        self.target_radius = compute_target_radius(
+            n_active=len(self.active_drones),
+            d_safe=self.d_safe,
+            requested_radius=self.requested_radius,
+            n_initial=self.num_drones,
+        )
+        self.current_radius = self.target_radius
+        self.reconfig_progress = 0.0
+
+        self.wave_amp_gain = 0.0
+        self.orbit_gain = 0.0
+        self.wave_vel_gain = 0.0
+        self._wave_ramp_elapsed = 0.0
+        self._wave_resuming_from_hover = False
+        self.wave_phase = 0.0
+        self.wave_elapsed_active = 0.0
+
+        self.takeoff_start_poses.clear()
+        self.align_line_start_poses.clear()
+        self.land_start_poses.clear()
+        self.level_z_splines.clear()
+        self.polar_splines.clear()
+        self.brake_splines.clear()
+        self.last_commanded_poses.clear()
+        self.last_commanded_vels.clear()
+        self.last_commanded_yaw.clear()
+        self.last_msg_sim_time.clear()
+
+        self.landing_requested = False
+        self.ramp_down_start_time = None
+        self.hover_frozen = False
+        self.emergency_stopped = False
+        self.swarm_disarmed = False
+        self._watchdog_frozen = False
+        self._collision_frozen = False
+        self._reconfig_separation_paused = False
+        self._reconfig_pause_started_t = None
+
+        if now_sec > 0.0:
+            self.ignore_odom_until_sec = now_sec + 0.25
         else:
-            ds_dt = (
-                30.0 * (tau_c ** 2) - 60.0 * (tau_c ** 3) + 30.0 * (tau_c ** 4)
-            ) / duration
-        return s, ds_dt
+            self.ignore_odom_until_sec = -1.0
 
-    def _check_telemetry_watchdog(self, now_sec: float) -> bool:
-        """Ensure every armed drone updated odometry within watchdog_timeout (250 ms)."""
-        for ns in self.drone_namespaces:
-            if not self.drone_armed.get(ns, True):
+        self.state = SwarmState.WAITING_ODOM
+        self.state_start_time = None
+        if now_sec > 0.0:
+            self._record_event(now_sec, 'SWARM_RESET', None, 'Swarm reset to WAITING_ODOM')
+            self._publish_swarm_state(now_sec, force=True)
+
+    def _reset_callback(self, _msg: Empty) -> None:
+        self._reset_internal(now_sec=self._now_sec())
+
+    def _start_wave_callback(self, _msg: Empty) -> None:
+        if self.hover_frozen:
+            self.hover_frozen = False
+            return
+        if (
+            self.emergency_stopped
+            or self.swarm_disarmed
+            or self.state in (SwarmState.COMPLETED, SwarmState.GLOBAL_FAILSAFE)
+            or len(self.evicted_drones) > 0
+        ):
+            self._reset_internal(now_sec=self._now_sec())
+
+    def _align_command_callback(self, _msg: Empty) -> None:
+        if self.hover_frozen:
+            self.hover_frozen = False
+        now_sec = self._now_sec()
+        if (
+            not self.emergency_stopped
+            and not self.swarm_disarmed
+            and now_sec > 0.0
+            and self.state in (SwarmState.CIRCULAR_WAVE, SwarmState.LINE_WAVE)
+        ):
+            if self.task_mode == 'line_wave':
+                self._seed_align_line(now_sec)
+                self._transition_to(SwarmState.ALIGN_LINE, now_sec)
+            else:
+                self._seed_polar_circle_splines(now_sec, self.align_duration)
+                self._transition_to(SwarmState.ALIGN_CIRCLE, now_sec)
+
+    def _hover_freeze_callback(self, msg: Bool) -> None:
+        next_freeze = bool(msg.data)
+        if next_freeze != self.hover_frozen:
+            self.hover_frozen = next_freeze
+            now_sec = self._now_sec()
+            if now_sec > 0.0:
+                self._record_event(
+                    now_sec,
+                    'HOVER_FREEZE',
+                    None,
+                    'Hover freeze enabled' if next_freeze else 'Hover freeze released',
+                )
+                self._publish_swarm_state(now_sec, force=True)
+
+    def _emergency_stop_callback(self, _msg: Empty) -> None:
+        now_sec = self._now_sec()
+        self.emergency_stopped = True
+        self.swarm_disarmed = True
+        self.hover_frozen = False
+        if self.publish_cmd_vel:
+            zero_twist = Twist()
+            for ns in self.active_drones:
+                self.vel_pubs[ns].publish(zero_twist)
+        for ns in self.active_drones:
+            self.fault_monitor.update_armed(ns, False)
+        if now_sec > 0.0:
+            self._record_event(
+                now_sec, 'ESTOP', None, 'Emergency stop engaged; motors halted'
+            )
+            self._transition_to(
+                SwarmState.GLOBAL_FAILSAFE, now_sec, 'ESTOP -> GLOBAL_FAILSAFE'
+            )
+        else:
+            self.state = SwarmState.GLOBAL_FAILSAFE
+
+    def _arm_command_callback(self, msg: Bool) -> None:
+        now_sec = self._now_sec()
+        if bool(msg.data):
+            if (
+                self.emergency_stopped
+                or self.swarm_disarmed
+                or self.state in (SwarmState.COMPLETED, SwarmState.GLOBAL_FAILSAFE)
+                or len(self.evicted_drones) > 0
+            ):
+                self._reset_internal(now_sec=now_sec)
+        else:
+            self.swarm_disarmed = True
+            self.hover_frozen = False
+            if self.publish_cmd_vel:
+                zero_twist = Twist()
+                for ns in self.active_drones:
+                    self.vel_pubs[ns].publish(zero_twist)
+            for ns in self.active_drones:
+                self.fault_monitor.update_armed(ns, False)
+            if now_sec > 0.0:
+                self._transition_to(
+                    SwarmState.COMPLETED, now_sec, 'GLOBAL_DISARM -> COMPLETED'
+                )
+            else:
+                self.state = SwarmState.COMPLETED
+
+    def _land_command_callback(self, _msg: Empty) -> None:
+        now_sec = self._now_sec()
+        if self.state in (
+            SwarmState.LAND,
+            SwarmState.COMPLETED,
+            SwarmState.WAITING_ODOM,
+        ):
+            return
+        self.hover_frozen = False
+        if self.state in (SwarmState.CIRCULAR_WAVE, SwarmState.LINE_WAVE):
+            if not self.landing_requested:
+                self.landing_requested = True
+                self.ramp_down_start_time = now_sec if now_sec > 0.0 else None
+        elif now_sec > 0.0:
+            self._begin_landing(now_sec)
+
+    # ------------------------------------------------------------------
+    # Spline & Formation Seeding Helpers
+    # ------------------------------------------------------------------
+    def _seed_polar_circle_splines(
+        self, now_sec: float, duration: float
+    ) -> None:
+        """Compute R_target & CCW minimum-displacement slots and seed polar splines."""
+        n_act = len(self.active_drones)
+        self.target_radius = compute_target_radius(
+            n_active=n_act,
+            d_safe=self.d_safe,
+            requested_radius=self.requested_radius,
+            n_initial=self.num_drones,
+        )
+
+        current_angles: Dict[str, float] = {}
+        for idx, ns in enumerate(self.active_drones):
+            px, py, _ = self._current_cmd_or_odom_pos(ns)
+            dx = px - self.center_x
+            dy = py - self.center_y
+            if math.hypot(dx, dy) >= 0.05:
+                raw_ang = math.atan2(dy, dx)
+                prev_psi = self.drone_psi.get(ns, raw_ang)
+                current_angles[ns] = prev_psi + wrap_angle_pi(raw_ang - prev_psi)
+            else:
+                current_angles[ns] = self.drone_psi.get(
+                    ns, (2.0 * math.pi * idx) / float(max(1, n_act))
+                )
+
+        if n_act >= 2:
+            ccw_ids, slot_targets, phase_offsets = solve_minimum_displacement_slots(
+                current_angles
+            )
+            self.active_drones = list(ccw_ids)
+        elif n_act == 1:
+            only = self.active_drones[0]
+            slot_targets = {only: current_angles[only]}
+            phase_offsets = {only: 0.0}
+        else:
+            slot_targets = {}
+            phase_offsets = {}
+
+        self.polar_splines.clear()
+        for ns in self.active_drones:
+            px, py, _ = self._current_cmd_or_odom_pos(ns)
+            vx, vy, _ = self._current_cmd_vel(ns)
+            self.drone_phi[ns] = phase_offsets[ns]
+            self.polar_splines[ns] = PolarReconfigSpline(
+                cx=self.center_x,
+                cy=self.center_y,
+                z_base=self.z_base,
+                x0=px,
+                y0=py,
+                vx0=vx,
+                vy0=vy,
+                r_target=self.target_radius,
+                psi_target=slot_targets[ns],
+                duration=duration,
+            )
+
+        self._reconfig_spline_elapsed = 0.0
+        self._reconfig_separation_paused = False
+        self._reconfig_pause_started_t = None
+        self.reconfig_progress = 0.0
+        self.state_start_time = now_sec
+
+    def _seed_level_z_splines(self, now_sec: float) -> None:
+        """Seed 1D vertical splines to z_base with C1 Hermite continuity if moving."""
+        self.level_z_splines.clear()
+        for ns in self.active_drones:
+            px, py, pz = self._current_cmd_or_odom_pos(ns)
+            _, _, vz = self._current_cmd_vel(ns)
+            self.level_z_splines[ns] = LevelZSpline(
+                fixed_x=px,
+                fixed_y=py,
+                z0=pz,
+                vz0=vz,
+                z_target=self.z_base,
+                duration=self.level_z_duration,
+            )
+        self.reconfig_progress = 0.0
+        self.state_start_time = now_sec
+
+    def _seed_brake_to_hold(self, duration: float) -> None:
+        """Seed smooth C1 Hermite deceleration from current (pos, vel) to zero vel."""
+        self.brake_splines.clear()
+        for ns in self.active_drones:
+            p0 = self._current_cmd_or_odom_pos(ns)
+            v0 = self._current_cmd_vel(ns)
+            speed = math.sqrt(v0[0] ** 2 + v0[1] ** 2 + v0[2] ** 2)
+            if speed > 1e-4:
+                p_stop = (
+                    p0[0] + 0.5 * duration * v0[0],
+                    p0[1] + 0.5 * duration * v0[1],
+                    max(0.05, p0[2] + 0.5 * duration * v0[2]),
+                )
+            else:
+                p_stop = p0
+                v0 = (0.0, 0.0, 0.0)
+            self.brake_splines[ns] = (p0, v0, p_stop)
+
+    def _evaluate_brake_splines(
+        self, elapsed: float, duration: float
+    ) -> None:
+        tau = max(0.0, min(1.0, elapsed / max(1e-3, duration)))
+        for ns in self.active_drones:
+            entry = self.brake_splines.get(ns)
+            if entry is None:
+                p_hold = self._current_cmd_or_odom_pos(ns)
+                self._publish_drone_command(ns, p_hold, (0.0, 0.0, 0.0))
                 continue
-            if ns not in self.odom_cache:
-                return False
-            _, _, _, last_rx = self.odom_cache[ns]
-            age_sec = now_sec - last_rx
-            if age_sec > self.watchdog_timeout:
+            p0, v0, p_stop = entry
+            speed = math.sqrt(v0[0] ** 2 + v0[1] ** 2 + v0[2] ** 2)
+            if speed <= 1e-4 or tau >= 1.0:
+                self._publish_drone_command(ns, p_stop, (0.0, 0.0, 0.0))
+            else:
+                x_v, vx_v = hermite_eval(p0[0], v0[0], p_stop[0], 0.0, tau, duration)
+                y_v, vy_v = hermite_eval(p0[1], v0[1], p_stop[1], 0.0, tau, duration)
+                z_v, vz_v = hermite_eval(p0[2], v0[2], p_stop[2], 0.0, tau, duration)
+                self._publish_drone_command(ns, (x_v, y_v, z_v), (vx_v, vy_v, vz_v))
+
+    def _line_slot_xy(self, slot_idx: int, count: int) -> Tuple[float, float]:
+        offset = (float(slot_idx) - 0.5 * float(max(1, count) - 1)) * self.line_spacing
+        if self.line_axis == 'X':
+            return self.center_x + offset, self.center_y
+        return self.center_x, self.center_y + offset
+
+    def _seed_align_line(self, now_sec: float) -> None:
+        n_act = len(self.active_drones)
+        if n_act == 1:
+            self.line_slot_assignment = {self.active_drones[0]: 0}
+        elif n_act >= 2:
+            cost_matrix: List[List[float]] = []
+            for ns in self.active_drones:
+                x0, y0, _ = self._current_cmd_or_odom_pos(ns)
+                row: List[float] = []
+                for slot_k in range(n_act):
+                    gx, gy = self._line_slot_xy(slot_k, n_act)
+                    row.append((gx - x0) ** 2 + (gy - y0) ** 2)
+                cost_matrix.append(row)
+            perm = _solve_hungarian(cost_matrix)
+            self.line_slot_assignment = {
+                ns: perm[idx] for idx, ns in enumerate(self.active_drones)
+            }
+        self.align_line_start_poses = {
+            ns: self._current_cmd_or_odom_pos(ns) for ns in self.active_drones
+        }
+        self.state_start_time = now_sec
+
+    def _begin_landing(self, now_sec: float) -> None:
+        self.land_start_poses = {
+            ns: self._current_cmd_or_odom_pos(ns) for ns in self.active_drones
+        }
+        self.landing_requested = False
+        self.ramp_down_start_time = None
+        self._transition_to(SwarmState.LAND, now_sec)
+
+    def _enter_circular_wave_fresh(self, now_sec: float, detail: str) -> None:
+        self.current_radius = self.target_radius
+        self.wave_phase = 0.0
+        self.wave_amp_gain = 0.0
+        self.orbit_gain = 0.0
+        self.wave_vel_gain = 0.0
+        self._wave_ramp_elapsed = 0.0
+        self._wave_resuming_from_hover = False
+        self.reconfig_progress = 1.0
+        self.suspect_drone = None
+        self.early_proximity_triggered = False
+        self._record_event(
+            now_sec,
+            'WAVE_RESYNC',
+            None,
+            f'Synchronized {len(self.active_drones)}-drone wave at R={self.current_radius:.2f}m',
+        )
+        self._transition_to(SwarmState.CIRCULAR_WAVE, now_sec, detail)
+
+    def _recover_from_fault_to_wave(self, now_sec: float) -> None:
+        recovered_id = self.suspect_drone
+        self.suspect_drone = None
+        self.early_proximity_triggered = False
+        if self.state == SwarmState.FAULT_HOVER_WAIT:
+            self._wave_resuming_from_hover = True
+            self._resume_elapsed = 0.0
+            self._resume_beta_start = self.orbit_gain
+            self._resume_gamma_start = self.wave_vel_gain
+        self._record_event(
+            now_sec,
+            'FAULT_RECOVERED',
+            recovered_id,
+            f'{recovered_id or "Suspect"} satisfied {self.recovery_hysteresis_sec:.2f}s recovery hysteresis',
+        )
+        self._transition_to(
+            SwarmState.CIRCULAR_WAVE,
+            now_sec,
+            f'{self.state.value} -> CIRCULAR_WAVE (fault cleared)',
+        )
+
+    def _evict_and_enter_kill_and_clear(
+        self, drone_id: str, reason: str, now_sec: float
+    ) -> None:
+        """Evict drone_id, cease its setpoints immediately, and enter KILL_AND_CLEAR."""
+        if drone_id in self.active_drones:
+            self.active_drones = [ns for ns in self.active_drones if ns != drone_id]
+        self.fault_monitor.evict_drone(drone_id, now_sec, reason)
+        self.evicted_drones.append(
+            {
+                'drone_id': drone_id,
+                'reason': reason,
+                'evicted_at': round(float(now_sec), 3),
+            }
+        )
+        self.last_commanded_poses.pop(drone_id, None)
+        self.last_commanded_vels.pop(drone_id, None)
+        self.last_commanded_yaw.pop(drone_id, None)
+
+        self.clearing_drone_id = drone_id
+        self.suspect_drone = None
+        self.early_proximity_triggered = False
+
+        self._record_event(
+            now_sec,
+            'DRONE_KILLED',
+            drone_id,
+            f'Evicted {drone_id} ({reason}); {len(self.active_drones)} active remaining',
+        )
+        self.get_logger().warn(
+            f'[EVICTION] Evicted {drone_id} (reason={reason}); '
+            f'active_drones={self.active_drones}'
+        )
+
+        if self.state == SwarmState.WAITING_ODOM:
+            self.target_radius = compute_target_radius(
+                n_active=len(self.active_drones),
+                d_safe=self.d_safe,
+                requested_radius=self.requested_radius,
+                n_initial=self.num_drones,
+            )
+            self.current_radius = self.target_radius
+            self._publish_swarm_state(now_sec, force=True)
+            return
+
+        if len(self.active_drones) == 0:
+            self._transition_to(
+                SwarmState.COMPLETED,
+                now_sec,
+                f'Evicted last drone {drone_id} -> COMPLETED',
+            )
+            return
+
+        if self.state == SwarmState.TAKEOFF:
+            # Mid-TAKEOFF eviction: drop faulty drone and continue vertical climb smoothly
+            self.takeoff_start_poses.pop(drone_id, None)
+            self.target_radius = compute_target_radius(
+                n_active=len(self.active_drones),
+                d_safe=self.d_safe,
+                requested_radius=self.requested_radius,
+                n_initial=self.num_drones,
+            )
+            self._publish_swarm_state(now_sec, force=True)
+            return
+
+        if self.state == SwarmState.ALIGN_CIRCLE:
+            # Mid-ALIGN_CIRCLE eviction: re-seed velocity-continuous Hermite polar splines
+            self._seed_polar_circle_splines(now_sec, self.align_duration)
+            self._publish_swarm_state(now_sec, force=True)
+            return
+
+        # Airborne wave / level_z / reconfig states -> KILL_AND_CLEAR clearance hold
+        self._seed_brake_to_hold(self.brake_ramp_sec)
+        self._transition_to(
+            SwarmState.KILL_AND_CLEAR,
+            now_sec,
+            f'{self.state.value} -> KILL_AND_CLEAR (evicted {drone_id})',
+        )
+
+    def _process_pending_manual_kills(self, now_sec: float) -> bool:
+        """Immediately execute queued operator KILL_DRONE commands."""
+        handled = False
+        while self.pending_manual_kills:
+            drone_id, reason = self.pending_manual_kills.popleft()
+            if drone_id in self.active_drones:
+                self._evict_and_enter_kill_and_clear(drone_id, reason, now_sec)
+                handled = True
+        return handled
+
+    # ------------------------------------------------------------------
+    # Active Pairwise Separation Helpers
+    # ------------------------------------------------------------------
+    def _min_active_separation(self, now_sec: float) -> Tuple[float, str, str]:
+        """Compute minimum 3D Euclidean distance across healthy ACTIVE drones."""
+        min_d = float('inf')
+        pair_a = ''
+        pair_b = ''
+        healthy_ids = [
+            ns
+            for ns in self.active_drones
+            if (
+                self.fault_monitor.records[ns].has_odom
+                and self.fault_monitor.odom_age_sec(ns, now_sec)
+                <= self.watchdog_timeout
+            )
+        ]
+        n = len(healthy_ids)
+        for i in range(n):
+            ra = self.fault_monitor.records[healthy_ids[i]]
+            for j in range(i + 1, n):
+                rb = self.fault_monitor.records[healthy_ids[j]]
+                dist = math.sqrt(
+                    (ra.x - rb.x) ** 2 + (ra.y - rb.y) ** 2 + (ra.z - rb.z) ** 2
+                )
+                if dist < min_d:
+                    min_d = dist
+                    pair_a = healthy_ids[i]
+                    pair_b = healthy_ids[j]
+        return min_d, pair_a, pair_b
+
+    # ------------------------------------------------------------------
+    # 50 Hz Deterministic Control Loop
+    # ------------------------------------------------------------------
+    def _control_loop(self) -> None:
+        now_sec = self._now_sec()
+        if now_sec <= 0.0:
+            return
+
+        if self._last_loop_sec is None or now_sec < self._last_loop_sec:
+            dt_step = self.dt
+        else:
+            dt_step = min(0.10, max(1e-4, now_sec - self._last_loop_sec))
+        self._last_loop_sec = now_sec
+
+        if self.emergency_stopped or self.swarm_disarmed:
+            self._maybe_publish_periodic_state(now_sec)
+            return
+
+        # 1. Execute any immediate manual KILL_DRONE commands first
+        if self.pending_manual_kills:
+            self._process_pending_manual_kills(now_sec)
+            if self.state == SwarmState.COMPLETED:
+                return
+
+        # 2. Legacy conservative 250 ms freeze mode when enable_self_healing == False
+        if not self.enable_self_healing and self.state != SwarmState.WAITING_ODOM:
+            stale = [
+                ns
+                for ns in self.active_drones
+                if self.fault_monitor.odom_age_sec(ns, now_sec)
+                > self.watchdog_timeout
+            ]
+            if stale:
                 if not self._watchdog_frozen:
                     self.get_logger().error(
-                        f'[Watchdog Timeout] {ns} odometry stale for '
-                        f'{age_sec * 1000.0:.1f}ms (> {self.watchdog_timeout * 1000.0:.0f}ms). '
-                        'Holding current positions.'
+                        f'[LEGACY WATCHDOG] Odom stale on {stale}; holding last poses.'
                     )
                     self._watchdog_frozen = True
-                return False
-
-        if self._watchdog_frozen:
-            self.get_logger().info('Telemetry restored on all drones. Resuming trajectory.')
+                for ns in self.active_drones:
+                    p_hold = self._current_cmd_or_odom_pos(ns)
+                    self._publish_drone_command(ns, p_hold, (0.0, 0.0, 0.0))
+                self._maybe_publish_periodic_state(now_sec)
+                return
             self._watchdog_frozen = False
-        return True
 
-    def _compute_min_pairwise_separation(self) -> Tuple[float, Optional[Tuple[str, str]]]:
-        """Return minimum 3D Euclidean distance and closest pair among armed airborne drones."""
-        min_dist = float('inf')
-        closest_pair = None
-        active = [ns for ns in self.drone_namespaces if self.drone_armed.get(ns, True)]
-        for i in range(len(active)):
-            ns_i = active[i]
-            xi, yi, zi, _ = self.odom_cache[ns_i]
-            for j in range(i + 1, len(active)):
-                ns_j = active[j]
-                xj, yj, zj, _ = self.odom_cache[ns_j]
-                dist = math.sqrt((xi - xj) ** 2 + (yi - yj) ** 2 + (zi - zj) ** 2)
-                if dist < min_dist:
-                    min_dist = dist
-                    closest_pair = (ns_i, ns_j)
-        return min_dist, closest_pair
-
-    def _check_pairwise_separation(self) -> bool:
-        """Assert 3D Euclidean separation d_ij >= d_safe across all drone pairs."""
-        min_dist, pair = self._compute_min_pairwise_separation()
-        if pair is not None and min_dist < self.d_safe:
-            if not self._collision_frozen:
-                self.get_logger().error(
-                    f'[Collision Guard] Separation violation ({pair[0]}, {pair[1]}): '
-                    f'd_ij={min_dist:.3f}m < d_safe={self.d_safe:.2f}m. '
-                    'Freezing phase integration and holding position.'
+        # 3. Step 50 Hz fault monitor when self-healing is enabled
+        suspect_list: List[str] = []
+        if self.enable_self_healing and self.state != SwarmState.WAITING_ODOM:
+            suspect_list = self.fault_monitor.step(
+                now=now_sec,
+                dt=dt_step,
+                formation_airborne=self._is_formation_airborne(),
+                z_base=self.z_base,
+            )
+            if (
+                self.fault_monitor.correlated_infra_fault
+                and self.state != SwarmState.GLOBAL_FAILSAFE
+                and len(self.active_drones) >= 2
+            ):
+                self._seed_brake_to_hold(self.brake_ramp_sec)
+                self._record_event(
+                    now_sec,
+                    'CORRELATED_FAULT',
+                    None,
+                    'Correlated multi-drone fault within 1.50s -> GLOBAL_FAILSAFE',
                 )
-                self._collision_frozen = True
+                self._transition_to(
+                    SwarmState.GLOBAL_FAILSAFE,
+                    now_sec,
+                    f'{self.state.value} -> GLOBAL_FAILSAFE (correlated fault)',
+                )
+
+        # 4. Dispatch active FSM state
+        if self.state == SwarmState.WAITING_ODOM:
+            self._step_waiting_odom(now_sec)
+        elif self.state == SwarmState.TAKEOFF:
+            self._step_takeoff(now_sec, suspect_list)
+        elif self.state == SwarmState.ALIGN_CIRCLE:
+            self._step_align_circle(now_sec, dt_step, suspect_list)
+        elif self.state == SwarmState.CIRCULAR_WAVE:
+            self._step_circular_wave(now_sec, dt_step, suspect_list)
+        elif self.state == SwarmState.FAULT_FLY_GRACE:
+            self._step_fault_fly_grace(now_sec, dt_step, suspect_list)
+        elif self.state == SwarmState.FAULT_HOVER_WAIT:
+            self._step_fault_hover_wait(now_sec, dt_step, suspect_list)
+        elif self.state == SwarmState.KILL_AND_CLEAR:
+            self._step_kill_and_clear(now_sec)
+        elif self.state == SwarmState.LEVEL_Z:
+            self._step_level_z(now_sec, suspect_list)
+        elif self.state == SwarmState.RECONFIG_XY:
+            self._step_reconfig_xy(now_sec, dt_step, suspect_list)
+        elif self.state == SwarmState.DEGRADED_HOVER:
+            self._step_degraded_hover(now_sec)
+        elif self.state == SwarmState.GLOBAL_FAILSAFE:
+            self._step_global_failsafe(now_sec)
+        elif self.state == SwarmState.ALIGN_LINE:
+            self._step_align_line(now_sec)
+        elif self.state == SwarmState.LINE_WAVE:
+            self._step_line_wave(now_sec, dt_step)
+        elif self.state == SwarmState.LAND:
+            self._step_land(now_sec)
+        elif self.state == SwarmState.COMPLETED:
+            for ns in self.active_drones:
+                if self.publish_cmd_vel:
+                    self.vel_pubs[ns].publish(Twist())
+
+        self._maybe_publish_periodic_state(now_sec)
+
+    # ------------------------------------------------------------------
+    # Individual State Handlers
+    # ------------------------------------------------------------------
+    def _step_waiting_odom(self, now_sec: float) -> None:
+        if len(self.active_drones) == 0:
+            self._transition_to(SwarmState.COMPLETED, now_sec)
+            return
+
+        ready = [
+            ns
+            for ns in self.active_drones
+            if (
+                self.fault_monitor.records[ns].has_odom
+                and self.fault_monitor.odom_age_sec(ns, now_sec)
+                <= self.watchdog_timeout * 2.0
+            )
+        ]
+        if len(ready) < len(self.active_drones):
+            return
+
+        if not self.center_locked:
+            self.center_x = sum(
+                self.fault_monitor.records[ns].x for ns in self.active_drones
+            ) / float(len(self.active_drones))
+            self.center_y = sum(
+                self.fault_monitor.records[ns].y for ns in self.active_drones
+            ) / float(len(self.active_drones))
+            self.center_locked = True
+
+        for ns in self.active_drones:
+            rec = self.fault_monitor.records[ns]
+            self.takeoff_start_poses[ns] = (rec.x, rec.y, rec.z)
+            self.last_commanded_poses[ns] = (rec.x, rec.y, rec.z)
+            self.last_commanded_vels[ns] = (0.0, 0.0, 0.0)
+
+        self._transition_to(
+            SwarmState.TAKEOFF,
+            now_sec,
+            f'WAITING_ODOM -> TAKEOFF (locked center=({self.center_x:.2f}, {self.center_y:.2f}))',
+        )
+
+    def _check_six_sec_fault_during_setup(
+        self, now_sec: float, suspect_list: List[str]
+    ) -> bool:
+        """Evict any drone exceeding 6.0 s continuous fault during TAKEOFF/ALIGN/LEVEL_Z/RECONFIG."""
+        if not self.enable_self_healing or not suspect_list:
             return False
+        total_timeout = self.fly_grace_sec + self.hover_wait_sec
+        for ns in suspect_list:
+            rec = self.fault_monitor.records[ns]
+            if rec.fault_start_t is not None and (now_sec - rec.fault_start_t) >= total_timeout:
+                reason = rec.fault_reason or 'timeout_6s'
+                self._evict_and_enter_kill_and_clear(ns, f'{reason}_6s', now_sec)
+                return True
+        return False
 
-        if self._collision_frozen:
-            self.get_logger().info('Pairwise 3D separation clear. Resuming phase integration.')
-            self._collision_frozen = False
-        return True
+    def _step_takeoff(self, now_sec: float, suspect_list: List[str]) -> None:
+        if self._check_six_sec_fault_during_setup(now_sec, suspect_list):
+            return
 
-    def _publish_setpoint(
+        assert self.state_start_time is not None
+        elapsed = now_sec - self.state_start_time
+        tau = min(1.0, max(0.0, elapsed / self.takeoff_duration))
+        s, ds_dt = quintic_profile(tau, self.takeoff_duration)
+
+        all_settled = tau >= 1.0
+        for ns in self.active_drones:
+            x0, y0, z0 = self.takeoff_start_poses.get(
+                ns, self._current_cmd_or_odom_pos(ns)
+            )
+            dz = self.z_base - z0
+            pos = (x0, y0, z0 + dz * s)
+            vel = (0.0, 0.0, dz * ds_dt)
+            self._publish_drone_command(ns, pos, vel)
+
+            rec = self.fault_monitor.records[ns]
+            if ns not in suspect_list and abs(rec.z - self.z_base) > self.settle_tolerance:
+                all_settled = False
+
+        if all_settled or elapsed >= (self.takeoff_duration + 1.5):
+            if self.task_mode == 'line_wave':
+                self._seed_align_line(now_sec)
+                self._transition_to(SwarmState.ALIGN_LINE, now_sec)
+            elif len(self.active_drones) == 1:
+                self._seed_polar_circle_splines(now_sec, self.reconfig_xy_duration)
+                self._transition_to(SwarmState.RECONFIG_XY, now_sec)
+            else:
+                self._seed_polar_circle_splines(now_sec, self.align_duration)
+                self._transition_to(SwarmState.ALIGN_CIRCLE, now_sec)
+
+    def _step_align_circle(
+        self, now_sec: float, dt_step: float, suspect_list: List[str]
+    ) -> None:
+        if self._check_six_sec_fault_during_setup(now_sec, suspect_list):
+            return
+
+        self._reconfig_spline_elapsed += dt_step
+        elapsed = self._reconfig_spline_elapsed
+        tau = min(1.0, max(0.0, elapsed / self.align_duration))
+        self.reconfig_progress = tau
+
+        all_settled = tau >= 1.0
+        radii_now: List[float] = []
+        for ns in self.active_drones:
+            spline = self.polar_splines.get(ns)
+            if spline is None:
+                continue
+            pos, vel, r_now, psi_now = spline.evaluate(elapsed)
+            self.drone_psi[ns] = psi_now
+            radii_now.append(r_now)
+            yaw_tan = (
+                wrap_angle_pi(psi_now + 0.5 * math.pi)
+                if self.tangent_yaw
+                else 0.0
+            )
+            self._publish_drone_command(ns, pos, vel, yaw_rad=yaw_tan)
+
+            rec = self.fault_monitor.records[ns]
+            err = math.sqrt(
+                (rec.x - pos[0]) ** 2
+                + (rec.y - pos[1]) ** 2
+                + (rec.z - pos[2]) ** 2
+            )
+            if ns not in suspect_list and err > self.settle_tolerance:
+                all_settled = False
+
+        if radii_now:
+            self.current_radius = sum(radii_now) / float(len(radii_now))
+
+        if all_settled or elapsed >= (self.align_duration + 1.5):
+            for ns in self.active_drones:
+                sp = self.polar_splines.get(ns)
+                if sp is not None:
+                    self.drone_psi[ns] = sp.psi_end
+            if len(self.active_drones) == 1:
+                if self.auto_land_on_single_drone:
+                    self._begin_landing(now_sec)
+                else:
+                    self.current_radius = 0.0
+                    self._transition_to(SwarmState.DEGRADED_HOVER, now_sec)
+            else:
+                self._enter_circular_wave_fresh(
+                    now_sec, 'ALIGN_CIRCLE -> CIRCULAR_WAVE'
+                )
+
+    def _compute_wave_envelopes_and_step(
+        self, now_sec: float, dt_step: float, count_mission_time: bool
+    ) -> None:
+        """Advance decoupled circular wave envelopes, phases, and commands."""
+        dalpha_dt = 0.0
+        if self.landing_requested:
+            if self.ramp_down_start_time is None:
+                self.ramp_down_start_time = now_sec
+            t_down = now_sec - self.ramp_down_start_time
+            tau_down = min(1.0, max(0.0, t_down / self.wave_ramp_duration))
+            s_down, ds_down = quintic_profile(tau_down, self.wave_ramp_duration)
+            self.wave_amp_gain = 1.0 - s_down
+            dalpha_dt = -ds_down
+            self.orbit_gain = 1.0 - s_down
+            self.wave_vel_gain = 1.0 - s_down
+            if tau_down >= 1.0:
+                self._begin_landing(now_sec)
+                return
+        elif self._wave_resuming_from_hover:
+            self._resume_elapsed += 0.0 if self.hover_frozen else dt_step
+            tau_res = min(1.0, max(0.0, self._resume_elapsed / self.brake_ramp_sec))
+            s_res, _ = quintic_profile(tau_res, self.brake_ramp_sec)
+            self.orbit_gain = self._resume_beta_start + (
+                1.0 - self._resume_beta_start
+            ) * s_res
+            self.wave_vel_gain = self._resume_gamma_start + (
+                1.0 - self._resume_gamma_start
+            ) * s_res
+            dalpha_dt = 0.0
+            if tau_res >= 1.0:
+                self._wave_resuming_from_hover = False
+                # Align _wave_ramp_elapsed with current wave_amp_gain if still < 1
+                if self.wave_amp_gain >= 0.999:
+                    self.wave_amp_gain = 1.0
+                    self._wave_ramp_elapsed = self.wave_ramp_duration
+        else:
+            if self._wave_ramp_elapsed < self.wave_ramp_duration:
+                if not self.hover_frozen:
+                    self._wave_ramp_elapsed = min(
+                        self.wave_ramp_duration,
+                        self._wave_ramp_elapsed + dt_step,
+                    )
+                tau_in = self._wave_ramp_elapsed / self.wave_ramp_duration
+                s_in, ds_in = quintic_profile(tau_in, self.wave_ramp_duration)
+                self.wave_amp_gain = s_in
+                dalpha_dt = 0.0 if self.hover_frozen else ds_in
+                self.orbit_gain = s_in
+                self.wave_vel_gain = s_in
+            else:
+                self.wave_amp_gain = 1.0
+                self.orbit_gain = 1.0
+                self.wave_vel_gain = 1.0
+                dalpha_dt = 0.0
+
+        if self.hover_frozen:
+            eff_omega_rot = 0.0
+            eff_omega_wave = 0.0
+            dalpha_dt = 0.0
+        else:
+            eff_omega_rot = self.orbit_gain * self.omega_rot
+            eff_omega_wave = self.wave_vel_gain * self.omega_wave
+            self.wave_phase = wrap_angle_pi(
+                self.wave_phase + eff_omega_wave * dt_step
+            )
+            for ns in self.active_drones:
+                self.drone_psi[ns] = self.drone_psi[ns] + eff_omega_rot * dt_step
+            if count_mission_time:
+                self.wave_elapsed_active += dt_step
+
+        for ns in self.active_drones:
+            psi_k = self.drone_psi[ns]
+            phi_k = self.drone_phi[ns]
+            z_val, vz_val = eval_wave_z_vz(
+                z_base=self.z_base,
+                amplitude=self.amplitude,
+                wave_phase=self.wave_phase,
+                phi_k=phi_k,
+                alpha=self.wave_amp_gain,
+                dalpha_dt=dalpha_dt,
+                eff_omega_wave=eff_omega_wave,
+            )
+            pos, vel = eval_polar_pose_vel(
+                cx=self.center_x,
+                cy=self.center_y,
+                z_val=z_val,
+                vz_val=vz_val,
+                r=self.current_radius,
+                dr_dt=0.0,
+                theta=psi_k,
+                dtheta_dt=eff_omega_rot,
+            )
+            yaw_tan = (
+                wrap_angle_pi(psi_k + 0.5 * math.pi)
+                if self.tangent_yaw
+                else 0.0
+            )
+            self._publish_drone_command(ns, pos, vel, yaw_rad=yaw_tan)
+
+    def _step_circular_wave(
+        self, now_sec: float, dt_step: float, suspect_list: List[str]
+    ) -> None:
+        # Check pairwise collision guard across healthy active drones
+        min_d, pa, pb = self._min_active_separation(now_sec)
+        if min_d < self.d_safe:
+            if not self._collision_frozen:
+                self._collision_frozen = True
+                self.get_logger().error(
+                    f'[COLLISION GUARD] {pa}<->{pb} d={min_d:.3f}m < {self.d_safe:.2f}m; freezing phase.'
+                )
+            for ns in self.active_drones:
+                p_hold = self._current_cmd_or_odom_pos(ns)
+                self._publish_drone_command(ns, p_hold, (0.0, 0.0, 0.0))
+            return
+        self._collision_frozen = False
+
+        if self.enable_self_healing and suspect_list:
+            self.suspect_drone = suspect_list[0]
+            self.early_proximity_triggered = False
+            rec = self.fault_monitor.records[self.suspect_drone]
+            self._record_event(
+                now_sec,
+                'FAULT_DETECTED',
+                self.suspect_drone,
+                f'{self.suspect_drone} entered FAULT_FLY_GRACE ({rec.fault_reason})',
+            )
+            self._transition_to(
+                SwarmState.FAULT_FLY_GRACE,
+                now_sec,
+                f'CIRCULAR_WAVE -> FAULT_FLY_GRACE (suspect={self.suspect_drone}, reason={rec.fault_reason})',
+            )
+            self._step_fault_fly_grace(now_sec, dt_step, suspect_list)
+            return
+
+        if (
+            self.max_wave_duration > 0.0
+            and not self.landing_requested
+            and self.wave_elapsed_active >= self.max_wave_duration
+        ):
+            self.landing_requested = True
+            self.ramp_down_start_time = now_sec
+
+        self._compute_wave_envelopes_and_step(
+            now_sec, dt_step, count_mission_time=True
+        )
+
+    def _enter_fault_hover_wait(self, now_sec: float, detail: str) -> None:
+        self._brake_alpha_start = self.wave_amp_gain
+        self._brake_beta_start = self.orbit_gain
+        self._brake_gamma_start = self.wave_vel_gain
+        self._transition_to(SwarmState.FAULT_HOVER_WAIT, now_sec, detail)
+
+    def _step_fault_fly_grace(
+        self, now_sec: float, dt_step: float, suspect_list: List[str]
+    ) -> None:
+        # Check if suspect recovered via 0.50s hysteresis
+        if self.suspect_drone is None or self.suspect_drone not in suspect_list:
+            if not suspect_list:
+                self._recover_from_fault_to_wave(now_sec)
+                self._compute_wave_envelopes_and_step(
+                    now_sec, dt_step, count_mission_time=True
+                )
+                return
+            self.suspect_drone = suspect_list[0]
+
+        rec = self.fault_monitor.records[self.suspect_drone]
+        fault_elapsed = (
+            (now_sec - rec.fault_start_t)
+            if rec.fault_start_t is not None
+            else (now_sec - (self.state_start_time or now_sec))
+        )
+
+        # Critical Rear-End Proximity Guard (< 0.45 m)
+        if self.fault_monitor.check_rear_end_proximity(
+            suspect_id=self.suspect_drone,
+            active_ids=self.active_drones,
+            proximity_early_hold_dist=self.proximity_early_hold_dist,
+            now=now_sec,
+        ):
+            self.early_proximity_triggered = True
+            self._record_event(
+                now_sec,
+                'EARLY_PROXIMITY_HOLD',
+                self.suspect_drone,
+                f'Trailing drone < {self.proximity_early_hold_dist:.2f}m of {self.suspect_drone}; cutting fly-grace short',
+            )
+            self._enter_fault_hover_wait(
+                now_sec,
+                f'FAULT_FLY_GRACE -> FAULT_HOVER_WAIT (early rear-end guard @ {fault_elapsed:.2f}s)',
+            )
+            self._step_fault_hover_wait(now_sec, dt_step, suspect_list)
+            return
+
+        if fault_elapsed >= self.fly_grace_sec - 1e-9:
+            self._enter_fault_hover_wait(
+                now_sec,
+                f'FAULT_FLY_GRACE -> FAULT_HOVER_WAIT ({self.fly_grace_sec:.1f}s grace elapsed)',
+            )
+            self._step_fault_hover_wait(now_sec, dt_step, suspect_list)
+            return
+
+        # Keep flying CIRCULAR_WAVE (pause mission timer wave_elapsed_active)
+        self._compute_wave_envelopes_and_step(
+            now_sec, dt_step, count_mission_time=False
+        )
+
+    def _step_fault_hover_wait(
+        self, now_sec: float, dt_step: float, suspect_list: List[str]
+    ) -> None:
+        if self.suspect_drone is None or self.suspect_drone not in suspect_list:
+            if not suspect_list:
+                self._recover_from_fault_to_wave(now_sec)
+                self._compute_wave_envelopes_and_step(
+                    now_sec, dt_step, count_mission_time=True
+                )
+                return
+            self.suspect_drone = suspect_list[0]
+
+        assert self.state_start_time is not None
+        hover_elapsed = now_sec - self.state_start_time
+
+        if hover_elapsed >= self.hover_wait_sec - 1e-9:
+            rec = self.fault_monitor.records[self.suspect_drone]
+            base_reason = rec.fault_reason or 'timeout'
+            self._evict_and_enter_kill_and_clear(
+                self.suspect_drone, f'{base_reason}_6s', now_sec
+            )
+            return
+
+        # Smooth deceleration over brake_ramp_sec with CONSTANT wave_amp_gain (zero Z snap!)
+        if hover_elapsed < self.brake_ramp_sec:
+            tau_b = max(0.0, min(1.0, hover_elapsed / self.brake_ramp_sec))
+            s_b, _ = quintic_profile(tau_b, self.brake_ramp_sec)
+            self.wave_amp_gain = self._brake_alpha_start
+            self.orbit_gain = self._brake_beta_start * (1.0 - s_b)
+            self.wave_vel_gain = self._brake_gamma_start * (1.0 - s_b)
+        else:
+            self.wave_amp_gain = self._brake_alpha_start
+            self.orbit_gain = 0.0
+            self.wave_vel_gain = 0.0
+
+        eff_omega_rot = self.orbit_gain * self.omega_rot
+        eff_omega_wave = self.wave_vel_gain * self.omega_wave
+        self.wave_phase = wrap_angle_pi(
+            self.wave_phase + eff_omega_wave * dt_step
+        )
+
+        for ns in self.active_drones:
+            self.drone_psi[ns] = self.drone_psi[ns] + eff_omega_rot * dt_step
+            psi_k = self.drone_psi[ns]
+            phi_k = self.drone_phi[ns]
+            z_val, vz_val = eval_wave_z_vz(
+                z_base=self.z_base,
+                amplitude=self.amplitude,
+                wave_phase=self.wave_phase,
+                phi_k=phi_k,
+                alpha=self.wave_amp_gain,
+                dalpha_dt=0.0,
+                eff_omega_wave=eff_omega_wave,
+            )
+            pos, vel = eval_polar_pose_vel(
+                cx=self.center_x,
+                cy=self.center_y,
+                z_val=z_val,
+                vz_val=vz_val,
+                r=self.current_radius,
+                dr_dt=0.0,
+                theta=psi_k,
+                dtheta_dt=eff_omega_rot,
+            )
+            yaw_tan = (
+                wrap_angle_pi(psi_k + 0.5 * math.pi)
+                if self.tangent_yaw
+                else 0.0
+            )
+            self._publish_drone_command(ns, pos, vel, yaw_rad=yaw_tan)
+
+    def _step_kill_and_clear(self, now_sec: float) -> None:
+        assert self.state_start_time is not None
+        elapsed = now_sec - self.state_start_time
+        self._evaluate_brake_splines(elapsed, self.brake_ramp_sec)
+
+        if len(self.active_drones) == 0:
+            self._transition_to(SwarmState.COMPLETED, now_sec)
+            return
+
+        evicted_clear = (
+            True
+            if self.clearing_drone_id is None
+            else self.fault_monitor.is_evicted_cleared(
+                self.clearing_drone_id, now_sec
+            )
+        )
+        if (
+            elapsed >= self.clearance_min_sec and evicted_clear
+        ) or elapsed >= self.clearance_max_sec:
+            self.wave_amp_gain = 0.0
+            self.orbit_gain = 0.0
+            self.wave_vel_gain = 0.0
+            self._seed_level_z_splines(now_sec)
+            self._transition_to(
+                SwarmState.LEVEL_Z,
+                now_sec,
+                f'KILL_AND_CLEAR -> LEVEL_Z ({len(self.active_drones)} active drones)',
+            )
+
+    def _step_level_z(self, now_sec: float, suspect_list: List[str]) -> None:
+        # Handle a second drone faulting mid-LEVEL_Z
+        if self.enable_self_healing and suspect_list:
+            sus = suspect_list[0]
+            rec = self.fault_monitor.records[sus]
+            if rec.fault_start_t is not None and (
+                now_sec - rec.fault_start_t
+            ) >= (self.fly_grace_sec + self.hover_wait_sec):
+                self._evict_and_enter_kill_and_clear(
+                    sus, f'{rec.fault_reason or "timeout"}_6s', now_sec
+                )
+                return
+
+        assert self.state_start_time is not None
+        elapsed = now_sec - self.state_start_time
+        tau = max(0.0, min(1.0, elapsed / self.level_z_duration))
+        self.reconfig_progress = tau
+
+        all_settled = tau >= 1.0
+        for ns in self.active_drones:
+            sp = self.level_z_splines.get(ns)
+            if sp is None:
+                continue
+            pos, vel = sp.evaluate(elapsed)
+            yaw_tan = (
+                wrap_angle_pi(self.drone_psi.get(ns, 0.0) + 0.5 * math.pi)
+                if self.tangent_yaw
+                else 0.0
+            )
+            self._publish_drone_command(ns, pos, vel, yaw_rad=yaw_tan)
+
+            rec = self.fault_monitor.records[ns]
+            if ns not in suspect_list and abs(rec.z - self.z_base) > self.settle_tolerance:
+                all_settled = False
+
+        if all_settled or elapsed >= (self.level_z_duration + 1.0):
+            self.wave_amp_gain = 0.0
+            self.orbit_gain = 0.0
+            self.wave_vel_gain = 0.0
+            if len(self.active_drones) == 1:
+                only = self.active_drones[0]
+                px, py, _ = self._current_cmd_or_odom_pos(only)
+                if math.hypot(px - self.center_x, py - self.center_y) <= self.settle_tolerance:
+                    self.current_radius = 0.0
+                    self.target_radius = 0.0
+                    if self.auto_land_on_single_drone:
+                        self._begin_landing(now_sec)
+                    else:
+                        self._transition_to(
+                            SwarmState.DEGRADED_HOVER,
+                            now_sec,
+                            'LEVEL_Z -> DEGRADED_HOVER (single survivor at centroid)',
+                        )
+                    return
+
+            self._seed_polar_circle_splines(now_sec, self.reconfig_xy_duration)
+            self._transition_to(
+                SwarmState.RECONFIG_XY,
+                now_sec,
+                f'LEVEL_Z -> RECONFIG_XY (R_target={self.target_radius:.2f}m, N={len(self.active_drones)})',
+            )
+
+    def _step_reconfig_xy(
+        self, now_sec: float, dt_step: float, suspect_list: List[str]
+    ) -> None:
+        # Handle a second drone faulting mid-RECONFIG_XY
+        if self.enable_self_healing and suspect_list:
+            sus = suspect_list[0]
+            rec = self.fault_monitor.records[sus]
+            if rec.fault_start_t is not None and (
+                now_sec - rec.fault_start_t
+            ) >= (self.fly_grace_sec + self.hover_wait_sec):
+                self._evict_and_enter_kill_and_clear(
+                    sus, f'{rec.fault_reason or "timeout"}_6s', now_sec
+                )
+                return
+
+        # Pairwise separation guard with +0.05m hysteresis & 5.0s deadlock cap
+        min_d, pa, pb = self._min_active_separation(now_sec)
+        if not self._reconfig_separation_paused and min_d < self.d_safe:
+            self._reconfig_separation_paused = True
+            self._reconfig_pause_started_t = now_sec
+            self.get_logger().warn(
+                f'[RECONFIG GUARD] {pa}<->{pb} d={min_d:.3f}m < {self.d_safe:.2f}m; pausing polar spline.'
+            )
+        elif self._reconfig_separation_paused and min_d >= (self.d_safe + 0.05):
+            self._reconfig_separation_paused = False
+            self._reconfig_pause_started_t = None
+
+        if self._reconfig_separation_paused:
+            if (
+                self._reconfig_pause_started_t is not None
+                and (now_sec - self._reconfig_pause_started_t) > 5.0
+            ):
+                self._seed_brake_to_hold(self.brake_ramp_sec)
+                self._record_event(
+                    now_sec,
+                    'SEPARATION_DEADLOCK',
+                    None,
+                    'RECONFIG_XY separation hold > 5.0s -> GLOBAL_FAILSAFE',
+                )
+                self._transition_to(
+                    SwarmState.GLOBAL_FAILSAFE,
+                    now_sec,
+                    'RECONFIG_XY -> GLOBAL_FAILSAFE (>5.0s separation deadlock)',
+                )
+                return
+            for ns in self.active_drones:
+                p_hold = self._current_cmd_or_odom_pos(ns)
+                self._publish_drone_command(ns, p_hold, (0.0, 0.0, 0.0))
+            return
+
+        self._reconfig_spline_elapsed += dt_step
+        elapsed = self._reconfig_spline_elapsed
+        tau = max(0.0, min(1.0, elapsed / self.reconfig_xy_duration))
+        self.reconfig_progress = tau
+
+        all_settled = tau >= 1.0
+        radii_now: List[float] = []
+        for ns in self.active_drones:
+            sp = self.polar_splines.get(ns)
+            if sp is None:
+                continue
+            pos, vel, r_now, psi_now = sp.evaluate(elapsed)
+            self.drone_psi[ns] = psi_now
+            radii_now.append(r_now)
+            yaw_tan = (
+                self.last_commanded_yaw.get(ns, 0.0)
+                if len(self.active_drones) == 1
+                else (
+                    wrap_angle_pi(psi_now + 0.5 * math.pi)
+                    if self.tangent_yaw
+                    else 0.0
+                )
+            )
+            self._publish_drone_command(ns, pos, vel, yaw_rad=yaw_tan)
+
+            rec = self.fault_monitor.records[ns]
+            err = math.sqrt(
+                (rec.x - pos[0]) ** 2
+                + (rec.y - pos[1]) ** 2
+                + (rec.z - pos[2]) ** 2
+            )
+            if ns not in suspect_list and err > self.settle_tolerance:
+                all_settled = False
+
+        if radii_now:
+            self.current_radius = sum(radii_now) / float(len(radii_now))
+
+        if all_settled or elapsed >= (self.reconfig_xy_duration + 1.5):
+            for ns in self.active_drones:
+                sp = self.polar_splines.get(ns)
+                if sp is not None:
+                    self.drone_psi[ns] = sp.psi_end
+
+            if len(self.active_drones) == 1:
+                self.current_radius = 0.0
+                self.target_radius = 0.0
+                if self.auto_land_on_single_drone:
+                    self._begin_landing(now_sec)
+                else:
+                    self._transition_to(
+                        SwarmState.DEGRADED_HOVER,
+                        now_sec,
+                        'RECONFIG_XY -> DEGRADED_HOVER (single survivor at centroid)',
+                    )
+            else:
+                # Commit exact CCW wave phases for the new N_active ring
+                step = (2.0 * math.pi) / float(len(self.active_drones))
+                for k, ns in enumerate(self.active_drones):
+                    self.drone_phi[ns] = -float(k) * step
+                self._enter_circular_wave_fresh(
+                    now_sec,
+                    f'RECONFIG_XY -> CIRCULAR_WAVE (N={len(self.active_drones)}, R={self.target_radius:.2f}m)',
+                )
+
+    def _step_degraded_hover(self, now_sec: float) -> None:
+        if self.landing_requested:
+            self._begin_landing(now_sec)
+            return
+        for ns in self.active_drones:
+            self._publish_drone_command(
+                ns,
+                (self.center_x, self.center_y, self.z_base),
+                (0.0, 0.0, 0.0),
+            )
+
+    def _step_global_failsafe(self, now_sec: float) -> None:
+        if self.landing_requested:
+            self._begin_landing(now_sec)
+            return
+        if self.emergency_stopped or self.swarm_disarmed:
+            return
+        elapsed = (
+            (now_sec - self.state_start_time)
+            if self.state_start_time is not None
+            else self.brake_ramp_sec
+        )
+        self._evaluate_brake_splines(elapsed, self.brake_ramp_sec)
+
+    def _step_align_line(self, now_sec: float) -> None:
+        assert self.state_start_time is not None
+        elapsed = now_sec - self.state_start_time
+        tau = max(0.0, min(1.0, elapsed / self.align_duration))
+        s, ds_dt = quintic_profile(tau, self.align_duration)
+        n_act = len(self.active_drones)
+
+        all_settled = tau >= 1.0
+        for ns in self.active_drones:
+            slot = self.line_slot_assignment.get(ns, 0)
+            gx, gy = self._line_slot_xy(slot, n_act)
+            gz = self.z_base
+            x0, y0, z0 = self.align_line_start_poses.get(
+                ns, self._current_cmd_or_odom_pos(ns)
+            )
+            dx, dy, dz = gx - x0, gy - y0, gz - z0
+            pos = (x0 + dx * s, y0 + dy * s, z0 + dz * s)
+            vel = (dx * ds_dt, dy * ds_dt, dz * ds_dt)
+            self._publish_drone_command(ns, pos, vel, yaw_rad=0.0)
+
+            rec = self.fault_monitor.records[ns]
+            err = math.sqrt(
+                (rec.x - gx) ** 2 + (rec.y - gy) ** 2 + (rec.z - gz) ** 2
+            )
+            if err > self.settle_tolerance:
+                all_settled = False
+
+        if all_settled or elapsed >= (self.align_duration + 1.5):
+            self.wave_phase = 0.0
+            self._wave_ramp_elapsed = 0.0
+            self.wave_amp_gain = 0.0
+            self.wave_vel_gain = 0.0
+            self._transition_to(SwarmState.LINE_WAVE, now_sec)
+
+    def _step_line_wave(self, now_sec: float, dt_step: float) -> None:
+        dalpha_dt = 0.0
+        if self.landing_requested:
+            if self.ramp_down_start_time is None:
+                self.ramp_down_start_time = now_sec
+            t_down = now_sec - self.ramp_down_start_time
+            tau_down = max(0.0, min(1.0, t_down / self.wave_ramp_duration))
+            s_down, ds_down = quintic_profile(tau_down, self.wave_ramp_duration)
+            self.wave_amp_gain = 1.0 - s_down
+            self.wave_vel_gain = 1.0 - s_down
+            dalpha_dt = -ds_down
+            if tau_down >= 1.0:
+                self._begin_landing(now_sec)
+                return
+        elif self._wave_ramp_elapsed < self.wave_ramp_duration:
+            if not self.hover_frozen:
+                self._wave_ramp_elapsed = min(
+                    self.wave_ramp_duration, self._wave_ramp_elapsed + dt_step
+                )
+            tau_in = self._wave_ramp_elapsed / self.wave_ramp_duration
+            s_in, ds_in = quintic_profile(tau_in, self.wave_ramp_duration)
+            self.wave_amp_gain = s_in
+            self.wave_vel_gain = s_in
+            dalpha_dt = 0.0 if self.hover_frozen else ds_in
+        else:
+            self.wave_amp_gain = 1.0
+            self.wave_vel_gain = 1.0
+
+        eff_omega_wave = (
+            0.0 if self.hover_frozen else (self.wave_vel_gain * self.omega_wave)
+        )
+        if not self.hover_frozen:
+            self.wave_phase = wrap_angle_pi(
+                self.wave_phase + eff_omega_wave * dt_step
+            )
+            self.wave_elapsed_active += dt_step
+
+        n_act = max(1, len(self.active_drones))
+        step_phi = (2.0 * math.pi) / float(n_act)
+        for ns in self.active_drones:
+            slot = self.line_slot_assignment.get(ns, 0)
+            gx, gy = self._line_slot_xy(slot, n_act)
+            z_val, vz_val = eval_wave_z_vz(
+                z_base=self.z_base,
+                amplitude=self.amplitude,
+                wave_phase=self.wave_phase,
+                phi_k=-float(slot) * step_phi,
+                alpha=self.wave_amp_gain,
+                dalpha_dt=dalpha_dt,
+                eff_omega_wave=eff_omega_wave,
+            )
+            self._publish_drone_command(
+                ns, (gx, gy, z_val), (0.0, 0.0, vz_val), yaw_rad=0.0
+            )
+
+    def _step_land(self, now_sec: float) -> None:
+        assert self.state_start_time is not None
+        elapsed = now_sec - self.state_start_time
+        tau = max(0.0, min(1.0, elapsed / self.land_duration))
+        s, ds_dt = quintic_profile(tau, self.land_duration)
+
+        z_ground = 0.05
+        for ns in self.active_drones:
+            x0, y0, z0 = self.land_start_poses.get(
+                ns, self._current_cmd_or_odom_pos(ns)
+            )
+            dz = z_ground - z0
+            pos = (x0, y0, z0 + dz * s)
+            vel = (0.0, 0.0, dz * ds_dt)
+            self._publish_drone_command(ns, pos, vel)
+
+        if tau >= 1.0:
+            if self.publish_cmd_vel:
+                zero_twist = Twist()
+                for ns in self.active_drones:
+                    self.vel_pubs[ns].publish(zero_twist)
+            self._transition_to(SwarmState.COMPLETED, now_sec)
+
+    # ------------------------------------------------------------------
+    # Command & State Publishing
+    # ------------------------------------------------------------------
+    def _publish_drone_command(
         self,
-        drone_ns: str,
+        ns: str,
         pos: Tuple[float, float, float],
         vel: Tuple[float, float, float],
-        stamp_msg,
+        yaw_rad: Optional[float] = None,
     ) -> None:
-        """Publish time-stamped PoseStamped, feedforward Twist, and Pluto Odometry setpoint."""
+        """Publish world-frame target pose + optional feedforward Twist for ACTIVE drones only."""
+        if ns not in self.active_drones:
+            return
+
+        eff_yaw = (
+            float(yaw_rad)
+            if yaw_rad is not None
+            else self.last_commanded_yaw.get(ns, 0.0)
+        )
+        self.last_commanded_yaw[ns] = eff_yaw
+
+        stamp = self.get_clock().now().to_msg()
+        qz, qw = _yaw_to_quat_zw(eff_yaw)
+
         pose_msg = PoseStamped()
-        pose_msg.header.stamp = stamp_msg
+        pose_msg.header.stamp = stamp
         pose_msg.header.frame_id = 'world'
         pose_msg.pose.position.x = float(pos[0])
         pose_msg.pose.position.y = float(pos[1])
         pose_msg.pose.position.z = float(pos[2])
         pose_msg.pose.orientation.x = 0.0
         pose_msg.pose.orientation.y = 0.0
-        pose_msg.pose.orientation.z = 0.0
-        pose_msg.pose.orientation.w = 1.0
+        pose_msg.pose.orientation.z = qz
+        pose_msg.pose.orientation.w = qw
+        self.pose_pubs[ns].publish(pose_msg)
 
-        vel_msg = Twist()
-        vel_msg.linear.x = float(vel[0])
-        vel_msg.linear.y = float(vel[1])
-        vel_msg.linear.z = float(vel[2])
-        vel_msg.angular.x = 0.0
-        vel_msg.angular.y = 0.0
-        vel_msg.angular.z = 0.0
+        if self.publish_cmd_vel:
+            twist_msg = Twist()
+            twist_msg.linear.x = float(vel[0])
+            twist_msg.linear.y = float(vel[1])
+            twist_msg.linear.z = float(vel[2])
+            self.vel_pubs[ns].publish(twist_msg)
 
-        sp_odom = Odometry()
-        sp_odom.header.stamp = stamp_msg
-        sp_odom.header.frame_id = 'world'
-        sp_odom.child_frame_id = f'{drone_ns}/base_link'
-        sp_odom.pose.pose = pose_msg.pose
-        sp_odom.twist.twist = vel_msg
+        sp_msg = Odometry()
+        sp_msg.header.stamp = stamp
+        sp_msg.header.frame_id = 'world'
+        sp_msg.child_frame_id = f'{ns}/base_link'
+        sp_msg.pose.pose = pose_msg.pose
+        sp_msg.twist.twist.linear.x = float(vel[0])
+        sp_msg.twist.twist.linear.y = float(vel[1])
+        sp_msg.twist.twist.linear.z = float(vel[2])
+        self.pluto_setpoint_pubs[ns].publish(sp_msg)
 
-        self.pose_pubs[drone_ns].publish(pose_msg)
-        self.vel_pubs[drone_ns].publish(vel_msg)
-        self.pluto_setpoint_pubs[drone_ns].publish(sp_odom)
-        self.last_commanded_poses[drone_ns] = pos
+        self.last_commanded_poses[ns] = (
+            float(pos[0]),
+            float(pos[1]),
+            float(pos[2]),
+        )
+        self.last_commanded_vels[ns] = (
+            float(vel[0]),
+            float(vel[1]),
+            float(vel[2]),
+        )
+        self.fault_monitor.update_target_pose(ns, pos[0], pos[1], pos[2])
 
-    def _publish_state_status(self) -> None:
-        """Publish active FSM state string for HUD and external monitoring."""
+    def _maybe_publish_periodic_state(self, now_sec: float) -> None:
+        if (now_sec - self._last_state_pub_sec) >= 0.10 - 1e-6:
+            self._publish_swarm_state(now_sec, force=True)
+
+    def build_swarm_state_dict(self, now_sec: float) -> Dict[str, Any]:
+        """Construct the exact Phase 2 /swarm/state JSON payload."""
+        n_act = len(self.active_drones)
+        spacing_deg = 360.0 / float(n_act) if n_act >= 2 else 0.0
+
+        fault_stage = 'NONE'
+        fault_reason: Optional[str] = None
+        fault_elapsed = 0.0
+        rem_hover = 0.0
+        rem_kill = 0.0
+
+        if self.suspect_drone is not None and self.state in (
+            SwarmState.FAULT_FLY_GRACE,
+            SwarmState.FAULT_HOVER_WAIT,
+        ):
+            rec = self.fault_monitor.records[self.suspect_drone]
+            fault_reason = rec.fault_reason
+            fault_elapsed = (
+                max(0.0, now_sec - rec.fault_start_t)
+                if rec.fault_start_t is not None
+                else 0.0
+            )
+            if self.state == SwarmState.FAULT_FLY_GRACE:
+                fault_stage = 'FAULT_FLY_GRACE'
+                rem_hover = max(0.0, self.fly_grace_sec - fault_elapsed)
+                rem_kill = rem_hover + self.hover_wait_sec
+            else:
+                fault_stage = 'FAULT_HOVER_WAIT'
+                hover_el = (
+                    max(0.0, now_sec - self.state_start_time)
+                    if self.state_start_time is not None
+                    else 0.0
+                )
+                rem_hover = 0.0
+                rem_kill = max(0.0, self.hover_wait_sec - hover_el)
+
+        drones_info: Dict[str, Any] = {}
+        for ns in self.drone_namespaces:
+            rec = self.fault_monitor.records[ns]
+            age_s = self.fault_monitor.odom_age_sec(ns, now_sec)
+            age_ms: Optional[float] = (
+                round(age_s * 1000.0, 1) if math.isfinite(age_s) else None
+            )
+            if rec.status == DroneHealthStatus.EVICTED:
+                drones_info[ns] = {
+                    'status': 'EVICTED',
+                    'slot_angle_deg': None,
+                    'wave_phase_deg': None,
+                    'tracking_error_m': None,
+                    'odom_age_ms': age_ms,
+                }
+            else:
+                slot_deg = math.degrees(self.drone_psi.get(ns, 0.0)) % 360.0
+                phase_deg = math.degrees(self.drone_phi.get(ns, 0.0))
+                drones_info[ns] = {
+                    'status': rec.status.value,
+                    'slot_angle_deg': round(slot_deg, 2),
+                    'wave_phase_deg': round(phase_deg, 2),
+                    'tracking_error_m': round(rec.tracking_error_m, 4),
+                    'odom_age_ms': age_ms,
+                }
+
+        return {
+            'timestamp': round(float(now_sec), 3),
+            'fsm_state': self.state.value,
+            'task_mode': self.task_mode,
+            'hover_frozen': self.hover_frozen,
+            'enable_self_healing': self.enable_self_healing,
+            'active_drones': list(self.active_drones),
+            'evicted_drones': list(self.evicted_drones),
+            'formation': {
+                'center_xy': [round(self.center_x, 4), round(self.center_y, 4)],
+                'z_base': round(self.z_base, 3),
+                'amplitude': round(self.amplitude, 3),
+                'current_radius': round(self.current_radius, 4),
+                'target_radius': round(self.target_radius, 4),
+                'angular_spacing_deg': round(spacing_deg, 2),
+                'wave_envelope': round(self.wave_amp_gain, 4),
+                'orbit_envelope': round(self.orbit_gain, 4),
+                'reconfig_progress': round(self.reconfig_progress, 4),
+            },
+            'fault': {
+                'suspect_drone': self.suspect_drone,
+                'stage': fault_stage,
+                'reason': fault_reason,
+                'elapsed_sec': round(fault_elapsed, 3),
+                'remaining_to_hover_sec': round(rem_hover, 3),
+                'remaining_to_kill_sec': round(rem_kill, 3),
+                'early_proximity_triggered': self.early_proximity_triggered,
+            },
+            'drones': drones_info,
+            'last_cmd_ack': self.last_cmd_ack,
+            'recent_events': list(self.recent_events),
+        }
+
+    def _publish_swarm_state(self, now_sec: float, force: bool = False) -> None:
+        if not force and (now_sec - self._last_state_pub_sec) < 0.10 - 1e-6:
+            return
+        self._last_state_pub_sec = now_sec
         msg = String()
-        if self.emergency_stopped:
-            msg.data = 'EMERGENCY_STOP'
-        elif self.swarm_disarmed:
-            msg.data = 'DISARMED'
-        else:
-            msg.data = self.state.name
+        msg.data = json.dumps(self.build_swarm_state_dict(now_sec))
         self.state_pub.publish(msg)
 
-    def _transition_to(self, next_state: SwarmState, now_sec: float) -> None:
-        """Log state transition and reset state timer."""
-        self.get_logger().info(f'[FSM] {self.state.name} -> {next_state.name}')
-        self.state = next_state
-        self.state_start_time = now_sec
 
-    def _control_loop(self) -> None:
-        """50 Hz finite state machine, safety checks, and trajectory publisher."""
-        now_sec = self._now_sec()
-        stamp_msg = self.get_clock().now().to_msg()
-        self._publish_state_status()
-
-        if self.emergency_stopped or self.swarm_disarmed:
-            zero_twist = Twist()
-            for ns in self.drone_namespaces:
-                self.vel_pubs[ns].publish(zero_twist)
-            return
-
-        # STATE 0: WAITING_ODOM
-        if self.state == SwarmState.WAITING_ODOM:
-            if len(self.odom_cache) < self.num_drones:
-                return
-
-            self.center_x = sum(
-                self.odom_cache[ns][0] for ns in self.drone_namespaces
-            ) / float(self.num_drones)
-            self.center_y = sum(
-                self.odom_cache[ns][1] for ns in self.drone_namespaces
-            ) / float(self.num_drones)
-
-            for ns in self.drone_namespaces:
-                x0, y0, z0, _ = self.odom_cache[ns]
-                self.takeoff_start_poses[ns] = (x0, y0, z0)
-                self.last_commanded_poses[ns] = (x0, y0, z0)
-
-            self._assign_non_crossing_slots()
-            self.get_logger().info(
-                f'Locked formation centroid (x_c, y_c) = ({self.center_x:.3f}, {self.center_y:.3f}) m'
-            )
-            self._transition_to(SwarmState.TAKEOFF, now_sec)
-            return
-
-        if self.state == SwarmState.COMPLETED:
-            for ns in self.drone_namespaces:
-                hold_pos = self.last_commanded_poses.get(ns, (0.0, 0.0, 0.05))
-                self._publish_setpoint(ns, hold_pos, (0.0, 0.0, 0.0), stamp_msg)
-            return
-
-        # Continuous 50 Hz watchdog & collision checks
-        telemetry_ok = self._check_telemetry_watchdog(now_sec)
-        separation_ok = self._check_pairwise_separation()
-
-        if not telemetry_ok or not separation_ok or self.hover_frozen:
-            if self.hover_frozen and self.state_start_time is not None:
-                self.state_start_time += self.dt
-            for ns in self.drone_namespaces:
-                hold_pos = self.last_commanded_poses.get(ns, self.odom_cache[ns][:3])
-                self._publish_setpoint(ns, hold_pos, (0.0, 0.0, 0.0), stamp_msg)
-            return
-
-        elapsed = now_sec - (self.state_start_time if self.state_start_time is not None else now_sec)
-
-        # STATE 1: TAKEOFF (Smooth quintic ramp to z_base)
-        if self.state == SwarmState.TAKEOFF:
-            tau = elapsed / self.takeoff_duration if self.takeoff_duration > 0.0 else 1.0
-            s, ds_dt = self._quintic_scaling(tau, self.takeoff_duration)
-
-            for ns in self.drone_namespaces:
-                x0, y0, z0 = self.takeoff_start_poses[ns]
-                dz = self.z_base - z0
-                pos = (x0, y0, z0 + s * dz)
-                vel = (0.0, 0.0, ds_dt * dz)
-                self._publish_setpoint(ns, pos, vel, stamp_msg)
-
-            if elapsed >= self.takeoff_duration:
-                for ns in self.drone_namespaces:
-                    self.align_start_poses[ns] = self.last_commanded_poses[ns]
-                self._transition_to(SwarmState.ALIGN_CIRCLE, now_sec)
-
-        # STATE 2: ALIGN_CIRCLE (5.0 s quintic minimum-jerk spline to circle perimeter slots)
-        elif self.state == SwarmState.ALIGN_CIRCLE:
-            tau = elapsed / self.align_duration if self.align_duration > 0.0 else 1.0
-            s, ds_dt = self._quintic_scaling(tau, self.align_duration)
-
-            max_err = 0.0
-            for ns in self.drone_namespaces:
-                x0, y0, z0 = self.align_start_poses[ns]
-                slot_idx = self.slot_assignment[ns]
-                theta_init = float(slot_idx) * self.delta_phi
-                goal_x = self.center_x + self.radius * math.cos(theta_init)
-                goal_y = self.center_y + self.radius * math.sin(theta_init)
-                goal_z = self.z_base
-
-                dx = goal_x - x0
-                dy = goal_y - y0
-                dz = goal_z - z0
-
-                pos = (x0 + s * dx, y0 + s * dy, z0 + s * dz)
-                vel = (ds_dt * dx, ds_dt * dy, ds_dt * dz)
-                self._publish_setpoint(ns, pos, vel, stamp_msg)
-
-                mx, my, mz, _ = self.odom_cache[ns]
-                err = math.sqrt((goal_x - mx) ** 2 + (goal_y - my) ** 2 + (goal_z - mz) ** 2)
-                if err > max_err:
-                    max_err = err
-
-            if elapsed >= self.align_duration and (
-                max_err <= self.settle_tolerance or elapsed >= self.align_duration + 1.5
-            ):
-                self.wave_active_time = 0.0
-                self.orbital_phase = 0.0
-                self.wave_phase = 0.0
-                self.landing_requested = False
-                self.ramp_down_start_time = None
-                self._transition_to(SwarmState.CIRCULAR_WAVE, now_sec)
-
-        # STATE 3: CIRCULAR_WAVE (Decoupled orbital rotation + vertical travelling sine wave)
-        elif self.state == SwarmState.CIRCULAR_WAVE:
-            # Trigger smooth ramp-out automatically before auto-land if max_wave_duration > 0
-            if (
-                not self.landing_requested
-                and self.max_wave_duration > 0.0
-                and self.wave_active_time >= max(0.0, self.max_wave_duration - self.wave_ramp_duration)
-            ):
-                self.landing_requested = True
-                self.ramp_down_start_time = self.wave_active_time
-
-            if self.landing_requested and self.ramp_down_start_time is not None:
-                ramp_down_elapsed = self.wave_active_time - self.ramp_down_start_time
-                if self.wave_ramp_duration > 0.0:
-                    tau_out = ramp_down_elapsed / self.wave_ramp_duration
-                    s_out, ds_out = self._quintic_scaling(tau_out, self.wave_ramp_duration)
-                    alpha = 1.0 - s_out
-                    dalpha_dt = -ds_out
-                else:
-                    alpha, dalpha_dt = 0.0, 0.0
-            elif self.wave_ramp_duration > 0.0 and self.wave_active_time < self.wave_ramp_duration:
-                tau_in = self.wave_active_time / self.wave_ramp_duration
-                alpha, dalpha_dt = self._quintic_scaling(tau_in, self.wave_ramp_duration)
-            else:
-                alpha, dalpha_dt = 1.0, 0.0
-
-            eff_omega_rot = alpha * self.omega_rot
-            eff_omega_wave = alpha * self.omega_wave
-
-            self.orbital_phase += eff_omega_rot * self.dt
-            self.wave_phase += eff_omega_wave * self.dt
-            self.wave_active_time += self.dt
-
-            max_err = 0.0
-            z_summary = []
-            for ns in self.drone_namespaces:
-                if not self.drone_armed.get(ns, True):
-                    continue
-                slot_idx = self.slot_assignment[ns]
-                phase_offset = float(slot_idx) * self.delta_phi
-                theta_i = self.orbital_phase + phase_offset
-                wave_arg = self.wave_phase - phase_offset
-
-                cos_theta = math.cos(theta_i)
-                sin_theta = math.sin(theta_i)
-                sin_wave = math.sin(wave_arg)
-                cos_wave = math.cos(wave_arg)
-
-                x_i = self.center_x + self.radius * cos_theta
-                y_i = self.center_y + self.radius * sin_theta
-                z_i = self.z_base + alpha * self.amplitude * sin_wave
-
-                vx_i = -self.radius * eff_omega_rot * sin_theta
-                vy_i = self.radius * eff_omega_rot * cos_theta
-                vz_i = (
-                    dalpha_dt * self.amplitude * sin_wave
-                    + alpha * self.amplitude * eff_omega_wave * cos_wave
-                )
-
-                self._publish_setpoint(ns, (x_i, y_i, z_i), (vx_i, vy_i, vz_i), stamp_msg)
-                z_summary.append(f'{z_i:.2f}')
-
-                mx, my, mz, _ = self.odom_cache[ns]
-                err = math.sqrt((x_i - mx) ** 2 + (y_i - my) ** 2 + (z_i - mz) ** 2)
-                if err > max_err:
-                    max_err = err
-
-            min_sep, _ = self._compute_min_pairwise_separation()
-            self.get_logger().info(
-                f'[Circular Wave] t={self.wave_active_time:.1f}s | '
-                f'Z=[{", ".join(z_summary)}]m | MaxErr={max_err:.3f}m | MinSep={min_sep:.2f}m',
-                throttle_duration_sec=1.5,
-            )
-
-            if (
-                self.landing_requested
-                and self.ramp_down_start_time is not None
-                and (self.wave_active_time - self.ramp_down_start_time) >= self.wave_ramp_duration
-            ):
-                for ns in self.drone_namespaces:
-                    self.land_start_poses[ns] = self.last_commanded_poses[ns]
-                self._transition_to(SwarmState.LAND, now_sec)
-
-        # STATE 4: LAND (Smooth quintic descent to ground level)
-        elif self.state == SwarmState.LAND:
-            tau = elapsed / self.land_duration if self.land_duration > 0.0 else 1.0
-            s, ds_dt = self._quintic_scaling(tau, self.land_duration)
-            ground_z = 0.05
-
-            for ns in self.drone_namespaces:
-                x0, y0, z0 = self.land_start_poses[ns]
-                dz = ground_z - z0
-                pos = (x0, y0, z0 + s * dz)
-                vel = (0.0, 0.0, ds_dt * dz)
-                self._publish_setpoint(ns, pos, vel, stamp_msg)
-
-            if elapsed >= self.land_duration:
-                for ns in self.drone_namespaces:
-                    x0, y0, _ = self.land_start_poses[ns]
-                    self._publish_setpoint(ns, (x0, y0, ground_z), (0.0, 0.0, 0.0), stamp_msg)
-                self._transition_to(SwarmState.COMPLETED, now_sec)
-                self.get_logger().info('Swarm landing complete.')
-
-    def stop_all_vehicles(self) -> None:
-        """Broadcast multiple zero-velocity Twist bursts for clean motor stop."""
-        zero_twist = Twist()
-        for _ in range(5):
-            for pub in self.vel_pubs.values():
-                pub.publish(zero_twist)
-            time.sleep(0.02)
-
-
-def main(args=None) -> None:
+def main(args: Optional[List[str]] = None) -> None:
     rclpy.init(args=args)
     node = CircularStructureGenerator()
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
-        if rclpy.ok():
-            node.get_logger().info('Shutting down CircularStructureGenerator...')
+        pass
     finally:
-        if rclpy.ok():
-            node.stop_all_vehicles()
+        if rclpy.ok() and node.publish_cmd_vel:
+            zero_twist = Twist()
+            for ns in node.active_drones:
+                node.vel_pubs[ns].publish(zero_twist)
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

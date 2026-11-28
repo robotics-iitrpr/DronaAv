@@ -1,27 +1,38 @@
 #!/usr/bin/env python3
-"""
-Offline Pre-Flight Validator for Scalable Multi-UAV Circular Rotating Wave.
+"""Offline Pre-Flight Validator for Self-Healing Multi-UAV Circular Rotating Wave.
 
-Simulates the N-drone circular rotating wave trajectory analytically using NumPy,
-asserts minimum 3D pairwise separation (>= 0.40 m), velocity, acceleration, and
-10 ft (3.05 m) ceiling camera frustum limits (strict single-camera 4:3 frustum
-at R=0.60 m for N=4; dual-camera frustum at R>=0.80 m for N!=4), prints a
-structured pass/fail report, and saves circular_wave_validation.png.
+Validates nominal N = 4 (R = 0.80 m) AND degraded self-healing rings N = 3 (R = 0.65 m)
+and N = 2 (R = 0.50 m) (or any custom N >= 2), asserting:
+  1. Pairwise 3D Euclidean separation (>= 0.40 m) across full steady-state cycles
+  2. Velocity (<= 1.50 m/s) and acceleration (<= 2.00 m/s^2) dynamic limits
+  3. Non-crossing polar RECONFIG_XY shrink transitions (4 -> 3 -> 2) separation & speed
+  4. 10 ft (3.05 m) overhead ceiling camera FOV clearance at wave crest
 """
 
 import argparse
 import math
 from pathlib import Path
-from typing import Tuple
+import sys
+from typing import Dict, List, Tuple
 
-import matplotlib
+_MODULE_DIR = str(Path(__file__).resolve().parent)
+if _MODULE_DIR not in sys.path:
+    sys.path.insert(0, _MODULE_DIR)
+
+import matplotlib  # noqa: E402
 matplotlib.use('Agg')
-import matplotlib.pyplot as plt
-import numpy as np
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+from ring_geometry import (  # noqa: E402
+    PolarReconfigSpline,
+    compute_max_camera_fov_radius,
+    compute_target_radius,
+    solve_minimum_displacement_slots,
+)
 
 
 class ScalableCircularWaveValidator:
-    """Offline kinematic, collision, and arena frustum validator."""
+    """Offline kinematic, self-healing ring transition, and camera FOV validator."""
 
     def __init__(
         self,
@@ -36,130 +47,185 @@ class ScalableCircularWaveValidator:
         a_max: float = 2.00,
         ceiling_height: float = 3.05,
         camera_hfov_deg: float = 70.0,
-        camera_offset_x: float = 0.30,
+        reconfig_xy_duration: float = 2.80,
     ) -> None:
-        self.num_drones = num_drones
-        if radius <= 0.0:
-            self.radius = (
-                0.60
-                if num_drones == 4
-                else max(0.80, (num_drones * 0.45) / (2.0 * math.pi))
-            )
-        else:
-            self.radius = radius
-        self.z_base = z_base
-        self.amplitude = amplitude
-        self.t_rot = t_rot
-        self.t_wave = t_wave
-        self.omega_rot = (2.0 * math.pi) / t_rot
-        self.omega_wave = (2.0 * math.pi) / t_wave
-        self.d_safe = d_safe
-        self.v_max = v_max
-        self.a_max = a_max
-        self.ceiling_height = ceiling_height
-        self.camera_hfov_deg = camera_hfov_deg
-        self.camera_offset_x = 0.0 if num_drones == 4 else abs(camera_offset_x)
-        self.delta_phi = (2.0 * math.pi) / float(num_drones)
+        self.num_drones = max(2, int(num_drones))
+        self.requested_radius = float(radius)
+        self.z_base = float(z_base)
+        self.amplitude = float(amplitude)
+        self.t_rot = float(t_rot)
+        self.t_wave = float(t_wave)
+        self.omega_rot = (2.0 * math.pi) / self.t_rot
+        self.omega_wave = (2.0 * math.pi) / self.t_wave
+        self.d_safe = float(d_safe)
+        self.v_max = float(v_max)
+        self.a_max = float(a_max)
+        self.ceiling_height = float(ceiling_height)
+        self.camera_hfov_deg = float(camera_hfov_deg)
+        self.reconfig_xy_duration = float(reconfig_xy_duration)
+
+    def radius_for_count(self, n_active: int) -> float:
+        return compute_target_radius(
+            n_active=n_active,
+            d_safe=self.d_safe,
+            requested_radius=(
+                self.requested_radius if n_active == self.num_drones else 0.0
+            ),
+            n_initial=self.num_drones,
+        )
 
     def compute_trajectories(
-        self, duration: float = 24.0, dt: float = 0.02
+        self, n_active: int, radius: float, duration: float = 24.0, dt: float = 0.02
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Compute [N, T, 3] tensors for position, velocity, and acceleration."""
         timesteps = int(round(duration / dt)) + 1
         t = np.linspace(0.0, duration, timesteps)
+        delta_phi = (2.0 * math.pi) / float(n_active)
 
-        positions = np.zeros((self.num_drones, timesteps, 3), dtype=float)
-        velocities = np.zeros((self.num_drones, timesteps, 3), dtype=float)
-        accelerations = np.zeros((self.num_drones, timesteps, 3), dtype=float)
+        positions = np.zeros((n_active, timesteps, 3), dtype=float)
+        velocities = np.zeros((n_active, timesteps, 3), dtype=float)
+        accelerations = np.zeros((n_active, timesteps, 3), dtype=float)
 
-        for i in range(self.num_drones):
-            phase_offset = float(i) * self.delta_phi
+        for i in range(n_active):
+            phase_offset = float(i) * delta_phi
             theta_i = self.omega_rot * t + phase_offset
             wave_arg = self.omega_wave * t - phase_offset
 
-            # 3D Positions
-            positions[i, :, 0] = self.radius * np.cos(theta_i)
-            positions[i, :, 1] = self.radius * np.sin(theta_i)
+            positions[i, :, 0] = radius * np.cos(theta_i)
+            positions[i, :, 1] = radius * np.sin(theta_i)
             positions[i, :, 2] = self.z_base + self.amplitude * np.sin(wave_arg)
 
-            # Analytical 3D Velocities
-            velocities[i, :, 0] = -self.radius * self.omega_rot * np.sin(theta_i)
-            velocities[i, :, 1] = self.radius * self.omega_rot * np.cos(theta_i)
+            velocities[i, :, 0] = -radius * self.omega_rot * np.sin(theta_i)
+            velocities[i, :, 1] = radius * self.omega_rot * np.cos(theta_i)
             velocities[i, :, 2] = self.amplitude * self.omega_wave * np.cos(wave_arg)
 
-            # Analytical 3D Accelerations
-            accelerations[i, :, 0] = -self.radius * (self.omega_rot ** 2) * np.cos(theta_i)
-            accelerations[i, :, 1] = -self.radius * (self.omega_rot ** 2) * np.sin(theta_i)
-            accelerations[i, :, 2] = -self.amplitude * (self.omega_wave ** 2) * np.sin(wave_arg)
+            accelerations[i, :, 0] = -radius * (self.omega_rot ** 2) * np.cos(theta_i)
+            accelerations[i, :, 1] = -radius * (self.omega_rot ** 2) * np.sin(theta_i)
+            accelerations[i, :, 2] = -self.amplitude * (self.omega_wave ** 2) * np.sin(
+                wave_arg
+            )
 
         return t, positions, velocities, accelerations
 
+    def validate_polar_transition(
+        self, n_from: int, n_to: int, dt: float = 0.02
+    ) -> Tuple[float, float]:
+        """Verify polar RECONFIG_XY shrink across all single-drone eviction slots."""
+        r_from = self.radius_for_count(n_from)
+        r_to = self.radius_for_count(n_to)
+        step_from = (2.0 * math.pi) / float(n_from)
+        timesteps = int(round(self.reconfig_xy_duration / dt)) + 1
+
+        worst_min_sep = float('inf')
+        peak_speed = 0.0
+
+        for dead_idx in range(n_from):
+            current_angles: Dict[str, float] = {
+                f'X3_{k + 1}': float(k) * step_from
+                for k in range(n_from)
+                if k != dead_idx
+            }
+            ccw_ids, slot_targets, _ = solve_minimum_displacement_slots(current_angles)
+            splines: List[PolarReconfigSpline] = []
+            for ns in ccw_ids:
+                ang0 = current_angles[ns]
+                splines.append(
+                    PolarReconfigSpline(
+                        cx=0.0,
+                        cy=0.0,
+                        z_base=self.z_base,
+                        x0=r_from * math.cos(ang0),
+                        y0=r_from * math.sin(ang0),
+                        vx0=0.0,
+                        vy0=0.0,
+                        r_target=r_to,
+                        psi_target=slot_targets[ns],
+                        duration=self.reconfig_xy_duration,
+                    )
+                )
+
+            for step_i in range(timesteps):
+                elapsed = float(step_i) * dt
+                pts: List[Tuple[float, float, float]] = []
+                for sp in splines:
+                    pos, vel, _, _ = sp.evaluate(elapsed)
+                    pts.append(pos)
+                    spd = math.sqrt(vel[0] ** 2 + vel[1] ** 2 + vel[2] ** 2)
+                    if spd > peak_speed:
+                        peak_speed = spd
+
+                for i in range(len(pts)):
+                    for j in range(i + 1, len(pts)):
+                        d = math.sqrt(
+                            (pts[i][0] - pts[j][0]) ** 2
+                            + (pts[i][1] - pts[j][1]) ** 2
+                            + (pts[i][2] - pts[j][2]) ** 2
+                        )
+                        if d < worst_min_sep:
+                            worst_min_sep = d
+
+        return worst_min_sep, peak_speed
+
     def save_validation_plot(
         self,
-        t: np.ndarray,
-        positions: np.ndarray,
-        velocities: np.ndarray,
-        accelerations: np.ndarray,
-        min_pair_curve: np.ndarray,
+        ring_results: List[Tuple[int, float, np.ndarray, np.ndarray, np.ndarray]],
         output_path: Path,
     ) -> Path:
-        """Render 3D trajectory, pairwise separation, and dynamic bounds figure."""
+        """Render concentric self-healing rings (N=4,3,2) & safety clearance curves."""
         fig = plt.figure(figsize=(14, 6), dpi=150)
 
-        # Panel 1: 3D Circular Rotating Wave Trajectory + Instantaneous Snapshot
         ax3d = fig.add_subplot(1, 2, 1, projection='3d')
-        colors = plt.cm.tab10(np.linspace(0.0, 0.8, self.num_drones))
-        snap_idx = len(t) // 8
-
-        for i in range(self.num_drones):
+        ring_palette = ['#0284c7', '#059669', '#d97706', '#7c3aed']
+        for idx, (n_act, rad, _, pos, _) in enumerate(ring_results):
+            col = ring_palette[idx % len(ring_palette)]
             ax3d.plot(
-                positions[i, :, 0],
-                positions[i, :, 1],
-                positions[i, :, 2],
-                color=colors[i],
-                linewidth=1.6,
-                alpha=0.75,
-                label=f'X3_{i + 1}',
+                pos[0, :, 0],
+                pos[0, :, 1],
+                pos[0, :, 2],
+                color=col,
+                linewidth=1.8,
+                alpha=0.85,
+                label=f'N={n_act} Ring (R={rad:.2f}m, {360.0 / n_act:.0f} deg)',
             )
-            ax3d.scatter(
-                positions[i, snap_idx, 0],
-                positions[i, snap_idx, 1],
-                positions[i, snap_idx, 2],
-                color=colors[i],
-                s=65,
-                edgecolors='black',
-                zorder=5,
-            )
+            snap_idx = pos.shape[1] // 8
+            for d_i in range(n_act):
+                ax3d.scatter(
+                    pos[d_i, snap_idx, 0],
+                    pos[d_i, snap_idx, 1],
+                    pos[d_i, snap_idx, 2],
+                    color=col,
+                    s=50,
+                    edgecolors='black',
+                    zorder=5,
+                )
 
-        cam_tag = 'Single-Cam' if self.num_drones == 4 else 'Dual-Cam'
-        ax3d.set_title(
-            f'{self.num_drones}-Drone Circular Wave ({cam_tag}, R={self.radius:.2f}m, A={self.amplitude:.2f}m)'
-        )
+        ax3d.set_title('Self-Healing Concentric Circular Wave Rings')
         ax3d.set_xlabel('X [m]')
         ax3d.set_ylabel('Y [m]')
         ax3d.set_zlabel('Z [m]')
         ax3d.set_zlim(0.0, self.ceiling_height)
         ax3d.legend(loc='upper right', fontsize=8)
 
-        # Panel 2: Pairwise Separation, Speed, and Acceleration Time Histories
         ax_metrics = fig.add_subplot(1, 2, 2)
-        speed_max_curve = np.max(np.linalg.norm(velocities, axis=2), axis=0)
-        acc_max_curve = np.max(np.linalg.norm(accelerations, axis=2), axis=0)
-
-        ax_metrics.plot(t, min_pair_curve, color='#1f77b4', linewidth=2.0, label='Min 3D Separation [m]')
+        for idx, (n_act, rad, t_arr, _, min_curve) in enumerate(ring_results):
+            col = ring_palette[idx % len(ring_palette)]
+            ax_metrics.plot(
+                t_arr,
+                min_curve,
+                color=col,
+                linewidth=1.9,
+                label=f'Min d_ij N={n_act} (R={rad:.2f}m)',
+            )
         ax_metrics.axhline(
             self.d_safe,
-            color='#d62728',
+            color='#dc2626',
             linestyle='--',
-            linewidth=1.4,
+            linewidth=1.5,
             label=f'd_safe Threshold ({self.d_safe:.2f} m)',
         )
-        ax_metrics.plot(t, speed_max_curve, color='#2ca02c', linewidth=1.6, label='Peak Speed [m/s]')
-        ax_metrics.plot(t, acc_max_curve, color='#ff7f0e', linewidth=1.6, label='Peak Accel [m/s^2]')
-
-        ax_metrics.set_title('Safety & Dynamic Feasibility Verification')
+        ax_metrics.set_title('Pairwise 3D Separation Across Self-Healing Rings')
         ax_metrics.set_xlabel('Time [s]')
-        ax_metrics.set_ylabel('Magnitude')
+        ax_metrics.set_ylabel('Separation [m]')
         ax_metrics.grid(True, linestyle=':', alpha=0.6)
         ax_metrics.legend(loc='upper right', fontsize=8)
 
@@ -170,85 +236,91 @@ class ScalableCircularWaveValidator:
         return output_path
 
     def run_checks(self, output_path: Path) -> bool:
-        """Execute all pre-flight safety assertions and save validation figure."""
-        t, positions, velocities, accelerations = self.compute_trajectories()
+        """Validate N=4, N=3, and N=2 rings plus polar shrink transitions."""
+        counts_to_check: List[int] = []
+        if self.num_drones >= 4:
+            if self.num_drones > 4:
+                counts_to_check.append(self.num_drones)
+            counts_to_check.extend([4, 3, 2])
+        else:
+            counts_to_check = list(range(self.num_drones, 1, -1))
 
-        # 1. Pairwise Minimum 3D Euclidean Separation
-        if self.num_drones >= 2:
+        r_max_fov = compute_max_camera_fov_radius(
+            ceiling_height=self.ceiling_height,
+            z_base=self.z_base,
+            amplitude=self.amplitude,
+            camera_hfov_deg=self.camera_hfov_deg,
+            margin=0.20,
+        )
+
+        print('\n================ SELF-HEALING PRE-FLIGHT VALIDATION ================')
+        print(
+            f'Envelope : z_base={self.z_base:.2f} m | A={self.amplitude:.2f} m | '
+            f'T_rot={self.t_rot:.1f} s | T_wave={self.t_wave:.1f} s | '
+            f'10ft Cam R_max={r_max_fov:.3f} m'
+        )
+
+        ring_results: List[Tuple[int, float, np.ndarray, np.ndarray, np.ndarray]] = []
+        for n_act in counts_to_check:
+            rad = self.radius_for_count(n_act)
+            t, positions, velocities, accelerations = self.compute_trajectories(
+                n_act, rad
+            )
+
             pair_curves = []
             min_dist = float('inf')
-            closest_pair = (1, 2)
-            for i in range(self.num_drones):
-                for j in range(i + 1, self.num_drones):
+            for i in range(n_act):
+                for j in range(i + 1, n_act):
                     dists = np.linalg.norm(positions[i] - positions[j], axis=1)
                     pair_curves.append(dists)
                     cur_min = float(np.min(dists))
                     if cur_min < min_dist:
                         min_dist = cur_min
-                        closest_pair = (i + 1, j + 1)
             min_pair_curve = np.min(np.vstack(pair_curves), axis=0)
-        else:
-            min_dist = float('inf')
-            closest_pair = (1, 1)
-            min_pair_curve = np.full_like(t, self.d_safe * 2.0)
 
-        # 2. Velocity & Acceleration Bounds
-        vel_mags = np.linalg.norm(velocities, axis=2)
-        acc_mags = np.linalg.norm(accelerations, axis=2)
-        max_vel = float(np.max(vel_mags))
-        max_acc = float(np.max(acc_mags))
+            max_vel = float(np.max(np.linalg.norm(velocities, axis=2)))
+            max_acc = float(np.max(np.linalg.norm(accelerations, axis=2)))
+            z_min = float(np.min(positions[:, :, 2]))
+            z_max = float(np.max(positions[:, :, 2]))
 
-        # 3. Vertical Geofence & 10 ft Ceiling Camera Frustum Check
-        z_min = float(np.min(positions[:, :, 2]))
-        z_max = float(np.max(positions[:, :, 2]))
-        half_fov_rad = math.radians(self.camera_hfov_deg * 0.5)
-        clearance = self.ceiling_height - z_max
-        wide_half_span = clearance * math.tan(half_fov_rad)
-        narrow_half_span = clearance * (0.75 * math.tan(half_fov_rad)) + self.camera_offset_x
-        frustum_radius = min(wide_half_span, narrow_half_span)
-        cam_mode = 'Single-Camera' if self.num_drones == 4 else 'Dual-Camera'
+            sep_ok = min_dist >= self.d_safe
+            vel_ok = max_vel <= self.v_max
+            acc_ok = max_acc <= self.a_max
+            fov_ok = (0.30 < z_min) and (z_max < self.ceiling_height) and (
+                n_act > 4 or rad <= r_max_fov
+            )
 
-        print('\n================ PRE-FLIGHT VALIDATION REPORT ================')
-        print(
-            f'Configuration : N={self.num_drones} drones ({cam_mode}) | R={self.radius:.2f} m | '
-            f'z_base={self.z_base:.2f} m | A={self.amplitude:.2f} m | '
-            f'T_rot={self.t_rot:.1f} s | T_wave={self.t_wave:.1f} s'
-        )
+            status = 'PASS' if (sep_ok and vel_ok and acc_ok and fov_ok) else 'FAIL'
+            print(
+                f'  [Ring N={n_act} | R={rad:.2f}m | {360.0 / n_act:5.1f} deg] '
+                f'min_d={min_dist:.3f}m (>= {self.d_safe:.2f}m), '
+                f'|v|_max={max_vel:.3f}m/s, |a|_max={max_acc:.3f}m/s^2, '
+                f'FOV={"OK" if fov_ok else "CLIP"} -> {status}'
+            )
+            assert sep_ok, f'N={n_act} separation violation: {min_dist:.3f}m < {self.d_safe:.2f}m'
+            assert vel_ok, f'N={n_act} velocity violation: {max_vel:.3f}m/s > {self.v_max:.2f}m/s'
+            assert acc_ok, f'N={n_act} acceleration violation: {max_acc:.3f}m/s^2 > {self.a_max:.2f}m/s^2'
+            assert fov_ok, f'N={n_act} vertical geofence or 10ft camera FOV violation (R={rad:.2f}m > {r_max_fov:.2f}m)'
 
-        sep_ok = min_dist >= self.d_safe
-        print(
-            f'1. 3D Separation Check : min d_ij = {min_dist:.3f} m between (X3_{closest_pair[0]}, X3_{closest_pair[1]}) '
-            f'[Limit >= {self.d_safe:.2f} m] -> {"PASSED" if sep_ok else "FAILED"}'
-        )
-        assert sep_ok, f'Separation violation: {min_dist:.3f} m < {self.d_safe:.2f} m'
+            ring_results.append((n_act, rad, t, positions, min_pair_curve))
 
-        vel_ok = max_vel <= self.v_max
-        print(
-            f'2. Velocity Limit      : peak |v| = {max_vel:.3f} m/s '
-            f'[Limit <= {self.v_max:.2f} m/s] -> {"PASSED" if vel_ok else "FAILED"}'
-        )
-        assert vel_ok, f'Velocity limit exceeded: {max_vel:.3f} m/s > {self.v_max:.2f} m/s'
+        # Validate polar RECONFIG_XY shrink transitions between consecutive ring sizes
+        for idx in range(len(counts_to_check) - 1):
+            n_from = counts_to_check[idx]
+            n_to = counts_to_check[idx + 1]
+            trans_sep, trans_spd = self.validate_polar_transition(n_from, n_to)
+            trans_ok = (trans_sep >= self.d_safe) and (trans_spd <= self.v_max)
+            print(
+                f'  [Polar Shrink {n_from} -> {n_to}] '
+                f'min_d={trans_sep:.3f}m (>= {self.d_safe:.2f}m), '
+                f'|v|_max={trans_spd:.3f}m/s -> {"PASS" if trans_ok else "FAIL"}'
+            )
+            assert trans_ok, f'Polar shrink {n_from}->{n_to} violated separation or speed limit'
 
-        acc_ok = max_acc <= self.a_max
-        print(
-            f'3. Acceleration Limit  : peak |a| = {max_acc:.3f} m/s^2 '
-            f'[Limit <= {self.a_max:.2f} m/s^2] -> {"PASSED" if acc_ok else "FAILED"}'
-        )
-        assert acc_ok, f'Acceleration limit exceeded: {max_acc:.3f} m/s^2 > {self.a_max:.2f} m/s^2'
-
-        arena_ok = (0.30 < z_min) and (z_max < self.ceiling_height) and (self.radius <= frustum_radius)
-        print(
-            f'4. Arena & FOV Check   : Z in [{z_min:.2f}, {z_max:.2f}] m (Ceiling={self.ceiling_height:.2f} m), '
-            f'{cam_mode} Frustum R_max={frustum_radius:.2f} m -> {"PASSED" if arena_ok else "FAILED"}'
-        )
-        assert arena_ok, 'Vertical geofence or overhead camera frustum violation'
-
-        saved_path = self.save_validation_plot(
-            t, positions, velocities, accelerations, min_pair_curve, output_path
-        )
-        print(f'5. Trajectory Plot     : Saved to {saved_path}')
-        print('OVERALL RESULT         : ALL PRE-FLIGHT CHECKS PASSED')
-        print('==============================================================\n')
+        saved_path = self.save_validation_plot(ring_results, output_path)
+        print(f'  [Plot Saved] {saved_path}')
+        print('OVERALL RESULT : PASS (ALL N=4, N=3, N=2 SELF-HEALING CHECKS PASSED)')
+        print('====================================================================\n')
         return True
 
 
@@ -259,13 +331,21 @@ def _default_output_plot() -> Path:
     for parent in script_path.parents:
         for pkg in ('circular_wave_sim', 'drone_sim'):
             if (parent / 'src' / pkg / 'CMakeLists.txt').is_file():
-                return parent / 'src' / pkg / 'circular_motion' / 'circular_wave_validation.png'
+                return (
+                    parent
+                    / 'src'
+                    / pkg
+                    / 'circular_motion'
+                    / 'circular_wave_validation.png'
+                )
     return script_path.parent / 'circular_wave_validation.png'
 
 
 def main() -> None:
     default_plot = _default_output_plot()
-    parser = argparse.ArgumentParser(description='Validate N-drone circular rotating wave kinematics.')
+    parser = argparse.ArgumentParser(
+        description='Validate self-healing circular rotating wave kinematics (N=4, 3, 2).'
+    )
     parser.add_argument('--num-drones', type=int, default=4)
     parser.add_argument('--radius', type=float, default=0.0)
     parser.add_argument('--z-base', type=float, default=1.30)
