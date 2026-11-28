@@ -287,6 +287,7 @@ class ArucoLocalization(Node):
         self.actual_trail = deque(maxlen=600)
         self.planned_path_cm = None
         self.armed_status = False
+        self.fullscreen = False
         self.last_pub_wall = 0.0
         self.pub_count = 0
         self.pub_hz = 0.0
@@ -489,8 +490,104 @@ class ArucoLocalization(Node):
                 del self.tracks[mid]
 
         self._draw_setpoint(frame)
-        self._draw_panel(frame)
-        self._draw_status(frame)
+
+    def _compose_ui(self, frame, fps=0.0, cam_fps=0.0):
+        """Render telemetry & status into a right-hand sidebar outside the camera feed."""
+        h, w = frame.shape[:2]
+        sidebar_w = 460
+        canvas = np.zeros((h, w + sidebar_w, 3), dtype=np.uint8)
+        canvas[:, :w] = frame
+        canvas[:, w:] = (24, 24, 28)
+        cv2.line(canvas, (w, 0), (w, h), (70, 70, 80), 2)
+
+        sx = w + 16
+        y = 32
+        cv2.putText(canvas, f'DRONE {self.drone_id} TELEMETRY', (sx, y),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.72, (255, 255, 255), 2)
+        y += 28
+        cv2.putText(canvas, f'Process: {fps:.1f} FPS | Cam: {cam_fps:.1f} FPS', (sx, y),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.52, (160, 200, 255), 1)
+        y += 24
+
+        publishing = (time.time() - self.last_pub_wall) < ARM_ODOM_MAX_AGE_S
+        pub_txt = f'/d{self.drone_id}_odom: ' + (f'PUB {self.pub_hz:.0f} Hz' if publishing else 'IDLE')
+        arm_txt = 'ARMED' if self.armed_status else 'DISARMED'
+        cv2.putText(canvas, f'{pub_txt} | {arm_txt}', (sx, y),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.56,
+                    (0, 230, 0) if publishing else (0, 80, 255), 2)
+        y += 26
+
+        if self.sampling:
+            fmsg = f'SAMPLING {len(self.sample_buf)}/{SAMPLE_FRAMES} - keep still'
+            fcol = (0, 165, 255)
+        elif self.plane is None:
+            fmsg = f'Floor: {len(self.cal_points)}/6 pts (press P on floor)'
+            fcol = (0, 220, 255)
+        else:
+            fmsg = f"Floor OK ({self.plane['count']} pts, RMS {self.plane['rms']:.2f} cm)"
+            fcol = (0, 220, 0)
+        cv2.putText(canvas, fmsg, (sx, y), cv2.FONT_HERSHEY_SIMPLEX, 0.52, fcol, 1)
+        y += 18
+        cv2.line(canvas, (sx, y), (w + sidebar_w - 16, y), (60, 60, 70), 1)
+        y += 26
+
+        if not self.tracks:
+            cv2.putText(canvas, 'No marker in view', (sx, y),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.58, (120, 120, 130), 1)
+        for mid, tr in self.tracks.items():
+            if tr.t is None:
+                continue
+            x, y_cam, z = tr.t
+            distance = np.sqrt(z ** 2 + x ** 2 + y_cam ** 2)
+            if self.plane is not None:
+                wx, wy, wz = self._to_world(tr.t)
+                cv2.putText(canvas, f'Marker {mid} - World Frame (cm)', (sx, y),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.60, (255, 255, 255), 2)
+                y += 26
+                cv2.putText(canvas, f'X: {wx:7.2f}  +/-{tr.jitter[0]:.2f}', (sx, y),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.65, (80, 80, 255), 2)
+                y += 26
+                cv2.putText(canvas, f'Y: {wy:7.2f}  +/-{tr.jitter[1]:.2f}', (sx, y),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.65, (80, 255, 80), 2)
+                y += 26
+                cv2.putText(canvas, f'Z: {wz:7.2f}  +/-{tr.jitter[2]:.2f} (H)', (sx, y),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 160, 40), 2)
+            else:
+                cv2.putText(canvas, f'Marker {mid} - Camera Frame (cm)', (sx, y),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.60, (255, 255, 255), 2)
+                y += 26
+                cv2.putText(canvas, f'X: {x:7.2f}', (sx, y),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.65, (80, 80, 255), 2)
+                y += 26
+                cv2.putText(canvas, f'Y: {y_cam:7.2f}', (sx, y),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.65, (80, 255, 80), 2)
+                y += 26
+                cv2.putText(canvas, f'Z: {z:7.2f} (depth)', (sx, y),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 160, 40), 2)
+            y += 26
+            cv2.putText(canvas, f'Dist: {distance:.1f} cm | Reproj: {tr.reproj:.2f} px', (sx, y),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 255, 255), 1)
+            y += 24
+            vinfo = self._velocity_info(tr)
+            if vinfo is not None:
+                spd, vh, vv, vf = vinfo
+                cv2.putText(canvas, f'Speed: {spd:5.1f} cm/s ({spd / 100:.2f} m/s)', (sx, y),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.56, (255, 100, 255), 2)
+                y += 22
+                cv2.putText(canvas, f'Horiz {vh:.1f} | Vert {vv:+.1f} | Vx {vf[0]:+.1f} Vy {vf[1]:+.1f}',
+                            (sx, y), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 130, 255), 1)
+                y += 22
+            y += 14
+
+        # Bottom legend & controls in sidebar
+        cv2.line(canvas, (sx, h - 86), (w + sidebar_w - 16, h - 86), (60, 60, 70), 1)
+        cv2.putText(canvas, 'Path: Amber=Plan | Green=Target | Cyan=Actual',
+                    (sx, h - 62), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (200, 200, 200), 1)
+        cv2.putText(canvas, 'A:arm  K/SPACE:disarm  F:fullscreen  Q:quit',
+                    (sx, h - 38), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (180, 220, 255), 1)
+        cv2.putText(canvas, 'P:add floor pt  U:undo  X:clear  R:reset',
+                    (sx, h - 16), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (180, 220, 255), 1)
+        return canvas
 
     # ------------------------------------------------------------------ drawing
     def _annotate_marker(self, frame, mid, track, img_pts, rvec, tvec):
@@ -657,6 +754,10 @@ class ArucoLocalization(Node):
             self._set_arm(True)
         elif key in (ord('k'), 32):
             self._set_arm(False)
+        elif key == ord('f'):
+            self.fullscreen = not self.fullscreen
+            prop = cv2.WINDOW_FULLSCREEN if self.fullscreen else cv2.WINDOW_NORMAL
+            cv2.setWindowProperty(f'ArUco localization d{self.drone_id}', cv2.WND_PROP_FULLSCREEN, prop)
         return True
 
     # ------------------------------------------------------------------ main loop
@@ -689,6 +790,7 @@ class ArucoLocalization(Node):
         fps = 0.0
         cam_fps = 0.0
         window = f'ArUco localization d{self.drone_id}'
+        cv2.namedWindow(window, cv2.WINDOW_NORMAL)
 
         while rclpy.ok():
             rclpy.spin_once(self, timeout_sec=0.0)
@@ -711,11 +813,10 @@ class ArucoLocalization(Node):
                 self.pub_count = 0
                 fps_count = 0
                 fps_t = time.time()
-            cv2.putText(frame, f'Process {fps:.1f} FPS | Camera {cam_fps:.1f} FPS', (20, 50),
-                        cv2.FONT_HERSHEY_SIMPLEX, 1.1, (0, 0, 255), 3)
 
-            preview = cv2.resize(frame, None, fx=self.display_scale, fy=self.display_scale,
-                                 interpolation=cv2.INTER_LINEAR)
+            canvas = self._compose_ui(frame, fps=fps, cam_fps=cam_fps)
+            preview = cv2.resize(canvas, None, fx=self.display_scale, fy=self.display_scale,
+                                 interpolation=cv2.INTER_LINEAR) if (not self.fullscreen and self.display_scale != 1.0) else canvas
             cv2.imshow(window, preview)
             if not self._handle_key(cv2.waitKey(1) & 0xFF):
                 break

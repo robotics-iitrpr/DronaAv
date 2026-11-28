@@ -25,6 +25,7 @@ setup(
             'trajectory_controller = pluto_trajectory_controller.trajectory_controller_node:main',
             'circular_wave_planner = pluto_trajectory_controller.circular_wave_planner:main',
             'move_x_planner = pluto_trajectory_controller.move_x_planner:main',
+            'hover_planner = pluto_trajectory_controller.hover_planner:main',
         ],
     },
 )
