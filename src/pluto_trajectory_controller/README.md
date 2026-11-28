@@ -161,17 +161,28 @@ ros2 launch pluto_trajectory_controller circular_wave.launch.py \
 
 ---
 
-## 7. Localization Setup Requirements (for `/dN_odom`)
+## 7. Localization Node Setup Requirements (for `/dN_odom`)
 
-For `pluto_trajectory_controller` to track the circular wave cleanly, your localization node must satisfy:
-1. **Topic & Message**: Publish `nav_msgs/msg/Odometry` on `/dN_odom` at **`30–50 Hz`** (must not gap `> 0.30 s`).
-2. **Fields Populated**:
-   * `pose.pose.position.{x, y, z}` in **meters** (world ENU frame, `+Z` up).
-   * `twist.twist.linear.{x, y, z}` in **m/s** in the **world frame** (filtered, e.g. finite-difference + exponential LPF with $\alpha \approx 0.15\text{–}0.35$, since `trajectory_controller` uses this velocity directly).
+For `pluto_trajectory_controller` and `circular_wave_planner` to track cleanly, configure your localization node (e.g., overhead ArUco tracker) as follows:
+
+1. **Topic, ID Mapping & Rate**:
+   * Publish `nav_msgs/msg/Odometry` on `/d{drone_id}_odom` (e.g. `/d1_odom`) at **`30–50 Hz`**.
+   * Map your ArUco marker IDs (often `0..3`) explicitly to `drone_id` (`1..4`).
+   * Populate `header.stamp = self.get_clock().now().to_msg()` and `header.frame_id = 'world'`.
+2. **Fields & Velocity Low-Pass Filter (LPF)**:
+   * `pose.pose.position.{x, y, z}` in **meters** (world ENU frame, `+Z` up, `z = 0` at floor).
+   * `twist.twist.linear.{x, y, z}` in **m/s** in the **world frame**. Because `trajectory_controller` uses this velocity directly (no internal differentiation/filter), differentiate using actual frame `dt`, clip spikes (e.g. `±3.0 m/s`), and apply an exponential LPF (`alpha ≈ 0.15–0.25`):
+     `vel_filt = alpha * vel_raw + (1.0 - alpha) * vel_filt`
+     to prevent camera pixel jitter from shaking the motors via `kp_vel`/`kd_vel`.
 3. **Coordinate Frame Alignment (Critical)**:
    * `trajectory_controller` rotates world acceleration `[ax, ay]` using raw Magnetic-North `yaw` from `/dN_sensor_data`.
-   * Align your camera/world **`+X` axis with Magnetic North** (`+Y` pointing West, `+Z` up, right-handed ENU). If the room's `+X` is rotated from Magnetic North, the controller's `a_fwd/a_left` rotation will be skewed by that angle.
-4. **No Wild Jumps**: Reject flipped PnP twins or outlier jumps (`> 0.4 m`/frame) and hold last valid pose on brief single-frame tag dropouts.
+   * Align your camera/world **`+X` axis with Magnetic North** (`+Y` pointing West, `+Z` up, right-handed ENU).
+   * **Bench check**: Hold the drone facing Magnetic North (`SensorMsg.yaw ≈ 0°`) and move it forward (`+X`), left (`+Y`), and up (`+Z`); verify with `ros2 topic echo /d1_odom` that both `position` and `linear` velocity are positive in those directions.
+4. **PnP Flip Rejection & Tag-Loss Failsafe**:
+   * With `SOLVEPNP_IPPE_SQUARE`, use `cv2.solvePnPGeneric` and pick the upright solution (`R_cam[2, 2] < 0`, marker normal facing the overhead camera), rejecting wild single-frame jumps (`> 0.4 m`/frame).
+   * If a marker is lost for `> 0.15–0.20 s`, **stop publishing `/dN_odom`** instead of republishing a frozen pose, so `trajectory_controller`'s `0.30 s` watchdog triggers safe hover/descent.
+5. **Networking**:
+   * Running localization and the controller on the **same laptop** is recommended (zero Wi-Fi DDS overhead). If run on separate laptops, keep both on the same LAN/Wi-Fi with the same `ROS_DOMAIN_ID`.
 
 ---
 
