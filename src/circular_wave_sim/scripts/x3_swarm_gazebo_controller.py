@@ -259,7 +259,10 @@ class SwarmGazeboController(Node):
         self.get_logger().error('[REMOTE E-STOP] Cut Gazebo rotors (/enable=False) on all drones!')
 
     def _reset_cb(self, _msg: Empty) -> None:
-        """Zero PID integrals, clear stale setpoints, re-enable motors, and idle during reset."""
+        """Zero PID integrals, upright fallen drones if disarmed, and re-enable motors."""
+        was_any_disarmed = any(not v for v in self.drone_enabled.values())
+        if was_any_disarmed:
+            self._upright_drones_in_gazebo()
         self.odom_state.clear()
         self.target_pose.clear()
         self.ff_twist.clear()

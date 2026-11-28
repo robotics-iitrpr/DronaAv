@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { Billboard, Html, Line, OrbitControls } from '@react-three/drei';
+import { ShieldAlert } from 'lucide-react';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { SAFETY_THRESHOLDS, TRAIL_HISTORY_POINTS } from '../../config/constants';
@@ -45,6 +46,61 @@ const TARGET_RETICLE_CIRCLE: [number, number, number][] = Array.from(
     return [Math.cos(ang) * r, Math.sin(ang) * r, 0];
   }
 );
+
+/**
+ * Fits a phase-coherent sinusoidal wave passing strictly through sorted collinear ROS target poses.
+ */
+function sampleCollinearWaveThroughTargets(
+  sortedTargets: Vec3[],
+  denseSamples = 64
+): [number, number, number][] {
+  const n = sortedTargets.length;
+  if (n < 2) return [];
+  if (n === 2) {
+    return [enuToThree(sortedTargets[0]), enuToThree(sortedTargets[1])];
+  }
+
+  const pFirst = sortedTargets[0];
+  const pLast = sortedTargets[n - 1];
+  const meanZ = sortedTargets.reduce((s, p) => s + p.z, 0) / n;
+
+  // Estimate dominant traveling-wave harmonic phase & amplitude across the N collinear stations
+  let sinProj = 0;
+  let cosProj = 0;
+  for (let i = 0; i < n; i += 1) {
+    const theta = (-2 * Math.PI * i) / n;
+    const dz = sortedTargets[i].z - meanZ;
+    sinProj += dz * Math.cos(theta);
+    cosProj += dz * Math.sin(theta);
+  }
+  const estPhase = Math.atan2(sinProj, cosProj);
+  const estAmp = (2 / n) * Math.hypot(sinProj, cosProj);
+
+  // Compute exact residuals at each discrete drone target so the curve passes 100% through every target
+  const knotResiduals = sortedTargets.map((p, i) => {
+    const harmonicZ =
+      meanZ + estAmp * Math.sin(estPhase - (2 * Math.PI * i) / n);
+    return p.z - harmonicZ;
+  });
+
+  const out: [number, number, number][] = [];
+  for (let s = 0; s <= denseSamples; s += 1) {
+    const u = s / denseSamples; // 0..1 from first to last drone
+    const continuousIdx = u * (n - 1);
+    const segIdx = Math.min(n - 2, Math.floor(continuousIdx));
+    const segFrac = continuousIdx - segIdx;
+
+    const x = pFirst.x + (pLast.x - pFirst.x) * u;
+    const y = pFirst.y + (pLast.y - pFirst.y) * u;
+    const harmonicZ =
+      meanZ + estAmp * Math.sin(estPhase - (2 * Math.PI * continuousIdx) / n);
+    const blendedResidual =
+      knotResiduals[segIdx] * (1 - segFrac) + knotResiduals[segIdx + 1] * segFrac;
+    const z = harmonicZ + blendedResidual;
+    out.push(enuToThree({ x, y, z }));
+  }
+  return out;
+}
 
 const StudioFloorAndAxes: React.FC<{
   params: FormationParams;
@@ -185,64 +241,87 @@ const GeofenceWireframe: React.FC<{ params: FormationParams }> = ({
   );
 };
 
+/**
+ * Renders the 10 ft overhead camera frustum pyramid with its horizontal cross-section square
+ * anchored directly at the drones' live formation mean height (instead of floating at wave crest).
+ */
 const OverheadCameraFovFrustum: React.FC<{
   params: FormationParams;
+  modeAvailable: boolean;
   hideLabels: boolean;
-}> = ({ params, hideLabels }) => {
+}> = ({ params, modeAvailable, hideLabels }) => {
+  const [planeZ, setPlaneZ] = useState<number>(params.zBase);
+  const lastCheckRef = useRef(0);
+  const planeZRef = useRef(params.zBase);
+
+  useFrame(({ clock }) => {
+    const t = clock.getElapsedTime();
+    if (t - lastCheckRef.current < 0.08) return;
+    lastCheckRef.current = t;
+
+    const nextMeanZ = modeAvailable
+      ? telemetryBuffer.computeMeanFormationZ(params.zBase, params.ceilingHeight)
+      : Math.max(0.12, Math.min(params.ceilingHeight - 0.15, params.zBase));
+
+    if (Math.abs(nextMeanZ - planeZRef.current) > 0.008) {
+      planeZRef.current = nextMeanZ;
+      setPlaneZ(nextMeanZ);
+    }
+  });
+
   const apexY = params.ceilingHeight;
   const floorFp = computeVisibleFootprintAtHeight(
     params.ceilingHeight,
     0,
     params.cameraHfovDeg
   );
-  const crestZ = params.zBase + params.amplitude;
-  const crestFp = computeVisibleFootprintAtHeight(
+  const meanFp = computeVisibleFootprintAtHeight(
     params.ceilingHeight,
-    crestZ,
+    planeZ,
     params.cameraHfovDeg
   );
 
   const apex: [number, number, number] = [0, apexY, 0];
   const f0: [number, number, number] = [
     -floorFp.halfWidthX,
-    0.01,
+    0.004,
     -floorFp.halfWidthY,
   ];
   const f1: [number, number, number] = [
     floorFp.halfWidthX,
-    0.01,
+    0.004,
     -floorFp.halfWidthY,
   ];
   const f2: [number, number, number] = [
     floorFp.halfWidthX,
-    0.01,
+    0.004,
     floorFp.halfWidthY,
   ];
   const f3: [number, number, number] = [
     -floorFp.halfWidthX,
-    0.01,
+    0.004,
     floorFp.halfWidthY,
   ];
 
-  const c0: [number, number, number] = [
-    -crestFp.halfWidthX,
-    crestZ,
-    -crestFp.halfWidthY,
+  const m0: [number, number, number] = [
+    -meanFp.halfWidthX,
+    planeZ,
+    -meanFp.halfWidthY,
   ];
-  const c1: [number, number, number] = [
-    crestFp.halfWidthX,
-    crestZ,
-    -crestFp.halfWidthY,
+  const m1: [number, number, number] = [
+    meanFp.halfWidthX,
+    planeZ,
+    -meanFp.halfWidthY,
   ];
-  const c2: [number, number, number] = [
-    crestFp.halfWidthX,
-    crestZ,
-    crestFp.halfWidthY,
+  const m2: [number, number, number] = [
+    meanFp.halfWidthX,
+    planeZ,
+    meanFp.halfWidthY,
   ];
-  const c3: [number, number, number] = [
-    -crestFp.halfWidthX,
-    crestZ,
-    crestFp.halfWidthY,
+  const m3: [number, number, number] = [
+    -meanFp.halfWidthX,
+    planeZ,
+    meanFp.halfWidthY,
   ];
 
   return (
@@ -288,63 +367,110 @@ const OverheadCameraFovFrustum: React.FC<{
         opacity={0.45}
       />
 
+      {/* FOV Slice Square at Drones' Mean Formation Position Height */}
       <Line
-        points={[c0, c1, c2, c3, c0]}
+        points={[m0, m1, m2, m3, m0]}
         color="#0284C7"
-        lineWidth={1.3}
+        lineWidth={1.35}
         dashed
         dashSize={0.09}
         gapSize={0.06}
         transparent
-        opacity={0.65}
+        opacity={0.68}
       />
     </group>
   );
 };
 
+interface LineOverlayRenderState {
+  wavePts: [number, number, number][];
+  baselinePts: [[number, number, number], [number, number, number]] | null;
+  stems: Array<[[number, number, number], [number, number, number]]>;
+}
+
 /**
- * Plots ONLY genuine received ROS target poses (smooth spline through active target setpoints).
- * If zero target poses have been received, nothing fake is drawn.
+ * Plots ONLY genuine received ROS target poses when the selected mode is available & valid.
+ * Never connects circular poses as a broken line wave.
  */
 const RosTargetFormationCurve3D: React.FC<{
   mode: SwarmTaskMode;
   lineAxis: 'X' | 'Y';
-}> = ({ mode, lineAxis }) => {
-  const [curvePts, setCurvePts] = useState<[number, number, number][]>([]);
+  modeAvailable: boolean;
+}> = ({ mode, lineAxis, modeAvailable }) => {
+  const [lineState, setLineState] = useState<LineOverlayRenderState>({
+    wavePts: [],
+    baselinePts: null,
+    stems: [],
+  });
+  const [circlePts, setCirclePts] = useState<[number, number, number][]>([]);
   const lastUpdateRef = useRef(0);
 
   useFrame(({ clock }) => {
     const elapsed = clock.getElapsedTime();
-    if (elapsed - lastUpdateRef.current < 0.06) return;
+    if (elapsed - lastUpdateRef.current < 0.055) return;
     lastUpdateRef.current = elapsed;
+
+    if (!modeAvailable) {
+      setLineState((prev) =>
+        prev.wavePts.length === 0 ? prev : { wavePts: [], baselinePts: null, stems: [] }
+      );
+      setCirclePts((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
 
     const receivedTargets: Vec3[] = [];
     for (const id of telemetryBuffer.orderedIds) {
       const d = telemetryBuffer.drones.get(id);
-      if (d && d.hasTarget) {
+      if (
+        d &&
+        d.hasTarget &&
+        Number.isFinite(d.targetPosition.x) &&
+        Number.isFinite(d.targetPosition.y) &&
+        Number.isFinite(d.targetPosition.z)
+      ) {
         receivedTargets.push({ ...d.targetPosition });
       }
     }
 
     if (receivedTargets.length < 2) {
-      setCurvePts((prev) => (prev.length === 0 ? prev : []));
+      setLineState((prev) =>
+        prev.wavePts.length === 0 ? prev : { wavePts: [], baselinePts: null, stems: [] }
+      );
+      setCirclePts((prev) => (prev.length === 0 ? prev : []));
       return;
     }
 
     if (mode === 'line_wave') {
+      const xs = receivedTargets.map((p) => p.x);
+      const ys = receivedTargets.map((p) => p.y);
+      const spanX = Math.max(...xs) - Math.min(...xs);
+      const spanY = Math.max(...ys) - Math.min(...ys);
+      const inferredAxis: 'X' | 'Y' =
+        spanX > 0.12 || spanY > 0.12 ? (spanX > spanY ? 'X' : 'Y') : lineAxis;
+
       receivedTargets.sort((a, b) =>
-        lineAxis === 'Y' ? a.y - b.y : a.x - b.x
+        inferredAxis === 'Y' ? a.y - b.y : a.x - b.x
       );
-      const vecs = receivedTargets.map(
-        (p) => new THREE.Vector3(p.x, p.z, -p.y)
-      );
-      const spline = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5);
-      const sampled = spline
-        .getPoints(48)
-        .map((v): [number, number, number] => [v.x, v.y, v.z]);
-      setCurvePts(sampled);
+
+      const meanZ =
+        receivedTargets.reduce((s, p) => s + p.z, 0) / receivedTargets.length;
+      const first = receivedTargets[0];
+      const last = receivedTargets[receivedTargets.length - 1];
+
+      const wavePts = sampleCollinearWaveThroughTargets(receivedTargets, 64);
+      const baselinePts: [[number, number, number], [number, number, number]] = [
+        enuToThree({ x: first.x, y: first.y, z: meanZ }),
+        enuToThree({ x: last.x, y: last.y, z: meanZ }),
+      ];
+      const stems: Array<[[number, number, number], [number, number, number]]> =
+        receivedTargets.map((p) => [
+          enuToThree({ x: p.x, y: p.y, z: meanZ }),
+          enuToThree(p),
+        ]);
+
+      setCirclePts((prev) => (prev.length === 0 ? prev : []));
+      setLineState({ wavePts, baselinePts, stems });
     } else {
-      // Sort around centroid by polar angle to connect circular target poses cleanly
       const cx =
         receivedTargets.reduce((acc, p) => acc + p.x, 0) /
         receivedTargets.length;
@@ -352,25 +478,76 @@ const RosTargetFormationCurve3D: React.FC<{
         receivedTargets.reduce((acc, p) => acc + p.y, 0) /
         receivedTargets.length;
       receivedTargets.sort(
-        (a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx)
+        (a, b) =>
+          Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx)
       );
       const closed = receivedTargets.length >= 3;
       const vecs = receivedTargets.map(
         (p) => new THREE.Vector3(p.x, p.z, -p.y)
       );
-      const spline = new THREE.CatmullRomCurve3(vecs, closed, 'centripetal', 0.5);
+      const spline = new THREE.CatmullRomCurve3(
+        vecs,
+        closed,
+        'centripetal',
+        0.5
+      );
       const sampled = spline
         .getPoints(64)
         .map((v): [number, number, number] => [v.x, v.y, v.z]);
-      setCurvePts(sampled);
+      setLineState((prev) =>
+        prev.wavePts.length === 0 ? prev : { wavePts: [], baselinePts: null, stems: [] }
+      );
+      setCirclePts(sampled);
     }
   });
 
-  if (curvePts.length < 2) return null;
+  if (mode === 'line_wave') {
+    if (lineState.wavePts.length < 2) return null;
+    return (
+      <group>
+        {lineState.baselinePts && (
+          <Line
+            points={lineState.baselinePts}
+            color="#94B8D7"
+            lineWidth={1.3}
+            dashed
+            dashSize={0.07}
+            gapSize={0.05}
+            transparent
+            opacity={0.75}
+          />
+        )}
+        {lineState.stems.map((seg, idx) => (
+          <Line
+            key={idx}
+            points={seg}
+            color="#38BDF8"
+            lineWidth={1.1}
+            dashed
+            dashSize={0.04}
+            gapSize={0.035}
+            transparent
+            opacity={0.55}
+          />
+        ))}
+        <Line
+          points={lineState.wavePts}
+          color="#0284C7"
+          lineWidth={2.0}
+          dashed
+          dashSize={0.08}
+          gapSize={0.055}
+          transparent
+          opacity={0.85}
+        />
+      </group>
+    );
+  }
 
+  if (circlePts.length < 2) return null;
   return (
     <Line
-      points={curvePts}
+      points={circlePts}
       color="#0284C7"
       lineWidth={1.8}
       dashed
@@ -385,8 +562,9 @@ const RosTargetFormationCurve3D: React.FC<{
 const LiveDroneActor3D: React.FC<{
   droneId: string;
   overlays: OverlayVisibility;
+  modeAvailable: boolean;
   hideLabels: boolean;
-}> = ({ droneId, overlays, hideLabels }) => {
+}> = ({ droneId, overlays, modeAvailable, hideLabels }) => {
   const droneGroupRef = useRef<THREE.Group>(null);
   const targetGroupRef = useRef<THREE.Group>(null);
   const bodyMatRef = useRef<THREE.MeshStandardMaterial>(null);
@@ -401,7 +579,6 @@ const LiveDroneActor3D: React.FC<{
   const baseColor = rawSlot?.color ?? '#2563EB';
   const labelText = rawSlot?.namespace ?? droneId;
 
-  // Actual position breadcrumb trail
   const trailLineObj = useMemo(() => {
     const geom = new THREE.BufferGeometry();
     const positions = new Float32Array(TRAIL_HISTORY_POINTS * 3);
@@ -415,7 +592,6 @@ const LiveDroneActor3D: React.FC<{
     return new THREE.Line(geom, mat);
   }, [baseColor]);
 
-  // Received ROS target-pose history trail
   const targetTrailLineObj = useMemo(() => {
     const geom = new THREE.BufferGeometry();
     const positions = new Float32Array(TRAIL_HISTORY_POINTS * 3);
@@ -431,7 +607,6 @@ const LiveDroneActor3D: React.FC<{
     return new THREE.Line(geom, mat);
   }, [baseColor]);
 
-  // Severity-colored drift tether connecting actual -> target crosshair center
   const tetherLineObj = useMemo(() => {
     const geom = new THREE.BufferGeometry();
     const positions = new Float32Array(6);
@@ -446,7 +621,18 @@ const LiveDroneActor3D: React.FC<{
 
   useFrame(() => {
     const d = telemetryBuffer.drones.get(droneId);
-    if (!d) return;
+    if (!d || !modeAvailable) {
+      if (droneGroupRef.current) droneGroupRef.current.visible = false;
+      if (targetGroupRef.current) targetGroupRef.current.visible = false;
+      trailLineObj.visible = false;
+      targetTrailLineObj.visible = false;
+      tetherLineObj.visible = false;
+      if (hasOdomRef.current) {
+        hasOdomRef.current = false;
+        setHasOdomUi(false);
+      }
+      return;
+    }
 
     const nowMs = performance.now();
     const hasOdom = d.hasOdom;
@@ -491,7 +677,6 @@ const LiveDroneActor3D: React.FC<{
       arrowMatRef.current.opacity = isLost ? 0.28 : 1.0;
     }
 
-    // Drift tether strictly when BOTH actual odometry & ROS target pose exist
     const showTether = overlays.driftTethers && hasOdom && hasTarget;
     tetherLineObj.visible = showTether;
     if (showTether) {
@@ -512,7 +697,6 @@ const LiveDroneActor3D: React.FC<{
       );
     }
 
-    // Actual trail
     const showTrail = overlays.actualTrails && hasOdom && d.trailCount >= 2;
     trailLineObj.visible = showTrail;
     if (showTrail) {
@@ -531,9 +715,10 @@ const LiveDroneActor3D: React.FC<{
       }
       attr.needsUpdate = true;
       trailLineObj.geometry.setDrawRange(0, d.trailCount);
+    } else {
+      trailLineObj.geometry.setDrawRange(0, 0);
     }
 
-    // Received ROS target pose trail
     const showTargetTrail =
       overlays.expectedPath && hasTarget && d.targetTrailCount >= 2;
     targetTrailLineObj.visible = showTargetTrail;
@@ -555,6 +740,8 @@ const LiveDroneActor3D: React.FC<{
       attr.needsUpdate = true;
       targetTrailLineObj.geometry.setDrawRange(0, d.targetTrailCount);
       targetTrailLineObj.computeLineDistances();
+    } else {
+      targetTrailLineObj.geometry.setDrawRange(0, 0);
     }
   });
 
@@ -592,12 +779,10 @@ const LiveDroneActor3D: React.FC<{
         </Billboard>
       </group>
 
-      {/* Received ROS Target Trail, Actual Breadcrumb Trail & Drift Error Tether */}
       <primitive object={targetTrailLineObj} />
       <primitive object={trailLineObj} />
       <primitive object={tetherLineObj} />
 
-      {/* Solid Drone Marker + Yaw Heading Arrow (rendered ONLY once ROS odometry arrives) */}
       <group ref={droneGroupRef} visible={false}>
         <mesh>
           <cylinderGeometry args={[0.055, 0.065, 0.032, 16]} />
@@ -637,7 +822,7 @@ const LiveDroneActor3D: React.FC<{
           />
         </mesh>
 
-        {hasOdomUi && !hideLabels && (
+        {hasOdomUi && modeAvailable && !hideLabels && (
           <Html position={[0, 0.14, 0]} center zIndexRange={[10, 0]}>
             <div className="pointer-events-none flex flex-col items-center gap-0.5">
               <span
@@ -663,12 +848,13 @@ const LiveDroneActor3D: React.FC<{
   );
 };
 
-const SeparationWarningBeams3D: React.FC<{ hideLabels: boolean }> = ({
-  hideLabels,
-}) => {
+const SeparationWarningBeams3D: React.FC<{
+  modeAvailable: boolean;
+  hideLabels: boolean;
+}> = ({ modeAvailable, hideLabels }) => {
   const proximityPairs = useSwarmStore((s) => s.kpis.proximityPairs);
+  if (!modeAvailable) return null;
   const breached = proximityPairs.filter((p) => p.breached);
-
   if (breached.length === 0) return null;
 
   return (
@@ -703,17 +889,25 @@ export const Arena3D: React.FC = () => {
   const params = useSwarmStore((s) => s.formationParams);
   const overlays = useSwarmStore((s) => s.overlays);
   const droneSlots = useSwarmStore((s) => s.topicConfig.drones);
-  const drones = useSwarmStore((s) => s.drones);
   const sourceMode = useSwarmStore((s) => s.sourceMode);
+  const modeAvailable = useSwarmStore((s) => s.kpis.modeAvailable);
+  const modeUnavailableTitle = useSwarmStore(
+    (s) => s.kpis.modeUnavailableTitle
+  );
+  const modeUnavailableDetail = useSwarmStore(
+    (s) => s.kpis.modeUnavailableDetail
+  );
 
-  const anyTelemetryReceived = drones.some((d) => d.hasOdom || d.hasTarget);
+  const showModeRender = sourceMode === 'mock' || modeAvailable;
 
   const overlayModalOpen = useSwarmStore(
     (s) =>
       s.preFlightOpen ||
       s.configDrawerOpen ||
       s.topicsDrawerOpen ||
-      s.postFlightModalOpen
+      s.postFlightModalOpen ||
+      s.safetyGuard.open ||
+      s.transitionState.active
   );
 
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
@@ -745,6 +939,7 @@ export const Arena3D: React.FC = () => {
         {overlays.cameraFovCone && (
           <OverheadCameraFovFrustum
             params={params}
+            modeAvailable={showModeRender}
             hideLabels={overlayModalOpen}
           />
         )}
@@ -752,6 +947,7 @@ export const Arena3D: React.FC = () => {
           <RosTargetFormationCurve3D
             mode={activeMode}
             lineAxis={params.lineAxis}
+            modeAvailable={showModeRender}
           />
         )}
 
@@ -760,11 +956,15 @@ export const Arena3D: React.FC = () => {
             key={slot.id}
             droneId={slot.id}
             overlays={overlays}
+            modeAvailable={showModeRender}
             hideLabels={overlayModalOpen}
           />
         ))}
 
-        <SeparationWarningBeams3D hideLabels={overlayModalOpen} />
+        <SeparationWarningBeams3D
+          modeAvailable={showModeRender}
+          hideLabels={overlayModalOpen}
+        />
 
         <OrbitControls
           ref={controlsRef}
@@ -777,10 +977,27 @@ export const Arena3D: React.FC = () => {
         />
       </Canvas>
 
-      {/* Honest Empty-State Pill when LIVE WS has received zero ROS poses yet */}
-      {sourceMode === 'live' && !anyTelemetryReceived && (
-        <div className="pointer-events-none absolute top-3 left-3 rounded-lg border border-sky-200 bg-white/95 px-3 py-1.5 text-xs font-semibold text-[#475569] shadow-sm">
-          Awaiting live ROS odometry & target poses — zero synthetic markers plotted
+      {/* Honest Mode-Unavailable Banner when toggled to an inactive/unavailable ROS formation */}
+      {sourceMode === 'live' && !modeAvailable && (
+        <div className="pointer-events-none absolute inset-x-0 top-6 flex justify-center px-4">
+          <div className="max-w-md rounded-xl border border-rose-200 bg-white/95 px-4 py-3 shadow-lg backdrop-blur-xs">
+            <div className="flex items-center gap-2">
+              <span className="flex h-6 w-6 items-center justify-center rounded-md bg-rose-50 text-[#E11D48] border border-rose-200">
+                <ShieldAlert className="h-3.5 w-3.5" />
+              </span>
+              <span className="text-xs font-extrabold text-[#0F172A]">
+                {modeUnavailableTitle ??
+                  `${activeMode === 'line_wave' ? 'Task 1: Line Wave' : 'Task 2: Circular Wave'} — Not Available`}
+              </span>
+              <span className="ml-auto rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#E11D48]">
+                N/A
+              </span>
+            </div>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-[#475569]">
+              {modeUnavailableDetail ??
+                'Selected formation is not active on the live ROS 2 stream. Zero synthetic or mismatched markers plotted.'}
+            </p>
+          </div>
         </div>
       )}
 

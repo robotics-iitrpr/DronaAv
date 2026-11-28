@@ -35,15 +35,24 @@ export const Circle2DView: React.FC = () => {
 
   const params = useSwarmStore((s) => s.formationParams);
   const overlays = useSwarmStore((s) => s.overlays);
+  const sourceMode = useSwarmStore((s) => s.sourceMode);
+  const modeAvailable = useSwarmStore((s) => s.kpis.modeAvailable);
+  const modeUnavailableTitle = useSwarmStore(
+    (s) => s.kpis.modeUnavailableTitle
+  );
   const circleMetrics = useSwarmStore((s) => s.kpis.circleMetrics);
 
   useEffect(() => {
     let rafId = 0;
+    let disposed = false;
 
     const renderBoth = () => {
+      if (disposed) return;
       renderOrbitRadar();
       renderAltitudeWaveform();
-      rafId = window.requestAnimationFrame(renderBoth);
+      if (!disposed) {
+        rafId = window.requestAnimationFrame(renderBoth);
+      }
     };
 
     const renderOrbitRadar = () => {
@@ -105,22 +114,46 @@ export const Circle2DView: React.FC = () => {
       }
 
       if (overlays.cameraFovCone) {
-        const crestFp = computeVisibleFootprintAtHeight(
+        const meanZ =
+          sourceMode === 'mock' || modeAvailable
+            ? telemetryBuffer.computeMeanFormationZ(
+                params.zBase,
+                params.ceilingHeight
+              )
+            : params.zBase;
+        const meanFp = computeVisibleFootprintAtHeight(
           params.ceilingHeight,
-          params.zBase + params.amplitude,
+          meanZ,
           params.cameraHfovDeg
         );
         ctx.save();
         ctx.strokeStyle = '#0284C7';
         ctx.fillStyle = 'rgba(56, 189, 248, 0.06)';
         ctx.setLineDash([4, 3]);
-        const rx = toX(-crestFp.halfWidthX);
-        const ry = toY(crestFp.halfWidthY);
-        const rw = crestFp.halfWidthX * 2 * pxPerM;
-        const rh = crestFp.halfWidthY * 2 * pxPerM;
+        const rx = toX(-meanFp.halfWidthX);
+        const ry = toY(meanFp.halfWidthY);
+        const rw = meanFp.halfWidthX * 2 * pxPerM;
+        const rh = meanFp.halfWidthY * 2 * pxPerM;
         ctx.fillRect(rx, ry, rw, rh);
         ctx.strokeRect(rx, ry, rw, rh);
         ctx.restore();
+      }
+
+      if (sourceMode === 'live' && !modeAvailable) {
+        ctx.fillStyle = '#E11D48';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          modeUnavailableTitle ?? 'Task 2: Circular Wave — Not Available (N/A)',
+          cx,
+          cy
+        );
+        ctx.fillStyle = '#0F172A';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('Top-Down Orbit Radar (X–Y)', 12, 18);
+        ctx.restore();
+        return;
       }
 
       const nowMs = performance.now();
@@ -346,6 +379,23 @@ export const Circle2DView: React.FC = () => {
         ctx.fillText(`${zVal.toFixed(2)}m`, padL - 5, py + 3);
       }
 
+      if (sourceMode === 'live' && !modeAvailable) {
+        ctx.fillStyle = '#E11D48';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          modeUnavailableTitle ?? 'Task 2: Circular Wave — Not Available (N/A)',
+          padL + plotW * 0.5,
+          padT + plotH * 0.5
+        );
+        ctx.fillStyle = '#0F172A';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('Scrolling Altitude Z(t) (ROS Actual & Target)', 12, 18);
+        ctx.restore();
+        return;
+      }
+
       const drones = telemetryBuffer.orderedIds
         .map((id) => telemetryBuffer.drones.get(id))
         .filter((d): d is NonNullable<typeof d> => Boolean(d));
@@ -439,8 +489,11 @@ export const Circle2DView: React.FC = () => {
     };
 
     rafId = window.requestAnimationFrame(renderBoth);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [overlays, params]);
+    return () => {
+      disposed = true;
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [modeAvailable, modeUnavailableTitle, overlays, params, sourceMode]);
 
   return (
     <div className="flex flex-col">

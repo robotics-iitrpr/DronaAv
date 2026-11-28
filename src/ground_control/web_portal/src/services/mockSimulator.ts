@@ -75,6 +75,7 @@ export class MockSwarmSimulator {
   constructor(
     config: TopicConfig,
     params: FormationParams,
+    initialMode: SwarmTaskMode,
     callbacks: {
       onTopics: (topics: WsTopicEntry[]) => void;
       onMessage: (env: WsMessageEnvelope) => void;
@@ -88,6 +89,7 @@ export class MockSwarmSimulator {
   ) {
     this.config = config;
     this.params = { ...params };
+    this.mode = initialMode;
     this.onTopics = callbacks.onTopics;
     this.onMessage = callbacks.onMessage;
     this.onRate = callbacks.onRate;
@@ -117,12 +119,38 @@ export class MockSwarmSimulator {
   }
 
   public setMode(mode: SwarmTaskMode): void {
-    if (this.mode === mode) return;
     this.mode = mode;
     this.wavePhaseRad = 0;
     this.orbitPhaseRad = 0;
     this.completedCycles = 1;
     this.snapPositionsNearFormation();
+  }
+
+  /**
+   * Full deterministic reset for Stop -> Flush -> Restart transitions:
+   * stops interval, clears injected faults, resets phase/cycle/FSM, and rebuilds clean initial poses.
+   */
+  public resetForCleanRestart(
+    mode: SwarmTaskMode,
+    config: TopicConfig,
+    params: FormationParams
+  ): void {
+    this.stop();
+    this.mode = mode;
+    this.config = config;
+    this.params = { ...params };
+    this.fsmStage = 'WAVE';
+    this.stageElapsedSec = 0;
+    this.wavePhaseRad = 0;
+    this.orbitPhaseRad = 0;
+    this.frozen = false;
+    this.completedCycles = 1;
+    this.rxCounter = 0;
+    this.faults.driftSpikeUntilMs = 0;
+    this.faults.proximityBreachUntilMs = 0;
+    this.faults.locLossUntilMs = 0;
+    this.faults.locLossDroneIndex = Math.max(0, config.drones.length - 1);
+    this.rebuildFleet(true);
   }
 
   public updateConfigAndParams(
@@ -473,11 +501,18 @@ export class MockSwarmSimulator {
     const locLossActive = now < this.faults.locLossUntilMs;
 
     let msgCountThisTick = 1;
+    const modePrefix = this.mode === 'line_wave' ? 'LINE' : 'CIRCULAR';
+    const rawStageLabel =
+      this.fsmStage === 'WAVE'
+        ? `${modePrefix}_WAVE`
+        : this.fsmStage === 'ALIGN'
+          ? `ALIGN_${modePrefix === 'LINE' ? 'LINE' : 'CIRCLE'}`
+          : `${modePrefix}_${this.fsmStage}`;
     this.onMessage({
       op: 'message',
       topic: resolveTopicTemplate(this.config.telemetryTemplates.fsmState),
       type: 'std_msgs/msg/String',
-      msg: { data: this.frozen ? `${this.fsmStage}_FROZEN` : this.fsmStage },
+      msg: { data: this.frozen ? `${rawStageLabel}_FROZEN` : rawStageLabel },
     });
 
     for (let i = 0; i < n; i += 1) {

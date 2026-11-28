@@ -8,7 +8,7 @@ from typing import Any
 import rclpy
 import websockets
 from rcl_interfaces.msg import ParameterDescriptor
-from rclpy.executors import SingleThreadedExecutor
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rosidl_runtime_py.convert import message_to_ordereddict
@@ -365,6 +365,8 @@ class TopicWebSocketBridge(Node):
             await websocket.send(self._topic_message())
             async for raw_message in websocket:
                 await self._handle_client_message(websocket, raw_message)
+        except websockets.exceptions.ConnectionClosed:
+            pass
         finally:
             self._ws_clients.discard(websocket)
 
@@ -630,7 +632,14 @@ class TopicWebSocketBridge(Node):
                 drained = 0
                 while drained < MAX_DRAIN_PER_TICK and rclpy.ok():
                     before = self._ros_work_counter
-                    executor.spin_once(timeout_sec=0)
+                    try:
+                        executor.spin_once(timeout_sec=0)
+                    except ExternalShutdownException:
+                        return
+                    except Exception:
+                        if not rclpy.ok():
+                            return
+                        raise
                     drained += 1
                     if self._ros_work_counter == before:
                         break

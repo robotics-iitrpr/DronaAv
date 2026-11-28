@@ -71,7 +71,7 @@ export const DEFAULT_FORMATION_PARAMS: FormationParams = {
   geofenceMaxZ: 2.5,
   minFloorZ: SAFETY_THRESHOLDS.minFloorClearanceM,
   totalCycles: 5,
-  lineSpacing: 0.65,
+  lineSpacing: 0.50,
   lineAxis: 'Y',
   circleRadius: 0.60,
   tRot: 12.0,

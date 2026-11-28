@@ -5,11 +5,13 @@ import { ConfigMapperDrawer } from '../drawers/ConfigMapperDrawer';
 import { PostFlightSummaryModal } from '../drawers/PostFlightSummaryModal';
 import { DroneFleetSection } from '../fleet/DroneFleetSection';
 import { PreFlightValidatorModal } from '../preflight/PreFlightValidatorModal';
+import { ArmedDroneGuardModal } from '../safety/ArmedDroneGuardModal';
 import { EventConsole } from '../safety/EventConsole';
 import { SwarmHealthPanel } from '../safety/SwarmHealthPanel';
 import { VizStage } from '../visualization/VizStage';
 import { MissionControlStrip } from './MissionControlStrip';
 import { EStopAndSafetyBanners, TopCommandBar } from './TopCommandBar';
+import { TransitionOverlay } from './TransitionOverlay';
 import { useSwarmStore } from '../../store/swarmStore';
 
 export const AppShell: React.FC = () => {
@@ -42,11 +44,13 @@ export const AppShell: React.FC = () => {
       {/* Bottom Scalable Drone Fleet Section */}
       <DroneFleetSection />
 
-      {/* Interactive Modals & Drawers */}
+      {/* Interactive Modals, Safety Interlocks & Transition Overlay */}
       <PreFlightValidatorModal />
       <ConfigMapperDrawer />
       <AllTopicsInspectorDrawer />
       <PostFlightSummaryModal />
+      <ArmedDroneGuardModal />
+      <TransitionOverlay />
     </div>
   );
 };

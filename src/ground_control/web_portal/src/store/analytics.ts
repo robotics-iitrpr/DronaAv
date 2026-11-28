@@ -52,13 +52,72 @@ export function computeVisibleFootprintAtHeight(
   };
 }
 
+export function detectReportedModeFromFsm(
+  rawFsmState: string | null
+): SwarmTaskMode | null {
+  if (!rawFsmState) return null;
+  const upper = rawFsmState.trim().toUpperCase();
+  if (!upper) return null;
+  if (upper.includes('LINE')) return 'line_wave';
+  if (upper.includes('CIRC') || upper.includes('ORBIT')) return 'circle_wave';
+  return null;
+}
+
+/**
+ * Rotation-invariant 2D PCA spread of horizontal (x, y) points:
+ * - perpRmsM = minor singular value (RMS perpendicular distance to best-fit straight line)
+ * - majorRmsM = major singular value (RMS spread along primary axis)
+ */
+export function computeHorizontalPcaSpread(points: Vec3[]): {
+  perpRmsM: number;
+  majorRmsM: number;
+} {
+  const k = points.length;
+  if (k < 2) return { perpRmsM: 0, majorRmsM: 0 };
+  const mx = points.reduce((s, p) => s + p.x, 0) / k;
+  const my = points.reduce((s, p) => s + p.y, 0) / k;
+  let cxx = 0;
+  let cyy = 0;
+  let cxy = 0;
+  for (const p of points) {
+    const dx = p.x - mx;
+    const dy = p.y - my;
+    cxx += dx * dx;
+    cyy += dy * dy;
+    cxy += dx * dy;
+  }
+  cxx /= k;
+  cyy /= k;
+  cxy /= k;
+  const halfTrace = 0.5 * (cxx + cyy);
+  const halfDiff = 0.5 * (cxx - cyy);
+  const disc = Math.sqrt(Math.max(0, halfDiff * halfDiff + cxy * cxy));
+  const lambdaMax = Math.max(0, halfTrace + disc);
+  const lambdaMin = Math.max(0, halfTrace - disc);
+  return {
+    perpRmsM: Math.sqrt(lambdaMin),
+    majorRmsM: Math.sqrt(lambdaMax),
+  };
+}
+
+export interface LiveEvalContext {
+  sourceMode: DataSourceMode;
+  wsConnected: boolean;
+  rawFsmState: string | null;
+}
+
 export function evaluateSwarmTelemetry(
   orderedIds: string[],
   droneMap: Map<string, MutableDroneTelemetry>,
   originTagLocked: boolean | null,
   mode: SwarmTaskMode,
   params: FormationParams,
-  nowMs: number
+  nowMs: number,
+  liveContext: LiveEvalContext = {
+    sourceMode: 'mock',
+    wsConnected: true,
+    rawFsmState: null,
+  }
 ): {
   drones: DroneLiveSnapshot[];
   kpis: SwarmKpiSummary;
@@ -242,9 +301,11 @@ export function evaluateSwarmTelemetry(
           bestSep = dist;
           closestPairLabel = `${a.namespace} ↔ ${b.namespace}`;
         }
+        const eitherAirborne = Math.max(a.position.z, b.position.z) > 0.14;
         if (
+          eitherAirborne &&
           dist <
-          Math.max(params.dSafe * 1.25, SAFETY_THRESHOLDS.warnSeparationMarginM)
+            Math.max(params.dSafe * 1.25, SAFETY_THRESHOLDS.warnSeparationMarginM)
         ) {
           proximityPairs.push({
             droneA: a.id,
@@ -264,16 +325,107 @@ export function evaluateSwarmTelemetry(
     closestPairLabel = 'Single active drone';
   }
 
-  const lineMetrics = computeLineAccuracy(snapshots, params);
-  const circleMetrics = computeCircleAccuracy(snapshots, params);
+  const targetPoints = snapshots
+    .filter(
+      (s): s is DroneLiveSnapshot & { targetPosition: Vec3 } =>
+        s.hasTarget && s.targetPosition !== null
+    )
+    .map((s) => s.targetPosition);
+
+  const odomPoints = activeOdomDrones.map((s) => s.position);
+  const geomSample = targetPoints.length >= 2 ? targetPoints : odomPoints;
+  const pca = computeHorizontalPcaSpread(geomSample);
+  const rosReportedMode = detectReportedModeFromFsm(liveContext.rawFsmState);
+  const modeTitle =
+    mode === 'line_wave' ? 'Task 1: Line Wave' : 'Task 2: Circular Wave';
+
+  let modeAvailable = true;
+  let modeUnavailableTitle: string | null = null;
+  let modeUnavailableDetail: string | null = null;
+
+  if (liveContext.sourceMode === 'live') {
+    if (!liveContext.wsConnected) {
+      modeAvailable = false;
+      modeUnavailableTitle = `${modeTitle} — Not Available`;
+      modeUnavailableDetail =
+        'Live ROS 2 WebSocket bridge is disconnected. Telemetry and formation plots are N/A.';
+    } else if (receivedAnyOdomCount === 0 && targetPoints.length === 0) {
+      modeAvailable = false;
+      modeUnavailableTitle = `${modeTitle} — Not Available`;
+      modeUnavailableDetail =
+        'No active ROS 2 odometry or target-pose node is publishing on the mapped topics (N/A).';
+    } else if (
+      mode === 'line_wave' &&
+      (rosReportedMode === 'circle_wave' ||
+        (rosReportedMode !== 'line_wave' &&
+          geomSample.length >= 3 &&
+          pca.perpRmsM > 0.11))
+    ) {
+      modeAvailable = false;
+      modeUnavailableTitle = 'Task 1: Line Wave — Not Available';
+      modeUnavailableDetail =
+        rosReportedMode === 'circle_wave'
+          ? `Active ROS 2 backend is publishing Task 2: Circular Wave (${liveContext.rawFsmState}). Line Wave is N/A.`
+          : 'Active ROS 2 target poses form a 2D circular orbit rather than a collinear line. Line Wave is N/A.';
+    } else if (
+      mode === 'circle_wave' &&
+      (rosReportedMode === 'line_wave' ||
+        (rosReportedMode !== 'circle_wave' &&
+          geomSample.length >= 3 &&
+          pca.majorRmsM > 0.18 &&
+          pca.perpRmsM < 0.04))
+    ) {
+      modeAvailable = false;
+      modeUnavailableTitle = 'Task 2: Circular Wave — Not Available';
+      modeUnavailableDetail =
+        rosReportedMode === 'line_wave'
+          ? `Active ROS 2 backend is publishing Task 1: Line Wave (${liveContext.rawFsmState}). Circular Wave is N/A.`
+          : 'Active ROS 2 target poses form a 1D collinear line rather than a circular orbit. Circular Wave is N/A.';
+    }
+  }
+
+  let meanFormationZ: number | null = null;
+  if (modeAvailable) {
+    if (targetPoints.length > 0) {
+      meanFormationZ =
+        targetPoints.reduce((acc, p) => acc + p.z, 0) / targetPoints.length;
+    } else if (odomPoints.length > 0) {
+      meanFormationZ =
+        odomPoints.reduce((acc, p) => acc + p.z, 0) / odomPoints.length;
+    }
+  }
+
+  const lineMetrics: LineAccuracyMetrics = modeAvailable
+    ? computeLineAccuracy(snapshots, params)
+    : {
+        collinearityErrorM: null,
+        spacingErrorM: null,
+        targetSpacingM: params.lineSpacing,
+        perDroneDeltaZ: snapshots.map((d) => ({
+          droneId: d.id,
+          label: d.namespace,
+          color: d.color,
+          dzM: null,
+        })),
+      };
+
+  const circleMetrics: CircleAccuracyMetrics = modeAvailable
+    ? computeCircleAccuracy(snapshots, params)
+    : {
+        meanRadialErrorM: null,
+        maxRadialErrorM: null,
+        angularSpacingErrorDeg: null,
+        phaseSyncPct: null,
+      };
 
   const rmsDriftCm =
-    errDroneCount > 0 ? Math.sqrt(sumSqErrM2 / errDroneCount) * 100 : null;
-  const peakDriftCm = errDroneCount > 0 ? peakErrM * 100 : null;
+    modeAvailable && errDroneCount > 0
+      ? Math.sqrt(sumSqErrM2 / errDroneCount) * 100
+      : null;
+  const peakDriftCm =
+    modeAvailable && errDroneCount > 0 ? peakErrM * 100 : null;
   const localizationUptimePct =
     sumTotalTicks > 0 ? (sumValidTicks / sumTotalTicks) * 100 : null;
-
-  void mode;
 
   return {
     drones: snapshots,
@@ -294,6 +446,10 @@ export function evaluateSwarmTelemetry(
       proximityPairs,
       lineMetrics,
       circleMetrics,
+      modeAvailable,
+      modeUnavailableTitle,
+      modeUnavailableDetail,
+      meanFormationZ,
     },
   };
 }
@@ -320,12 +476,36 @@ function computeLineAccuracy(
       d.hasOdom && d.position !== null
   );
 
+  // Auto-detect active line axis from received ROS target poses if available
+  let effectiveAxis: 'X' | 'Y' = params.lineAxis;
+  let effectiveSpacing = params.lineSpacing;
+  if (withBoth.length >= 2) {
+    const xs = withBoth.map((d) => d.targetPosition.x);
+    const ys = withBoth.map((d) => d.targetPosition.y);
+    const spanX = Math.max(...xs) - Math.min(...xs);
+    const spanY = Math.max(...ys) - Math.min(...ys);
+    if (spanX > 0.15 || spanY > 0.15) {
+      effectiveAxis = spanX > spanY ? 'X' : 'Y';
+      const sortedTargets = [...withBoth]
+        .map((d) =>
+          effectiveAxis === 'Y' ? d.targetPosition.y : d.targetPosition.x
+        )
+        .sort((a, b) => a - b);
+      const avgTargetGap =
+        (sortedTargets[sortedTargets.length - 1] - sortedTargets[0]) /
+        Math.max(1, sortedTargets.length - 1);
+      if (avgTargetGap > 0.15) {
+        effectiveSpacing = avgTargetGap;
+      }
+    }
+  }
+
   let collinearityErrorM: number | null = null;
   if (withBoth.length > 0) {
     let maxLat = 0;
     for (const d of withBoth) {
       const lateral =
-        params.lineAxis === 'Y'
+        effectiveAxis === 'Y'
           ? Math.abs(d.position.x - d.targetPosition.x)
           : Math.abs(d.position.y - d.targetPosition.y);
       if (lateral > maxLat) maxLat = lateral;
@@ -336,17 +516,17 @@ function computeLineAccuracy(
   let spacingErrorM: number | null = null;
   if (withOdom.length >= 2) {
     const sorted = [...withOdom].sort((a, b) =>
-      params.lineAxis === 'Y'
+      effectiveAxis === 'Y'
         ? a.position.y - b.position.y
         : a.position.x - b.position.x
     );
     let maxSpacingErr = 0;
     for (let i = 1; i < sorted.length; i += 1) {
       const actualGap =
-        params.lineAxis === 'Y'
+        effectiveAxis === 'Y'
           ? sorted[i].position.y - sorted[i - 1].position.y
           : sorted[i].position.x - sorted[i - 1].position.x;
-      const err = Math.abs(actualGap - params.lineSpacing);
+      const err = Math.abs(actualGap - effectiveSpacing);
       if (err > maxSpacingErr) maxSpacingErr = err;
     }
     spacingErrorM = maxSpacingErr;
@@ -355,7 +535,7 @@ function computeLineAccuracy(
   return {
     collinearityErrorM,
     spacingErrorM,
-    targetSpacingM: params.lineSpacing,
+    targetSpacingM: effectiveSpacing,
     perDroneDeltaZ,
   };
 }

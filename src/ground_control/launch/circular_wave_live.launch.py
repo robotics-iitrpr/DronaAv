@@ -45,6 +45,16 @@ def generate_launch_description() -> LaunchDescription:
         default_value='sim',
         description="Localization source: 'sim' (/X3_i/odometry) or 'vision' (/X3_i/vision/odom)",
     )
+    task_mode_arg = DeclareLaunchArgument(
+        'task_mode',
+        default_value='circle_wave',
+        description="Initial formation mode: 'circle_wave' or 'line_wave'",
+    )
+    enable_line_wave_arg = DeclareLaunchArgument(
+        'enable_line_wave',
+        default_value='true',
+        description='Allow live /swarm/set_task switching into Task 1 Line Wave',
+    )
     ws_port_arg = DeclareLaunchArgument(
         'port',
         default_value='8765',
@@ -76,6 +86,8 @@ def generate_launch_description() -> LaunchDescription:
         parameters=[{
             'num_drones': LaunchConfiguration('num_drones'),
             'localization_source': LaunchConfiguration('localization'),
+            'task_mode': LaunchConfiguration('task_mode'),
+            'enable_line_wave': LaunchConfiguration('enable_line_wave'),
         }],
     )
 
@@ -94,6 +106,8 @@ def generate_launch_description() -> LaunchDescription:
         show_hud_arg,
         num_drones_arg,
         localization_arg,
+        task_mode_arg,
+        enable_line_wave_arg,
         ws_port_arg,
         video_port_arg,
         sim_launch,

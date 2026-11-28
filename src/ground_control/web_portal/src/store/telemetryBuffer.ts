@@ -213,6 +213,13 @@ class HighRateTelemetryBuffer {
   ): void {
     const d = this.drones.get(droneId);
     if (!d) return;
+    if (
+      !Number.isFinite(pos.x) ||
+      !Number.isFinite(pos.y) ||
+      !Number.isFinite(pos.z)
+    ) {
+      return;
+    }
 
     d.hasOdom = true;
     d.position.x = pos.x;
@@ -254,6 +261,13 @@ class HighRateTelemetryBuffer {
   ): void {
     const d = this.drones.get(droneId);
     if (!d) return;
+    if (
+      !Number.isFinite(targetPos.x) ||
+      !Number.isFinite(targetPos.y) ||
+      !Number.isFinite(targetPos.z)
+    ) {
+      return;
+    }
     d.hasTarget = true;
     d.targetPosition.x = targetPos.x;
     d.targetPosition.y = targetPos.y;
@@ -378,6 +392,39 @@ class HighRateTelemetryBuffer {
       d.zHistory = [];
       d.lastZSampleMs = 0;
     }
+  }
+
+  /**
+   * Computes the live mean altitude of the active drone formation (preferring received target Z
+   * for zero-wave-jitter mean height, falling back to actual odometry Z, then fallbackZ).
+   */
+  public computeMeanFormationZ(fallbackZ: number, ceilingHeight = 3.05): number {
+    let targetSum = 0;
+    let targetCount = 0;
+    let odomSum = 0;
+    let odomCount = 0;
+
+    for (const id of this.orderedIds) {
+      const d = this.drones.get(id);
+      if (!d) continue;
+      if (d.hasTarget && Number.isFinite(d.targetPosition.z) && d.targetPosition.z > 0.08) {
+        targetSum += d.targetPosition.z;
+        targetCount += 1;
+      }
+      if (d.hasOdom && Number.isFinite(d.position.z) && d.position.z > 0.08) {
+        odomSum += d.position.z;
+        odomCount += 1;
+      }
+    }
+
+    const rawMean =
+      targetCount > 0
+        ? targetSum / targetCount
+        : odomCount > 0
+          ? odomSum / odomCount
+          : fallbackZ;
+
+    return Math.max(0.12, Math.min(ceilingHeight - 0.15, rawMean));
   }
 
   public getTopicStatsSnapshot(nowMs: number): TopicRuntimeStats[] {

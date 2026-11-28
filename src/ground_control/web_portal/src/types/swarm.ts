@@ -261,6 +261,10 @@ export interface SwarmKpiSummary {
   proximityPairs: ProximityPairAlert[];
   lineMetrics: LineAccuracyMetrics;
   circleMetrics: CircleAccuracyMetrics;
+  modeAvailable: boolean;
+  modeUnavailableTitle: string | null;
+  modeUnavailableDetail: string | null;
+  meanFormationZ: number | null;
 }
 
 export interface FormationParams {
@@ -374,4 +378,27 @@ export interface CommandBannerFeedback {
   title: string;
   detail: string;
   timestampMs: number;
+}
+
+export type TransitionPhase = 'idle' | 'stopping' | 'flushing' | 'restarting';
+
+export interface TransitionState {
+  active: boolean;
+  phase: TransitionPhase;
+  title: string;
+  detail: string;
+  progressPct: number;
+  startedAtMs: number;
+}
+
+export type GuardedTransitionIntent =
+  | { kind: 'switch_formation'; nextMode: SwarmTaskMode }
+  | { kind: 'switch_source'; nextSource: DataSourceMode }
+  | { kind: 'restart_session' };
+
+export interface ArmedSafetyGuardState {
+  open: boolean;
+  armedDroneLabels: string[];
+  targetSummary: string;
+  intent: GuardedTransitionIntent | null;
 }

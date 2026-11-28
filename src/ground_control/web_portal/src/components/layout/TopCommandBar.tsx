@@ -8,6 +8,7 @@ import {
   ListTree,
   OctagonAlert,
   Radio,
+  RotateCcw,
   Settings2,
   ShieldAlert,
   SlidersHorizontal,
@@ -41,9 +42,10 @@ export const TopCommandBar: React.FC = () => {
   const isRecordingCsv = useSwarmStore((s) => s.isRecordingCsv);
   const recordingElapsedSec = useSwarmStore((s) => s.recordingElapsedSec);
   const discoveredTopicsCount = useSwarmStore((s) => s.discoveredTopics.length);
+  const transitionActive = useSwarmStore((s) => s.transitionState.active);
 
-  const setSourceMode = useSwarmStore((s) => s.setSourceMode);
-  const setActiveMode = useSwarmStore((s) => s.setActiveMode);
+  const requestSourceSwitch = useSwarmStore((s) => s.requestSourceSwitch);
+  const requestModeSwitch = useSwarmStore((s) => s.requestModeSwitch);
   const setPreFlightOpen = useSwarmStore((s) => s.setPreFlightOpen);
   const toggleCsvRecording = useSwarmStore((s) => s.toggleCsvRecording);
   const setTopicsDrawerOpen = useSwarmStore((s) => s.setTopicsDrawerOpen);
@@ -97,8 +99,9 @@ export const TopCommandBar: React.FC = () => {
           >
             <button
               type="button"
-              onClick={() => setSourceMode('live')}
-              className={`rounded-md px-2 py-1 text-[11px] font-bold transition ${
+              disabled={transitionActive}
+              onClick={() => requestSourceSwitch('live')}
+              className={`rounded-md px-2 py-1 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                 sourceMode === 'live'
                   ? 'bg-[#0284C7] text-white shadow-sm'
                   : 'text-[#475569] hover:text-[#0F172A]'
@@ -108,8 +111,9 @@ export const TopCommandBar: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setSourceMode('mock')}
-              className={`rounded-md px-2 py-1 text-[11px] font-bold transition ${
+              disabled={transitionActive}
+              onClick={() => requestSourceSwitch('mock')}
+              className={`rounded-md px-2 py-1 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                 sourceMode === 'mock'
                   ? 'bg-amber-500 text-white shadow-sm'
                   : 'text-[#475569] hover:text-[#0F172A]'
@@ -173,9 +177,10 @@ export const TopCommandBar: React.FC = () => {
             <button
               type="button"
               role="tab"
+              disabled={transitionActive}
               aria-selected={activeMode === 'line_wave'}
-              onClick={() => setActiveMode('line_wave')}
-              className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+              onClick={() => requestModeSwitch('line_wave')}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                 activeMode === 'line_wave'
                   ? 'bg-[#2563EB] text-white shadow-sm'
                   : 'text-[#475569] hover:text-[#0F172A]'
@@ -187,9 +192,10 @@ export const TopCommandBar: React.FC = () => {
             <button
               type="button"
               role="tab"
+              disabled={transitionActive}
               aria-selected={activeMode === 'circle_wave'}
-              onClick={() => setActiveMode('circle_wave')}
-              className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+              onClick={() => requestModeSwitch('circle_wave')}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                 activeMode === 'circle_wave'
                   ? 'bg-[#2563EB] text-white shadow-sm'
                   : 'text-[#475569] hover:text-[#0F172A]'
@@ -345,6 +351,7 @@ export const EStopAndSafetyBanners: React.FC = () => {
   const estopBinding = useSwarmStore((s) => s.topicConfig.commands.estop);
   const commandBanner = useSwarmStore((s) => s.commandBanner);
   const dismissCommandBanner = useSwarmStore((s) => s.dismissCommandBanner);
+  const requestSessionRestart = useSwarmStore((s) => s.requestSessionRestart);
 
   const estopAllowlisted =
     sourceMode === 'mock' ||
@@ -411,13 +418,25 @@ export const EStopAndSafetyBanners: React.FC = () => {
             <span className="font-bold">{commandBanner.title}:</span>
             <span className="font-mono">{commandBanner.detail}</span>
           </div>
-          <button
-            type="button"
-            onClick={dismissCommandBanner}
-            className="rounded px-2 py-0.5 text-[11px] font-semibold hover:bg-black/5"
-          >
-            Dismiss
-          </button>
+          <div className="flex items-center gap-2">
+            {commandBanner.isEStop && (
+              <button
+                type="button"
+                onClick={requestSessionRestart}
+                className="flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-bold text-[#E11D48] hover:bg-rose-50 transition"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Restart Sim / Reset Session</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={dismissCommandBanner}
+              className="rounded px-2 py-0.5 text-[11px] font-semibold hover:bg-black/5"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
     </div>

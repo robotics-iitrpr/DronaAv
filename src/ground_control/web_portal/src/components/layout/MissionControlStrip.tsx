@@ -11,6 +11,7 @@ import {
   PlayCircle,
   Power,
   Radar,
+  RotateCcw,
   ShieldCheck,
   WifiOff,
 } from 'lucide-react';
@@ -28,6 +29,8 @@ export const MissionControlStrip: React.FC = () => {
   const discoveredServices = useSwarmStore((s) => s.discoveredServices);
 
   const executeCommand = useSwarmStore((s) => s.executeCommand);
+  const requestSessionRestart = useSwarmStore((s) => s.requestSessionRestart);
+  const transitionActive = useSwarmStore((s) => s.transitionState.active);
   const injectMockDriftSpike = useSwarmStore((s) => s.injectMockDriftSpike);
   const triggerMockProximityBreach = useSwarmStore(
     (s) => s.triggerMockProximityBreach
@@ -168,9 +171,10 @@ export const MissionControlStrip: React.FC = () => {
           {/* Soft Safety Hold: Hover / Freeze */}
           <button
             type="button"
+            disabled={transitionActive}
             onClick={() => void executeCommand('hover_freeze')}
             title="Freeze orbital & wave phase progression safely in-place without mutual downwash"
-            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition disabled:opacity-60 ${
               hoverFrozen
                 ? 'border-amber-500 bg-amber-500 text-white shadow-sm'
                 : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
@@ -184,6 +188,20 @@ export const MissionControlStrip: React.FC = () => {
             <span>
               {hoverFrozen ? 'Resume Wave (Frozen)' : 'Hover / Freeze'}
             </span>
+          </button>
+
+          <div className="h-5 w-px bg-[#D6E6F7]" />
+
+          {/* Clean Stop -> Flush -> Restart Recovery Action */}
+          <button
+            type="button"
+            disabled={transitionActive}
+            onClick={requestSessionRestart}
+            title="Stop active swarm, flush all buffers & trails, and cleanly restart current session"
+            className="flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-60 transition"
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-[#E11D48]" />
+            <span>Restart Sim / Reset Session</span>
           </button>
         </div>
 

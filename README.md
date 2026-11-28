@@ -9,7 +9,7 @@ End-to-end ROS 2 workspace for multi-drone autonomous swarm formations, cascaded
 The repository integrates five cooperative subsystems:
 
 1. **Ground Control Station (`src/ground_control`)** — Two-lane localhost ROS 2 bridge (`websocket_server` on `127.0.0.1:8765` for high-rate JSON telemetry & allowlisted commands/services + `video_server` on `127.0.0.1:8080` for lazy-subscribed `24–30 FPS` MJPEG camera streaming) paired with a 100% offline-bundled **Vite + React + TypeScript + Three.js** web portal (`web_portal/`).
-2. **Circular Wave Gazebo Simulation & Live GCS Integration (`src/circular_wave_sim`)** — Self-contained ROS 2 `ament_cmake` package in its own dedicated folder providing the 4-drone single-camera (`R = 0.60 m`) and scalable $N \ne 4$ dual-camera (`R >= 0.80 m`) Gazebo Harmonic arena, `50 Hz` 5-stage `circular_wave_generator`, cascaded 3D thrust-vectoring `pluto_cascaded_rc_controller`, `aruco_odometry_bridge`, full Gazebo rotor-cutoff Remote E-Stop / Disarm bridges (`/X3_i/enable`), and unified `circular_wave_live.launch.py` launcher linked directly to the Web Portal in `LIVE WS` mode.
+2. **Dual-Formation Gazebo Simulation & Live GCS Integration (`src/circular_wave_sim`)** — Self-contained ROS 2 `ament_cmake` package in its own dedicated folder providing the 4-drone single-camera (`R = 0.60 m`, `line_spacing = 0.50 m`) and scalable $N \ne 4$ dual-camera (`R >= 0.80 m`) Gazebo Harmonic arena, `50 Hz` dual-formation `circular_wave_generator` supporting both `circle_wave` and `line_wave` via `/swarm/set_task`, cascaded 3D thrust-vectoring `pluto_cascaded_rc_controller`, `aruco_odometry_bridge`, full Gazebo rotor-cutoff Remote E-Stop / Disarm bridges (`/X3_i/enable`), and unified `circular_wave_live.launch.py` launcher linked directly to the Web Portal in `LIVE WS` mode.
 3. **Swarm Formations (Single Active Mode)** — Supports executing and validating one active formation at a time across $N = 1\text{--}10$ drones:
    - **Task 1 — Line Formation with Wave Effect:** Collinear alignment along the $X$ or $Y$ axis executing a phase-shifted vertical ($Z$-axis) traveling sine wave while holding horizontal $(X, Y)$ slots.
    - **Task 2 — Circular Formation with Wave Effect:** Equispaced circular orbit at radius $R$ and angular rate $\omega_{\text{rot}}$ combined with a decoupled vertical traveling wave at rate $\omega_{\text{wave}}$.
@@ -134,8 +134,12 @@ source install/setup.bash
 source /opt/ros/jazzy/setup.bash
 source install/setup.bash
 
-# Option 1 (Live Gazebo Circular Wave + Ground Control in one command):
+# Option 1 (Live Gazebo Dual-Formation Wave + Ground Control in one command):
 ros2 launch circular_wave_sim circular_wave_live.launch.py headless:=true
+
+# Optional launch arguments (initial mode or disabling Line Wave to test N/A gating):
+# ros2 launch circular_wave_sim circular_wave_live.launch.py headless:=true task_mode:=line_wave
+# ros2 launch circular_wave_sim circular_wave_live.launch.py headless:=true enable_line_wave:=false
 
 # Option 2 (Standalone WebSocket + MJPEG bridges for physical hardware or external nodes):
 ros2 launch ground_control ground_control.launch.py
@@ -159,7 +163,14 @@ npm run preview
 
 > **If the browser tab does not pop open automatically** (for example inside SSH, Docker, or a headless shell), Ctrl+Click or copy-paste **`http://127.0.0.1:5173/`** (for `npm run dev`) or **`http://127.0.0.1:4173/`** (for `npm run preview`) directly into Chrome/Firefox. If port `5173` was already occupied by an older terminal, either free it with `fuser -k 5173/tcp` or open the fallback URL (`http://127.0.0.1:5174/`) printed by Vite.
 
-> **Live-First Mode & Strict `N/A` Telemetry Policy:** Opening the portal boots directly into **`LIVE WS` mode** (`Task 2: Circular Wave`, `sim_circular_x3` profile) so zero synthetic or hardcoded fallback numbers ever appear during live testing—any unreceived ROS telemetry (such as battery voltage, floor origin lock, cycle index, or window fit in Gazebo simulation) strictly displays **`N/A`**. Click **MOCK** in the top bar anytime to switch into the isolated `30 Hz` synthetic simulator with fault injectors.
+> **Live-First Mode & Strict `N/A` Telemetry Policy:** Opening the portal boots directly into **`LIVE WS` mode** (`Task 2: Circular Wave`, `sim_circular_x3` profile) so zero synthetic or hardcoded fallback numbers ever appear during live testing—any unreceived ROS telemetry (such as battery voltage, floor origin lock, cycle index, or window fit in Gazebo simulation) strictly displays **`N/A`**. Whenever a selected formation is inactive or unavailable on the connected ROS stream, 3D and 2D stages explicitly display **`Not Available (N/A)`** rather than plotting mismatched poses. Click **MOCK** in the top bar anytime to switch into the isolated `30 Hz` synthetic simulator with fault injectors.
+
+#### Mode-Switch Lifecycle, Armed-Drone Safety Guard & Session Restart
+
+- **Deterministic `Stop → Flush → Restart` Lifecycle:** Every switch between formations (`Task 1: Line Wave` ↔ `Task 2: Circular Wave`), telemetry sources (`LIVE WS` ↔ `MOCK`), or **`Restart Sim / Reset Session`** executes a centralized atomic sequence that halts the outgoing mission, flushes all `Float32Array` trajectory rings, $Z(t)$ waveform histories, and fault latches, and restarts cleanly into the target state.
+- **Armed-Drone Safety Confirmation (`LIVE WS` Mode):** If any drone is currently **`ARMED`** in `LIVE WS` mode when an operator clicks to switch formations, switch to `MOCK`, or restart the session, a high-visibility **`Warning: Drones Are Currently ARMED`** modal intercepts the click, lists every armed vehicle (e.g., `X3_1, X3_2, X3_3, X3_4`), and offers **`Cancel (Keep Flying)`** (`Esc`, zero flight disruption) or **`Confirm E-Stop & Switch`** (immediately dispatches global `/swarm/emergency_stop` before flushing and restarting). When disarmed or in `MOCK` mode, transitions run directly without modal interruption.
+- **Instant Single-Click `REMOTE E-STOP`:** The top-bar **`REMOTE E-STOP`** button (and `Alt+Shift+X` shortcut) is **never** gated behind any confirmation modal—it always dispatches an immediate emergency motor cut on a single click, exposing a one-click **`Restart Sim / Reset Session`** recovery action afterward.
+- **Full-Screen Blurred Wait-Time Loader:** During active restarts, a full-viewport `backdrop-blur` overlay with a Coral-Red **`Please wait a few seconds...`** alert card locks out duplicate/rapid clicks and displays live step progress (`STOPPING → FLUSHING → RESTARTING`) with a hard watchdog timeout preventing permanent UI lockup.
 
 ### 4. Launch Four-Drone Hardware Stack (Optional Physical Flight)
 

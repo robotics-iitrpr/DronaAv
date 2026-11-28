@@ -14,7 +14,11 @@
 6. [Mathematical Specifications — Kinematics, KPIs & Formation Accuracy](#6-mathematical-specifications--kinematics-kpis--formation-accuracy)
 7. [Pre-Flight Validation Equations & Dry-Run Assertions](#7-pre-flight-validation-equations--dry-run-assertions)
 8. [Runtime Profiles, Topic Templates & JSON Field-Path Mapping](#8-runtime-profiles-topic-templates--json-field-path-mapping)
-9. [Safety Engineering, Watchdogs & Fault Injection](#9-safety-engineering-watchdogs--fault-injection)
+9. [Safety Engineering, Atomic Mode-Switch Controller & Concurrency Hardening](#9-safety-engineering-atomic-mode-switch-controller--concurrency-hardening)
+   - 9.1 [Safety Controls & Watchdogs](#91-safety-controls--watchdogs)
+   - 9.2 [Atomic Transition Controller (`Stop -> Flush -> Restart`)](#92-atomic-transition-controller-stop---flush---restart)
+   - 9.3 [Armed-Drone Safety Interlock Matrix & `TransitionOverlay` Failsafe](#93-armed-drone-safety-interlock-matrix--transitionoverlay-failsafe)
+   - 9.4 [Root-Cause Concurrency, Memory-Safety & Rendering Guards](#94-root-cause-concurrency-memory-safety--rendering-guards)
 10. [Flight Telemetry Recorder & Post-Flight Reporting](#10-flight-telemetry-recorder--post-flight-reporting)
 11. [Visual Design System & Ergonomics Specification](#11-visual-design-system--ergonomics-specification)
 12. [Deployment, Verification & Troubleshooting Runbook](#12-deployment-verification--troubleshooting-runbook)
@@ -213,7 +217,7 @@ A single `960x540` RGB camera frame is $\sim 1.55\text{ MB}$ raw (`>2 MB` if ser
 
 ### 4.4 Standalone Circular Wave Simulation Package (`src/circular_wave_sim`)
 To integrate the Circular Wave simulation stack cleanly onto `feat/swarm-gcs` without git path or `colcon` package-name collisions against other branches, the complete Gazebo X3 simulation and trajectory control suite is packaged inside its own dedicated folder `src/circular_wave_sim/` (`ament_cmake` package `circular_wave_sim`):
-- **`circular_wave_generator` (`circular_motion/circular_structure_generator.py`):** `50 Hz` 5-stage FSM (`WAITING_ODOM -> TAKEOFF -> ALIGN_CIRCLE -> CIRCULAR_WAVE -> LAND -> COMPLETED`), non-crossing minimum-chord circular slot assignment, quintic minimum-jerk takeoff/alignment/landing splines, `250 ms` odometry watchdog, `0.40 m` 3D collision guard, and live handlers for `/swarm/emergency_stop`, `/swarm/arm`, and `/swarm/hover_freeze`. Default 4-drone single-camera parameters match the Web Portal defaults (`R = 0.60 m` for `N = 4`, `R >= 0.80 m` for `N != 4`, `z_base = 1.30 m`, `A = 0.30 m`, `T_rot = 12.0 s`, `T_wave = 6.0 s`, `HFOV = 70°`).
+- **`circular_wave_generator` (`circular_motion/circular_structure_generator.py`):** `50 Hz` dual-formation FSM supporting both **Task 2 (`WAITING_ODOM -> TAKEOFF -> ALIGN_CIRCLE -> CIRCULAR_WAVE -> LAND -> COMPLETED`)** and **Task 1 (`WAITING_ODOM -> TAKEOFF -> ALIGN_LINE -> LINE_WAVE -> LAND -> COMPLETED`)** with live `/swarm/set_task` (`std_msgs/msg/String`) switching, exact $O(N^3)$ Kuhn-Munkres non-crossing collinear slot assignment (`line_spacing = 0.50 m` default for `N = 4`), non-crossing minimum-chord circular slot assignment (`R = 0.60 m` for `N = 4`, `R >= 0.80 m` for `N != 4`), zero-endpoint vertical clearance lanes (`16*tau^2*(1-tau)^2`) during convergence, `250 ms` odometry watchdog, `0.40 m` 3D collision guard, and live handlers for `/swarm/emergency_stop`, `/swarm/arm`, `/swarm/reset`, and `/swarm/hover_freeze`.Passing `enable_line_wave:=false` disables Task 1 switching on the ROS node to allow deterministic testing of the frontend `Task 1: Line Wave — Not Available (N/A)` interlock.
 - **`pluto_cascaded_rc_controller` & `px4_rpyt_bridge`:** `50 Hz` cascaded Position PI + Velocity PID + nonlinear 3D thrust-vectoring controller aligned with `pluto_trajectory_controller` (`5.0 us/deg`, `+-20°`, `AUX4 = 1500/1200`, `is_auto_pilot_on = False`) publishing `1000–2000 us` MagisV2 RC PWM on `/X3_1..N/magis_rc` and `/d1..dN_drone_command` alongside PX4 NED attitude/thrust setpoints, while `x3_swarm_gazebo_controller` bridges `/X3_i/enable` directly to Gazebo's `MulticopterVelocityControl` plugin so Remote E-Stop and Global/Per-Drone Disarm cut simulated rotors immediately.
 - **`aruco_odometry_bridge`:** Single centered `10 ft` (`3.048 m`) overhead ArUco `solvePnPGeneric` + LM localizer (`/X3_1..N/vision/odom`, `/d1..dN_odom`, `/overhead_camera/aruco_debug`) in 4-drone mode (automatically switching to dual cameras when `num_drones != 4`).
 - **Live Telemetry vs. `N/A` Contract:** In live Gazebo runs, `/X3_i/odometry`, `/X3_i/target_pose`, `/X3_i/cmd_vel`, `/X3_i/magis_rc`, `/swarm/state`, and `/overhead_camera/image` stream live into the Web Portal (`LIVE WS` mode), while unsimulated sensors (`Battery: N/A`, `Origin ID 100: N/A`, `Cycle N/A`, `Win N/A`) strictly display `N/A` with zero synthetic fallback values.
@@ -231,19 +235,19 @@ web_portal/src/
 │   ├── profiles.ts             # Built-in presets (Gazebo X3, ArUco, Pluto HW, Custom)
 │   └── topicConfig.ts          # Template resolver, dot-path extractor, localStorage I/O
 ├── services/                   # LAYER 2: I/O, Simulation & Persistence
-│   ├── wsClient.ts             # Auto-reconnecting WS client + Promise ACK correlation
+│   ├── wsClient.ts             # Socket-identity guarded WS client, initial-sync barrier & ACK map
 │   ├── topicAdapter.ts         # Maps raw ROS JSON -> telemetryBuffer via fieldPaths
-│   ├── mockSimulator.ts        # 30 Hz closed-loop Line & Circular simulator + faults
+│   ├── mockSimulator.ts        # 30 Hz closed-loop Line & Circular simulator + clean restart reset
 │   └── flightRecorder.ts       # 10 Hz flight logger, CSV builder & JSON event exporter
-├── store/                      # LAYER 3: Decoupled High/Low-Rate State & Math
-│   ├── telemetryBuffer.ts      # Mutable 30-50 Hz poses, 140-pt trails & 360-pt Z(t) ring
-│   ├── analytics.ts            # Drift, pairwise d_ij, FOV, accuracy & pre-flight dry-run
-│   └── swarmStore.ts           # 10 Hz throttled Zustand React store & edge-latched alerts
+├── store/                      # LAYER 3: Decoupled High/Low-Rate State, Transition FSM & Math
+│   ├── telemetryBuffer.ts      # NaN-guarded 30-50 Hz poses, 140-pt trails, 360-pt Z(t) & mean-Z helper
+│   ├── analytics.ts            # Drift, pairwise d_ij, PCA mode-availability gate & pre-flight dry-run
+│   └── swarmStore.ts           # 10 Hz Zustand store, Armed-Drone Guard & Stop->Flush->Restart controller
 └── components/                 # LAYER 4: Pure Presentation (ZERO hardcoded ROS topics)
-    ├── layout/                 # AppShell, TopCommandBar, MissionControlStrip
+    ├── layout/                 # AppShell, TopCommandBar, MissionControlStrip, TransitionOverlay
     ├── visualization/          # VizStage, Arena3D (R3F), Line2DView, Circle2DView
     ├── camera/                 # CameraPanel (Live MJPEG + Mock Overhead ArUco Canvas)
-    ├── safety/                 # SwarmHealthPanel, EventConsole
+    ├── safety/                 # SwarmHealthPanel, EventConsole, ArmedDroneGuardModal
     ├── fleet/                  # DroneFleetSection (Adaptive Cards <=4 / Table 5..10)
     ├── preflight/              # PreFlightValidatorModal
     └── drawers/                # ConfigMapperDrawer, AllTopicsInspectorDrawer, PostFlightSummaryModal
@@ -292,6 +296,18 @@ For drone index $i \in \{0, 1, \dots, N-1\}$ with angular wave rate $\omega_{\te
   - **Mean & Max Radial Error:** $\frac{1}{N}\sum_i |\sqrt{x_i^2 + y_i^2} - R|$ and $\max_i |\sqrt{x_i^2 + y_i^2} - R|$.
   - **Angular Spacing Error:** Sorting polar angles $\alpha_{(0)} \le \dots \le \alpha_{(N-1)} \in [0, 2\pi)$, $\max_k \left|\Delta \alpha_{(k)}^\circ - \frac{360^\circ}{N}\right|$.
   - **Wave Phase Sync Percentage:** $\operatorname{clamp}_{0..100}\!\left(1 - \frac{\frac{1}{N}\sum_i |z_i - z_i^*|}{\max(0.06,\, A)}\right) \times 100\%$.
+
+### 6.4 Overhead Frustum Mean-Altitude Cross-Section & PCA Mode-Availability Gating
+
+1. **Formation Mean-Altitude Frustum Slice (`Arena3D.tsx` & `Circle2DView.tsx`):**
+   While pre-flight validation conservatively checks worst-case FOV clearance at the wave crest $z_{\text{crest}} = z_{\text{base}} + A$, rendering the 3D/2D camera FOV cross-section rectangle at $z_{\text{crest}}$ visually floats the square above the swarm. Instead, `telemetryBuffer.computeMeanFormationZ` computes the live formation mean altitude $\bar{z} = \frac{1}{K}\sum_{k=1}^K z_k^*$ (which equals $z_{\text{base}}$ identically across balanced traveling waves $\sum_{k=0}^{N-1}\sin(\omega t - 2\pi k/N) = 0$) and slices the overhead pyramid at $z = \bar{z}$:
+   $$\text{halfX}(\bar{z}) = (H_{\text{ceiling}} - \bar{z})\tan\!\left(\frac{\text{HFOV}}{2}\right), \qquad \text{halfY}(\bar{z}) = 0.82\,\text{halfX}(\bar{z})$$
+   anchoring all four rectangle vertices directly onto the pyramid edges right through the swarm's vertical center.
+
+2. **Rotation-Invariant 2D PCA Mode-Availability Detector (`analytics.ts`):**
+   In `LIVE WS` mode, `evaluateSwarmTelemetry` prevents rendering circular telemetry as a "broken circle" in Line Wave (or collinear telemetry in Circular Wave) by combining `/swarm/state` mode tags (`LINE_*` / `ALIGN_LINE` vs. `CIRCULAR_*` / `ALIGN_CIRCLE`) with the 2D horizontal covariance eigenvalues $\lambda_{\max} \ge \lambda_{\min} \ge 0$ of received $(x_i^*, y_i^*)$ setpoints:
+   $$d_{\perp,\text{RMS}} = \sqrt{\lambda_{\min}}$$
+   Any collinear line along any azimuth has $d_{\perp,\text{RMS}} = 0$, whereas a circular orbit of radius $R$ has $d_{\perp,\text{RMS}} = R/\sqrt{2} \gg 0.11\text{ m}$. Whenever `sourceMode === 'live'` and the selected UI mode is disconnected, unstreamed, or incompatible with the active ROS stream, `kpis.modeAvailable` becomes `false`, suppressing 3D/2D drone/curve primitives, displaying an explicit **`Not Available (N/A)`** studio card, and setting mode KPIs to `N/A`.
 
 ---
 
@@ -347,11 +363,13 @@ Before arming, `runPreFlightValidation` (`src/store/analytics.ts`) evaluates **f
 
 ---
 
-## 9. Safety Engineering, Watchdogs & Fault Injection
+## 9. Safety Engineering, Atomic Mode-Switch Controller & Concurrency Hardening
+
+### 9.1 Safety Controls & Watchdogs
 
 1. **Remote E-Stop (`REMOTE E-STOP` button + `Alt+Shift+X`):**
-   - Single-click immediate dispatch to the configured `estop` endpoint (default `/swarm/emergency_stop`, `std_msgs/msg/Empty`).
-   - Displays a top-level confirmation banner upon receiving `publish_result` ACK or a high-contrast error banner if disconnected or un-allowlisted.
+   - Single-click immediate dispatch to the configured `estop` endpoint (default `/swarm/emergency_stop`, `std_msgs/msg/Empty`) — **never** blocked behind any confirmation modal or transition lock.
+   - Displays a top-level confirmation banner upon receiving `publish_result` ACK (including a one-click **`Restart Sim / Reset Session`** recovery button) or a high-contrast error banner if disconnected or un-allowlisted.
    - Keyboard shortcut uses `Alt+Shift+X` so typing inside parameter inputs or search boxes can never accidentally trigger motor kill.
 2. **2-Step Guarded Arming & Per-Drone Disarm:**
    - Global `ARM SWARM` / `DISARM` requires a second confirmation click within `3.0 s`.
@@ -364,6 +382,77 @@ Before arming, `runPreFlightValidation` (`src/store/analytics.ts`) evaluates **f
    - **Inject Drift Spike:** Applies a `~25 cm` 3D disturbance gust on Drone 2 for `5.5 s`.
    - **Trigger Proximity Breach:** Brings Drone 1 and Drone 2 within `~0.24 m` ($< 0.40\text{ m}$ $d_{\text{safe}}$) for `5.5 s`, activating the 3D/2D flashing coral separation beam.
    - **Simulate Loc Loss:** Suppresses odometry on the last drone (`Drone N`) for `5.0 s`, demonstrating the `250 ms` watchdog and overhead camera `DROPOUT` indicator.
+
+### 9.2 Atomic Transition Controller (`Stop -> Flush -> Restart`)
+
+All mode switches (`Task 1: Line Wave` $\leftrightarrow$ `Task 2: Circular Wave`), transport switches (`LIVE WS` $\leftrightarrow$ `MOCK`), and manual session resets (`Restart Sim / Reset Session`) route through `interceptOrRunTransition` and `runAtomicTransition` inside `swarmStore.ts`. While `transitionState.active === true`, duplicate/rapid clicks are rejected at both the store entry guard and UI `disabled` / `pointer-events-auto` backdrop layers.
+
+```text
+  [Operator Clicks Mode Switch / Source Switch / Restart Session]
+                                 |
+                                 v
+        +-------------------------------------------------+
+        | Is transitionState.active OR safetyGuard.open?  |--- YES ---> [Ignore Duplicate Click]
+        +------------------------+------------------------+
+                                 | NO
+                                 v
+        +-------------------------------------------------+
+        | sourceMode == 'live' AND any drone ARMED?       |
+        +-----------+-------------------------+-----------+
+                    | YES                     | NO (Mock or Disarmed)
+                    v                         |
+   +----------------------------------+       |
+   | ArmedDroneGuardModal Opens       |       |
+   | "Warning: Drones Are ARMED"      |       |
+   +-----+----------------------+-----+       |
+  Cancel |                      | Confirm E-Stop & Switch
+  (Esc)  v                      v             |
+  [Abort: Zero Disruption]   (confirmed=true) |
+                                \             /
+                                 v           v
+   =====================================================================
+   TransitionOverlay Active (Full-Screen Blur + Red "Please wait..." Card)
+   =====================================================================
+   STEP 1: STOPPING (~340 ms)
+     - Mock outgoing : mockSimulator.executeMockCommand('estop') + stop()
+     - Live outgoing : dispatch allowlisted /swarm/emergency_stop (750 ms cap);
+                       close & detach wsClient if leaving Live or restarting
+                                 |
+                                 v
+   STEP 2: FLUSHING (~340 ms, ingestSuspended = true)
+     - Clear alertLatch sets, flight timer anchor & transient banners
+     - telemetryBuffer.resetAllForCleanSession(drones): wipes actual/target
+       poses, 140-pt Float32Array trail rings, 360-pt Z(t) history & rates
+                                 |
+                                 v
+   STEP 3: RESTARTING (settle to >=1.70 s, hard failsafe <=3.9 s)
+     - Mock incoming : mockSimulator.resetForCleanRestart(nextMode) + start()
+     - Live incoming : wsClient.start() + waitForInitialSync(950 ms);
+                       publish /swarm/set_task ({data: nextMode}) + /swarm/reset
+                                 |
+                                 v
+             [Fade Out TransitionOverlay -> IDLE (Controls Unlocked)]
+```
+
+### 9.3 Armed-Drone Safety Interlock Matrix & `TransitionOverlay` Failsafe
+
+| Current Source | Fleet Armed State | User Action | Safety Modal Triggered? | E-Stop Dispatched? | Blurred Wait Loader? |
+|---|---|---|---|---|---|
+| `LIVE WS` | $\ge 1$ Drone `ARMED` | Switch `Line Wave` $\leftrightarrow$ `Circular Wave` | **YES** (`ArmedDroneGuardModal`) | Only after `Confirm E-Stop & Switch` | **YES** (`1.7 s` settle) |
+| `LIVE WS` | $\ge 1$ Drone `ARMED` | Switch `LIVE WS` $\to$ `MOCK` | **YES** (`ArmedDroneGuardModal`) | Only after `Confirm E-Stop & Switch` | **YES** (`1.7 s` settle) |
+| `LIVE WS` | $\ge 1$ Drone `ARMED` | Click `Restart Sim / Reset Session` | **YES** (`ArmedDroneGuardModal`) | Only after `Confirm E-Stop & Switch` | **YES** (`1.7 s` settle) |
+| `LIVE WS` | All Disarmed / `N/A` | Formation / Source / Session Switch | No | On live formation switch if publishable | **YES** (`1.7 s` settle) |
+| `MOCK` | Any | Formation / Source / Session Switch | No | Internal mock E-Stop + full reset | **YES** (`1.7 s` settle) |
+| Either | Any | Click **`REMOTE E-STOP`** (`Alt+Shift+X`) | **NEVER** (Instant 1-Click) | **IMMEDIATE** (`<5 ms` dispatch) | No (Immediate Banner) |
+
+- **Dual-Layer Deadlock Prevention:** `runAtomicTransition` wraps all async steps in `try ... finally` backed by a `3.9 s` store timer (`failsafeTimer`), while `TransitionOverlay.tsx` runs an independent `4.2 s` React `useEffect` watchdog calling `forceClearTransitionOverlay()`. Even if a WebSocket or network promise stalls, the UI is guaranteed to unlock cleanly.
+
+### 9.4 Root-Cause Concurrency, Memory-Safety & Rendering Guards
+
+1. **WebSocket Socket-Identity &Epoch Isolation (`wsClient.ts`, `swarmStore.ts`):** `closeSocketOnly()` nulls `this.ws` and detaches `onopen`/`onmessage`/`onerror`/`onclose` prior to `.close()`, while every socket handler checks `this.ws === socket && this.enabled` and async `/health` fetches verify `reqEpoch === sessionEpoch` before mutating state.
+2. **Mock Simulator Initial-Mode & Fault Reset (`mockSimulator.ts`):** `MockSwarmSimulator` initializes directly with `state.activeMode` and exposes `resetForCleanRestart(mode, config, params)` to zero all fault timers (`driftSpikeUntilMs`, `proximityBreachUntilMs`, `locLossUntilMs`), phase accumulators, and velocities prior to restart.
+3. **Ingestion Barrier & Ring-Buffer Sanitization (`telemetryBuffer.ts`):** Setting `ingestSuspended = true` during `STEP 2: FLUSHING` prevents in-flight packets from repopulating buffers mid-wipe, preventing false post-switch drift or proximity alerts. `updateOdometry` and `updateTargetPose` reject any non-finite (`NaN`/`Infinity`) coordinates before touching `Float32Array` buffers.
+4. **Canvas & WebGL Lifecycle Guards (`Arena3D.tsx`, `Line2DView.tsx`, `Circle2DView.tsx`):** Both 2D `<canvas>` loops guard rescheduling behind a `disposed` closure flag cleared on unmount; `LiveDroneActor3D` resets `BufferGeometry.setDrawRange(0, 0)` whenever trails empty; and Drei `<Html>` labels unmount whenever any modal, drawer, `ArmedDroneGuardModal`, or `TransitionOverlay` is open.
 
 ---
 

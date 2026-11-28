@@ -29,6 +29,7 @@ export class RosWebSocketClient {
   private ws: WebSocket | null = null;
   private url = 'ws://127.0.0.1:8765';
   private enabled = false;
+  private hasReceivedInitialTopics = false;
   private reconnectDelayMs = 600;
   private reconnectTimer: number | null = null;
   private rateTimer: number | null = null;
@@ -36,6 +37,7 @@ export class RosWebSocketClient {
   private seqCounter = 1;
   private pendingById: Map<string, PendingRequest> = new Map();
   private pendingUnkeyed: PendingRequest[] = [];
+  private syncWaiters: Array<(synced: boolean) => void> = [];
   private callbacks: WsClientCallbacks;
 
   constructor(callbacks: WsClientCallbacks) {
@@ -45,6 +47,7 @@ export class RosWebSocketClient {
   public start(url: string): void {
     this.url = url.trim();
     this.enabled = true;
+    this.hasReceivedInitialTopics = false;
     this.clearReconnectTimer();
     this.closeSocketOnly();
     this.openConnection();
@@ -53,8 +56,10 @@ export class RosWebSocketClient {
 
   public stop(): void {
     this.enabled = false;
+    this.hasReceivedInitialTopics = false;
     this.clearReconnectTimer();
     this.closeSocketOnly();
+    this.resolveAllSyncWaiters(false);
     if (this.rateTimer !== null) {
       window.clearInterval(this.rateTimer);
       this.rateTimer = null;
@@ -68,9 +73,43 @@ export class RosWebSocketClient {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
+  /**
+   * Resolves true once the active WebSocket connection receives its initial `op: "topics"` directory,
+   * or resolves false safely after `timeoutMs` so transition overlays never block indefinitely.
+   */
+  public waitForInitialSync(timeoutMs = 950): Promise<boolean> {
+    if (!this.enabled) return Promise.resolve(false);
+    if (this.isConnected() && this.hasReceivedInitialTopics) {
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        const idx = this.syncWaiters.indexOf(done);
+        if (idx >= 0) {
+          this.syncWaiters.splice(idx, 1);
+        }
+        resolve(ok);
+      };
+      const timer = window.setTimeout(() => done(this.isConnected()), timeoutMs);
+      this.syncWaiters.push(done);
+    });
+  }
+
+  private resolveAllSyncWaiters(ok: boolean): void {
+    const waiters = this.syncWaiters.splice(0, this.syncWaiters.length);
+    for (const w of waiters) {
+      w(ok);
+    }
+  }
+
   private ensureRateMeter(): void {
     if (this.rateTimer !== null) return;
     this.rateTimer = window.setInterval(() => {
+      if (!this.enabled) return;
       const now = performance.now();
       const cutoff = now - 1000;
       while (this.rxTimestamps.length > 0 && this.rxTimestamps[0] < cutoff) {
@@ -89,16 +128,17 @@ export class RosWebSocketClient {
 
   private closeSocketOnly(): void {
     if (this.ws !== null) {
-      this.ws.onopen = null;
-      this.ws.onmessage = null;
-      this.ws.onerror = null;
-      this.ws.onclose = null;
-      try {
-        this.ws.close();
-      } catch {
-        // Ignore close errors
-      }
+      const stale = this.ws;
       this.ws = null;
+      stale.onopen = null;
+      stale.onmessage = null;
+      stale.onerror = null;
+      stale.onclose = null;
+      try {
+        stale.close();
+      } catch {
+        // Ignore close errors on already-closing sockets
+      }
     }
     this.flushPendingWithError('WebSocket connection closed');
   }
@@ -123,18 +163,20 @@ export class RosWebSocketClient {
       this.ws = socket;
 
       socket.onopen = () => {
+        if (this.ws !== socket || !this.enabled) return;
         this.reconnectDelayMs = 600;
         this.callbacks.onStatusChange(true, false);
       };
 
       socket.onmessage = (evt: MessageEvent) => {
+        if (this.ws !== socket || !this.enabled) return;
         if (typeof evt.data !== 'string') return;
         this.rxTimestamps.push(performance.now());
         try {
           const parsed = JSON.parse(evt.data) as WsIncomingEnvelope;
           this.handleParsedEnvelope(parsed);
         } catch {
-          // Ignore malformed frame
+          // Ignore malformed JSON frames
         }
       };
 
@@ -143,7 +185,9 @@ export class RosWebSocketClient {
       };
 
       socket.onclose = () => {
+        if (this.ws !== socket) return;
         this.ws = null;
+        this.hasReceivedInitialTopics = false;
         this.flushPendingWithError('Disconnected from ROS 2 WebSocket bridge');
         if (!this.enabled) {
           this.callbacks.onStatusChange(false, false);
@@ -157,6 +201,7 @@ export class RosWebSocketClient {
         }, delay);
       };
     } catch {
+      if (!this.enabled) return;
       this.callbacks.onStatusChange(false, true);
       this.reconnectTimer = window.setTimeout(() => {
         this.openConnection();
@@ -165,12 +210,15 @@ export class RosWebSocketClient {
   }
 
   private handleParsedEnvelope(envelope: WsIncomingEnvelope): void {
+    if (!this.enabled) return;
     switch (envelope.op) {
       case 'topics':
+        this.hasReceivedInitialTopics = true;
         this.callbacks.onTopicsUpdate(
           envelope.topics ?? [],
           envelope.services ?? []
         );
+        this.resolveAllSyncWaiters(true);
         break;
       case 'message':
         this.callbacks.onMessage(envelope);
@@ -231,7 +279,6 @@ export class RosWebSocketClient {
       window.clearTimeout(req.timer);
       return req;
     }
-    // Fallback if server was legacy without id echo
     if (targetHint) {
       for (const [k, req] of this.pendingById.entries()) {
         if (req.target === targetHint) {
@@ -251,9 +298,29 @@ export class RosWebSocketClient {
     return null;
   }
 
+  public dispatchRawPublish(
+    topic: string,
+    interfaceType: string,
+    payload: Record<string, unknown>,
+    timeoutMs = 1200
+  ): Promise<CommandDispatchResult> {
+    return this.dispatchCommand(
+      {
+        label: topic,
+        transport: 'topic',
+        targetTemplate: topic,
+        interfaceType,
+        payload,
+      },
+      topic,
+      timeoutMs
+    );
+  }
+
   public dispatchCommand(
     binding: CommandBinding,
-    resolvedTarget: string
+    resolvedTarget: string,
+    timeoutMs = 2600
   ): Promise<CommandDispatchResult> {
     if (!this.isConnected() || !this.ws) {
       return Promise.resolve({
@@ -272,7 +339,7 @@ export class RosWebSocketClient {
           target: resolvedTarget,
           message: `Timed out awaiting ACK from ${resolvedTarget}`,
         });
-      }, 2600);
+      }, timeoutMs);
 
       this.pendingById.set(reqId, {
         target: resolvedTarget,
@@ -299,13 +366,13 @@ export class RosWebSocketClient {
 
       try {
         this.ws!.send(JSON.stringify(wirePayload));
-      } catch (err) {
-        this.pendingById.delete(reqId);
+      } catch {
         window.clearTimeout(timer);
+        this.pendingById.delete(reqId);
         resolve({
           ok: false,
           target: resolvedTarget,
-          message: `Socket send failed: ${String(err)}`,
+          message: `Failed sending request to ${resolvedTarget}`,
         });
       }
     });
