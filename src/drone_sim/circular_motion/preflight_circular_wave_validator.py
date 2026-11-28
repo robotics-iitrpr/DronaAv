@@ -4,8 +4,9 @@ Offline Pre-Flight Validator for Scalable Multi-UAV Circular Rotating Wave.
 
 Simulates the N-drone circular rotating wave trajectory analytically using NumPy,
 asserts minimum 3D pairwise separation (>= 0.40 m), velocity, acceleration, and
-10 ft (3.05 m) ceiling camera frustum limits, prints a structured pass/fail
-report, and saves a 3D trajectory validation plot (circular_wave_validation.png).
+10 ft (3.05 m) ceiling camera frustum limits (strict single-camera 4:3 frustum
+at R=0.60 m for N=4; dual-camera frustum at R>=0.80 m for N!=4), prints a
+structured pass/fail report, and saves circular_wave_validation.png.
 """
 
 import argparse
@@ -25,7 +26,7 @@ class ScalableCircularWaveValidator:
     def __init__(
         self,
         num_drones: int = 4,
-        radius: float = 0.80,
+        radius: float = 0.0,
         z_base: float = 1.30,
         amplitude: float = 0.30,
         t_rot: float = 12.0,
@@ -34,14 +35,18 @@ class ScalableCircularWaveValidator:
         v_max: float = 1.50,
         a_max: float = 2.00,
         ceiling_height: float = 3.05,
-        camera_hfov_deg: float = 65.0,
+        camera_hfov_deg: float = 70.0,
+        camera_offset_x: float = 0.30,
     ) -> None:
         self.num_drones = num_drones
-        self.radius = (
-            max(0.80, (num_drones * 0.45) / (2.0 * math.pi))
-            if radius <= 0.0
-            else radius
-        )
+        if radius <= 0.0:
+            self.radius = (
+                0.60
+                if num_drones == 4
+                else max(0.80, (num_drones * 0.45) / (2.0 * math.pi))
+            )
+        else:
+            self.radius = radius
         self.z_base = z_base
         self.amplitude = amplitude
         self.t_rot = t_rot
@@ -53,6 +58,7 @@ class ScalableCircularWaveValidator:
         self.a_max = a_max
         self.ceiling_height = ceiling_height
         self.camera_hfov_deg = camera_hfov_deg
+        self.camera_offset_x = 0.0 if num_drones == 4 else abs(camera_offset_x)
         self.delta_phi = (2.0 * math.pi) / float(num_drones)
 
     def compute_trajectories(
@@ -125,8 +131,9 @@ class ScalableCircularWaveValidator:
                 zorder=5,
             )
 
+        cam_tag = 'Single-Cam' if self.num_drones == 4 else 'Dual-Cam'
         ax3d.set_title(
-            f'{self.num_drones}-Drone Circular Rotating Wave (R={self.radius:.2f}m, A={self.amplitude:.2f}m)'
+            f'{self.num_drones}-Drone Circular Wave ({cam_tag}, R={self.radius:.2f}m, A={self.amplitude:.2f}m)'
         )
         ax3d.set_xlabel('X [m]')
         ax3d.set_ylabel('Y [m]')
@@ -167,19 +174,23 @@ class ScalableCircularWaveValidator:
         t, positions, velocities, accelerations = self.compute_trajectories()
 
         # 1. Pairwise Minimum 3D Euclidean Separation
-        pair_curves = []
-        min_dist = float('inf')
-        closest_pair = (0, 1)
-        for i in range(self.num_drones):
-            for j in range(i + 1, self.num_drones):
-                dists = np.linalg.norm(positions[i] - positions[j], axis=1)
-                pair_curves.append(dists)
-                cur_min = float(np.min(dists))
-                if cur_min < min_dist:
-                    min_dist = cur_min
-                    closest_pair = (i + 1, j + 1)
-
-        min_pair_curve = np.min(np.vstack(pair_curves), axis=0)
+        if self.num_drones >= 2:
+            pair_curves = []
+            min_dist = float('inf')
+            closest_pair = (1, 2)
+            for i in range(self.num_drones):
+                for j in range(i + 1, self.num_drones):
+                    dists = np.linalg.norm(positions[i] - positions[j], axis=1)
+                    pair_curves.append(dists)
+                    cur_min = float(np.min(dists))
+                    if cur_min < min_dist:
+                        min_dist = cur_min
+                        closest_pair = (i + 1, j + 1)
+            min_pair_curve = np.min(np.vstack(pair_curves), axis=0)
+        else:
+            min_dist = float('inf')
+            closest_pair = (1, 1)
+            min_pair_curve = np.full_like(t, self.d_safe * 2.0)
 
         # 2. Velocity & Acceleration Bounds
         vel_mags = np.linalg.norm(velocities, axis=2)
@@ -190,13 +201,16 @@ class ScalableCircularWaveValidator:
         # 3. Vertical Geofence & 10 ft Ceiling Camera Frustum Check
         z_min = float(np.min(positions[:, :, 2]))
         z_max = float(np.max(positions[:, :, 2]))
-        frustum_radius = (self.ceiling_height - z_max) * math.tan(
-            math.radians(self.camera_hfov_deg * 0.5)
-        )
+        half_fov_rad = math.radians(self.camera_hfov_deg * 0.5)
+        clearance = self.ceiling_height - z_max
+        wide_half_span = clearance * math.tan(half_fov_rad)
+        narrow_half_span = clearance * (0.75 * math.tan(half_fov_rad)) + self.camera_offset_x
+        frustum_radius = min(wide_half_span, narrow_half_span)
+        cam_mode = 'Single-Camera' if self.num_drones == 4 else 'Dual-Camera'
 
         print('\n================ PRE-FLIGHT VALIDATION REPORT ================')
         print(
-            f'Configuration : N={self.num_drones} drones | R={self.radius:.2f} m | '
+            f'Configuration : N={self.num_drones} drones ({cam_mode}) | R={self.radius:.2f} m | '
             f'z_base={self.z_base:.2f} m | A={self.amplitude:.2f} m | '
             f'T_rot={self.t_rot:.1f} s | T_wave={self.t_wave:.1f} s'
         )
@@ -225,7 +239,7 @@ class ScalableCircularWaveValidator:
         arena_ok = (0.30 < z_min) and (z_max < self.ceiling_height) and (self.radius <= frustum_radius)
         print(
             f'4. Arena & FOV Check   : Z in [{z_min:.2f}, {z_max:.2f}] m (Ceiling={self.ceiling_height:.2f} m), '
-            f'Frustum R_max={frustum_radius:.2f} m -> {"PASSED" if arena_ok else "FAILED"}'
+            f'{cam_mode} Frustum R_max={frustum_radius:.2f} m -> {"PASSED" if arena_ok else "FAILED"}'
         )
         assert arena_ok, 'Vertical geofence or overhead camera frustum violation'
 
@@ -240,10 +254,12 @@ class ScalableCircularWaveValidator:
 
 def _default_output_plot() -> Path:
     script_path = Path(__file__).resolve()
+    if script_path.parent.name == 'circular_motion':
+        return script_path.parent / 'circular_wave_validation.png'
     for parent in script_path.parents:
-        candidate_dir = parent / 'src' / 'drone_sim' / 'circular_motion'
-        if candidate_dir.is_dir():
-            return candidate_dir / 'circular_wave_validation.png'
+        for pkg in ('circular_wave_sim', 'drone_sim'):
+            if (parent / 'src' / pkg / 'CMakeLists.txt').is_file():
+                return parent / 'src' / pkg / 'circular_motion' / 'circular_wave_validation.png'
     return script_path.parent / 'circular_wave_validation.png'
 
 
@@ -251,7 +267,7 @@ def main() -> None:
     default_plot = _default_output_plot()
     parser = argparse.ArgumentParser(description='Validate N-drone circular rotating wave kinematics.')
     parser.add_argument('--num-drones', type=int, default=4)
-    parser.add_argument('--radius', type=float, default=0.80)
+    parser.add_argument('--radius', type=float, default=0.0)
     parser.add_argument('--z-base', type=float, default=1.30)
     parser.add_argument('--amplitude', type=float, default=0.30)
     parser.add_argument('--t-rot', type=float, default=12.0)

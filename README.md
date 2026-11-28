@@ -12,7 +12,7 @@ DronaAv/
     └── drone_sim/
         ├── circular_motion/
         │   ├── circular_structure_generator.py     # 50 Hz FSM & decoupled circular wave planner
-        │   ├── aruco_odometry_bridge.py            # Dual-cam anti-flip solvePnPGeneric + HUD + Mock bridge
+        │   ├── aruco_odometry_bridge.py            # Single/dual-cam anti-flip solvePnPGeneric + HUD + Mock bridge
         │   ├── pluto_cascaded_rc_controller.py     # 2-stage Cascaded PI-PID + 3D thrust vectoring + MagisV2 RC
         │   ├── px4_rpyt_bridge.py                  # ENU/FLU -> PX4 NED/FRD Offboard Attitude Setpoint bridge
         │   ├── preflight_circular_wave_validator.py# Offline kinematic, separation & frustum verifier
@@ -32,7 +32,7 @@ DronaAv/
         │   ├── swarm_world_generator.py            # Dynamic 1..50 drone world, model & bridge generator
         │   └── start_gazebo.sh                     # Orphan-free staggered Gazebo Server -> GUI launcher
         ├── worlds/
-        │   ├── swarm_four.sdf                      # 4-drone arena with dual 10 ft overhead cameras
+        │   ├── swarm_four.sdf                      # 4-drone arena with single centered 10 ft camera (R=0.60m)
         │   └── multicopter_velocity_control.sdf    # Legacy single-drone velocity demo world
         ├── CMakeLists.txt
         └── package.xml
@@ -128,7 +128,7 @@ ros2 run drone_sim circular_wave_generator
 ## 5. Advanced Execution Modes & Hardware Telemetry Inspection
 
 ### A. Pure Vision-Localized Closed-Loop Flight (`localization:=vision`)
-Fly all 4 quadrotors using anti-flip 6-DoF ArUco pose estimates fused from the dual 10 ft overhead Gazebo cameras:
+Fly all 4 quadrotors using anti-flip 6-DoF ArUco pose estimates fused from the single centered 10 ft overhead Gazebo camera in 4-drone mode (dual cameras for N != 4):
 
 ```bash
 # Terminal 1:
@@ -197,7 +197,7 @@ ros2 run drone_sim circular_wave_generator
 | :--- | :--- | :--- |
 | `num_drones` | `4` | Number of quadrotors (`X3_1` .. `X3_N`) |
 | `localization_source` | `'sim'` | `'sim'` (`/<ns>/odometry`) or `'vision'` (`/<ns>/vision/odom`) |
-| `radius` | `0.80` | Circle radius (m); auto-scales via `max(0.80, (N * 0.45) / (2 * pi))` when `<= 0` |
+| `radius` | `0.0` (auto) | `0.60 m` in 4-drone single-camera mode; `max(0.80, (N * 0.45) / (2 * pi))` for `N != 4` |
 | `z_base` | `1.30` | Nominal hover altitude (m) |
 | `amplitude` | `0.30` | Vertical sine wave amplitude (m) (`[1.00 m, 1.60 m]` altitude band) |
 | `t_rot` | `12.0` | Planar orbital revolution period (s) |

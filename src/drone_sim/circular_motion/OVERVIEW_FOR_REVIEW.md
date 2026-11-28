@@ -13,7 +13,8 @@ The runtime pipeline separates **sensing/localization**, **high-level trajectory
 |                    Gazebo Harmonic Physics & Sensors                    |
 |  - 4x Pluto-scaled X3 Quadrotors (X3_1 .. X3_4, 59 g, 16 cm width)      |
 |  - Top-mounted DICT_4X4_50 ArUco Markers (IDs 0 .. 3)                   |
-|  - Dual 10 ft (3.048 m) Overhead Cameras (/overhead_camera[_2]/image)   |
+|  - Single Centered 10 ft (3.048 m) Overhead Cam (/overhead_camera/image)|
+|    for N = 4 (R = 0.60 m); Dual Cameras for N != 4 (R >= 0.80 m)        |
 |  - Native OdometryPublisher (/model/X3_i/odometry @ 50 Hz)              |
 +-------------------+---------------------------------+-------------------+
                     | (ros_gz_bridge)                 | (ros_gz_bridge)
@@ -72,8 +73,8 @@ The runtime pipeline separates **sensing/localization**, **high-level trajectory
 
 ### Resolution Applied
 1. **Uniform Pluto-Scaled Quadrotor Models (`models/X3_1` .. `X3_4`):** Standardized all 4 drones to identical `59 g`, `16 cm` physical parameters with unique `DICT_4X4_50` ArUco markers (`ID 0..3`), local COLLADA meshes, Gazebo Harmonic's `gz-sim-odometry-publisher-system` at `50 Hz`, and `/X3_i/gazebo/command/twist` velocity inputs.
-2. **4-Drone World & Dual Overhead Cameras (`worlds/swarm_four.sdf`):** Spawns all 4 drones (`X3_1`..`X3_4`) in a non-crossing `1.10 m x 1.10 m` square around `(0, 0)` beneath two overlapping `10 ft` (`3.048 m`) ceiling cameras (`x = -0.30 m` and `x = +0.30 m`) sized so the entire `R = 0.80 m` circle remains inside the camera frustum even at the `z = 1.60 m` wave crest.
-3. **Bidirectional Bridge (`config/gz_bridge_swarm.yaml`):** Bridges `/clock`, `/overhead_camera/image`, `/overhead_camera_2/image`, `/X3_i/gazebo/command/twist`, `/X3_i/odometry`, `/X3_i/odom`, and `/X3_i/imu`.
+2. **4-Drone World & Single Centered Overhead Camera (`worlds/swarm_four.sdf`):** Spawns all 4 drones (`X3_1`..`X3_4`) in a non-crossing `0.84 m x 0.84 m` square (`(+-0.42, +-0.42, 0.08)`) around `(0, 0)` beneath a **single centered `10 ft` (`3.048 m`) ceiling camera** (`(0.0, 0.0, 3.048)`) paired with a reduced `R = 0.60 m` 4-drone orbit so all 4 quadrotors stay comfortably inside a single lens frustum (`R_max = 0.76 m`) even at the `z = 1.60 m` wave crest while keeping pairwise separation `>= 0.849 m` (`> 2x d_safe`). For `num_drones != 4`, `swarm_world_generator.py` preserves dual overlapping cameras and `R >= 0.80 m`.
+3. **Bidirectional Bridge (`config/gz_bridge_swarm.yaml`):** Bridges `/clock`, `/overhead_camera/image`, `/X3_i/gazebo/command/twist`, `/X3_i/enable` (for immediate Gazebo `MulticopterVelocityControl` rotor cutoff on Remote E-Stop / Disarm), `/X3_i/odometry`, `/X3_i/odom`, and `/X3_i/imu`.
 4. **Orphan-Free Launcher (`scripts/start_gazebo.sh` & `launch/x3_sim.launch.py`):** Cleans up lingering `gz sim server` / `gz sim gui` processes on start and exit, staggers Server -> GUI startup so Ogre2 cameras initialize cleanly, and supports `num_drones:=N`, `localization:=sim|vision`, `show_hud:=true|false`, and `headless:=true|false`.
 
 ---
@@ -153,9 +154,9 @@ Converts `/<ns>/attitude_thrust_sp` and ENU yaw into PX4's **World NED / Body FR
 - Streams `OffboardControlMode(attitude=True)` and `VehicleAttitudeSetpoint` with `BEST_EFFORT` + `TRANSIENT_LOCAL` QoS and executes `1.5 s` pre-arm streaming before sending `DO_SET_MODE(OFFBOARD)` and `ARM` when `px4_msgs` is sourced, while always mirroring standard ROS 2 topics `/<ns>/px4_ned/attitude_setpoint` and `/<ns>/px4_ned/thrust_z`.
 
 ### 4.5 `preflight_circular_wave_validator.py` — Offline Mathematical Verification
-Simulates `24.0 s` (`2` full orbital revolutions, `4` wave periods) analytically and verifies:
-- Minimum 3D pairwise separation: **`1.131 m`** (`>= 0.40 m` threshold — nearly `3x` safety margin)
-- Peak linear speed: **`0.524 m/s`** (`<= 1.50 m/s` limit)
-- Peak linear acceleration: **`0.395 m/s^2`** (`<= 2.00 m/s^2` limit)
-- Vertical envelope: **`[1.00 m, 1.60 m]`** inside the `3.05 m` ceiling frustum (`R = 0.80 m <= 0.92 m`)
+Simulates `24.0 s` (`2` full orbital revolutions, `4` wave periods) analytically for `N = 4` (`R = 0.60 m`, single-camera mode) and verifies:
+- Minimum 3D pairwise separation: **`0.849 m`** (`>= 0.40 m` threshold — `> 2.1x` safety margin)
+- Peak linear speed: **`0.444 m/s`** (`<= 1.50 m/s` limit)
+- Peak linear acceleration: **`0.367 m/s^2`** (`<= 2.00 m/s^2` limit)
+- Vertical envelope: **`[1.00 m, 1.60 m]`** inside the single centered `3.05 m` ceiling frustum (`R = 0.60 m <= 0.76 m`)
 - Saves `circular_wave_validation.png`.
