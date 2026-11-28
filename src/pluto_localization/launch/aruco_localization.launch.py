@@ -2,6 +2,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -23,12 +24,13 @@ def generate_launch_description():
         executable='aruco_localization',
         name=['aruco_localization_d', LaunchConfiguration('drone_id')],
         output='screen',
+        # ParameterValue forces the declared type, so e.g. north_angle_deg:=0 is read as 0.0
         parameters=[{
-            'drone_id': LaunchConfiguration('drone_id'),
-            'marker_id': LaunchConfiguration('marker_id'),
-            'camera_index': LaunchConfiguration('camera_index'),
-            'calibration_file': LaunchConfiguration('calibration_file'),
-            'north_angle_deg': LaunchConfiguration('north_angle_deg'),
+            'drone_id': ParameterValue(LaunchConfiguration('drone_id'), value_type=int),
+            'marker_id': ParameterValue(LaunchConfiguration('marker_id'), value_type=int),
+            'camera_index': ParameterValue(LaunchConfiguration('camera_index'), value_type=int),
+            'calibration_file': ParameterValue(LaunchConfiguration('calibration_file'), value_type=str),
+            'north_angle_deg': ParameterValue(LaunchConfiguration('north_angle_deg'), value_type=float),
         }],
     )
 
