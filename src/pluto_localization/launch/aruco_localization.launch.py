@@ -15,6 +15,16 @@ def generate_launch_description():
                               description='Outer black square of the ArUco tag, in cm'),
         DeclareLaunchArgument('camera_index', default_value='2',
                               description='OpenCV camera index of the overhead camera'),
+        DeclareLaunchArgument('frame_width', default_value='1280',
+                              description='Fallback camera width (used if NPZ lacks image_size)'),
+        DeclareLaunchArgument('frame_height', default_value='720',
+                              description='Fallback camera height (used if NPZ lacks image_size)'),
+        DeclareLaunchArgument('fps', default_value='30',
+                              description='Camera capture FPS'),
+        DeclareLaunchArgument('image_format', default_value='MJPG',
+                              description='Camera pixel format (e.g. MJPG or YUYV)'),
+        DeclareLaunchArgument('use_calibration_resolution', default_value='true',
+                              description='Prefer resolution saved inside the calibration NPZ'),
         DeclareLaunchArgument('calibration_file', default_value='camera_calibration.npz',
                               description='npz with camera_matrix + dist_coeffs (path or relative to cwd)'),
         DeclareLaunchArgument('camera_device', default_value='/dev/video1',
@@ -25,6 +35,8 @@ def generate_launch_description():
                               description='Apply saved V4L2 controls once at startup'),
         DeclareLaunchArgument('north_angle_deg', default_value='0.0',
                               description='Angle of Magnetic North from the floor +X axis (deg, CCW from above)'),
+        DeclareLaunchArgument('roi_size_px', default_value='360',
+                              description='Kalman-predicted ROI crop size in pixels (<=0 disables ROI)'),
     ]
 
     node = Node(
@@ -51,6 +63,7 @@ def generate_launch_description():
             'restore_camera_settings': ParameterValue(
                 LaunchConfiguration('restore_camera_settings'), value_type=bool),
             'north_angle_deg': ParameterValue(LaunchConfiguration('north_angle_deg'), value_type=float),
+            'roi_size_px': ParameterValue(LaunchConfiguration('roi_size_px'), value_type=int),
         }],
     )
 
