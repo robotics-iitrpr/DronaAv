@@ -59,7 +59,7 @@
 
         const WIDTH = 1280;
         const HEIGHT = 720;
-        const FPS = 20;
+        const FPS = 30;
 
         async function startCamera() {
 
@@ -71,7 +71,10 @@
                     video: {
                         width: { ideal: WIDTH },
                         height: { ideal: HEIGHT },
-                        frameRate: { ideal: FPS }
+                        frameRate: { 
+                            ideal: FPS,
+                            max: FPS
+                        }
                     },
                     audio: false
                 });
