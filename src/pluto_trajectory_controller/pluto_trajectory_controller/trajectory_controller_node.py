@@ -74,15 +74,15 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('setpoint_timeout_sec', 1.00)
         self.declare_parameter('arm_warmup_sec', 0.50)
         # +1: rc_roll = 1500 + phi*rc_per_deg (standard RC: roll right = >1500). -1: original mapping.
-        self.declare_parameter('roll_sign', -1.0)
+        self.declare_parameter('roll_sign', 1.0)
         # Heading: keep the yaw the drone had when it was armed (ignores the yaw in the setpoint)
         # Yaw conventions (see README of the camera/world alignment):
         #   yaw_rc_sign: +1 -> rc_yaw = 1500 + kp_yaw*err (negative feedback if a higher rc_yaw raises the reported yaw,
         #                which is what a real flight log showed); -1 -> the original sign.
         #   yaw_sign:    +1 -> reported yaw increases counter-clockwise seen from above (assumed by the maths);
-        #                -1 -> it increases clockwise (compass-like).
+        #                -1 -> it increases clockwise (compass-like, matching MagisV2 SensorMsg.yaw).
         self.declare_parameter('yaw_rc_sign', 1.0)
-        self.declare_parameter('yaw_sign', 1.0)
+        self.declare_parameter('yaw_sign', -1.0)
         self.declare_parameter('hold_yaw_at_arm', True)
         self.declare_parameter('yaw_deadband_deg', 2.0)      # no yaw command inside this error
         self.declare_parameter('max_yaw_rc_delta', 250)      # rc_yaw limited to 1500 +/- this (us)
