@@ -6,15 +6,15 @@ controls:
   backlight_compensation:
     flags: ''
     type: int
-    value: 0
+    value: 1
   brightness:
     flags: ''
     type: int
-    value: 136
+    value: 124
   contrast:
     flags: ''
     type: int
-    value: 38
+    value: 40
   exposure_dynamic_framerate:
     flags: ''
     type: bool
@@ -34,7 +34,7 @@ controls:
   saturation:
     flags: ''
     type: int
-    value: 93
+    value: 134
   sharpness:
     flags: ''
     type: int
@@ -46,5 +46,5 @@ controls:
   white_balance_temperature:
     flags: inactive
     type: int
-    value: 3600
+    value: 4000
 device: /dev/video1

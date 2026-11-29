@@ -10,6 +10,7 @@ The integration is split between the ROS 2 computer-side software and the flight
 For the detailed data paths and control responsibilities, see:
 - [System architecture](docs/system_architecture.md)
 - [Drone communication and control](docs/drone_communication_and_control.md)
+- [Camera calibration and real xyz error check](docs/camera_calibration.md)
 
 ## Repository structure
 
