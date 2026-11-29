@@ -57,13 +57,15 @@ class PlutoTrajectoryController(Node):
         # max_angle_inclination = 200 deci-deg => +/-20.0 deg (1400..1600 us)
         self.declare_parameter('rc_per_deg', 5.0)
         self.declare_parameter('max_angle_deg', 20.0)
-        self.declare_parameter('rc_hover', 1500)
-        self.declare_parameter('k_thrust', 550.0)
+        self.declare_parameter('rc_hover', 1640)
+        self.declare_parameter('k_thrust', 800.0)
         self.declare_parameter('kp_yaw', 4.0)
 
-        # --- AUX channel values ---
-        # Revert AUX1/AUX2 to 1500 (matching key_handling.py); keep AUX3=1000 to turn BARO_MODE OFF
-        self.declare_parameter('rc_aux1', 1500)
+        # --- AUX channel values (MagisV2 Rx_ESP mode: RxConfig.cpp) ---
+        # AUX1=2000 disables HEADFREE (1300-1700) & MAG (900-1300) so RPY stays in drone body frame
+        # (critical when BARO_MODE is OFF because MagisV2 only latches headFreeModeHold when BOXBARO toggles!).
+        # AUX2=1500 keeps DevMode active; AUX3=1000 keeps BARO_MODE OFF (direct thrust).
+        self.declare_parameter('rc_aux1', 2000)
         self.declare_parameter('rc_aux2', 1500)
         self.declare_parameter('rc_aux3', 1000)
         self.declare_parameter('rc_aux4_arm', 1500)
@@ -89,7 +91,7 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('max_yaw_rc_delta', 250)      # rc_yaw limited to 1500 +/- this (us)
         # Limits on the velocity the outer loop may ask for (m/s); <= 0 disables
         self.declare_parameter('max_vel_xy', 0.8)
-        self.declare_parameter('max_vel_z', 0.6)
+        self.declare_parameter('max_vel_z', 1.0)
 
         self.drone_id = int(self.get_parameter('drone_id').value)
         rate_hz = float(self.get_parameter('control_rate_hz').value)
