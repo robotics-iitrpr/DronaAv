@@ -45,11 +45,11 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('control_rate_hz', 50.0)
         self.declare_parameter('mass_kg', 0.058)
 
-        # --- Cascaded PID gains (from Controller_design) ---
-        self.declare_parameter('kp_pos', [1.5, 1.5, 1.8])
-        self.declare_parameter('ki_pos', [0.05, 0.05, 0.10])
-        self.declare_parameter('kp_vel', [2.5, 2.5, 4.0])
-        self.declare_parameter('ki_vel', [0.20, 0.20, 0.35])
+        # --- Cascaded PID gains (from Controller_design; XY softened for camera/FC delay) ---
+        self.declare_parameter('kp_pos', [1.0, 1.0, 1.8])
+        self.declare_parameter('ki_pos', [0.04, 0.04, 0.10])
+        self.declare_parameter('kp_vel', [2.0, 2.0, 4.0])
+        self.declare_parameter('ki_vel', [0.15, 0.15, 0.35])
         self.declare_parameter('kd_vel', [0.0, 0.0, 0.0])
 
         # --- MagisV2 ANGLE mode (BARO_MODE OFF) RC scaling ---
