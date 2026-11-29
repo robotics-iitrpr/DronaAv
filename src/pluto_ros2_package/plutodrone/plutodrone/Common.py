@@ -1,69 +1,43 @@
 import socket
 import errno
-import select
 
 PORT = 23
-CAMERA_PORT = 9060
-CAMERA_IP_ADDRESS = "10.71.72.249"
 
-sock = None
 
 def connectSock(ip_address):
-    global sock
-    sockID = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sockID.setblocking(0)  # Set socket to non-blocking
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(7)
 
-    addr = (ip_address, PORT)
     try:
-        sockID.connect(addr)
-    except socket.error as e:
-        print(e)
-        if e.errno == errno.EINPROGRESS:
-            pass
-        else:
-            print("Cannot connect to Pluto, please try again")
-            exit(0)
-    # Use select to wait for the connection to be established
-    while True:
-        try:
-            _, ready, _ = select.select([], [sockID], [], 7)
-            # print(ready, sockID)
-            if ready:
-                sockID.setblocking(1)  # Set socket back to blocking
-                sock = sockID
-                print("Pluto Connected")
-                return True
-            else:
-                print("Cannot connect to Pluto, please try again7")
-                exit(0)
-        except select.error as e:
-            if e.args[0] == errno.EINTR:
-                continue
-            else:
-                print("Cannot connect to Pluto, please try again4")
-                exit(0)
+        sock.connect((ip_address, PORT))
+        sock.settimeout(None)
+        print(f"Connected to Pluto at {ip_address}:{PORT}")
+        return sock
 
-def writeSock(data):
-    global sock
-    try:
-        data = bytes(data)
-        # print(data)
-        bytes_sent = sock.send(data)
-        socketSyncLock = 1
-        return bytes_sent
     except socket.error as e:
-        print("Error while writing to socket:", e)
+        print(f"Cannot connect to Pluto at {ip_address}:{PORT}: {e}")
+        sock.close()
+        return None
+
+
+def writeSock(sock, data):
+    try:
+        sock.sendall(bytes(data))
+        return len(data)
+
+    except (socket.error, OSError) as e:
+        print(f"Error while writing to socket: {e}")
         return -1
 
-def readSock(count):
+
+def readSock(sock, count):
     try:
         data = sock.recv(count)
-        if data:
-            val = data[0]
-            return val
-        else:
-            return 0  # Connection closed
-    except socket.error as e:
-        print("Error while reading from socket:", e)
-        return -1
-    
+
+        if not data:
+            raise ConnectionError("Pluto disconnected")
+
+        return data
+
+    except (socket.error, OSError) as e:
+        raise ConnectionError(f"Error while reading from Pluto: {e}") from e

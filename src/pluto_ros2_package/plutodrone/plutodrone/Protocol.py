@@ -1,4 +1,4 @@
-from plutodrone.Common import * 
+from plutodrone.Common import writeSock
 
 MSP_FC_VERSION=3
 MSP_RAW_IMU=102
@@ -42,6 +42,13 @@ mag_x = 0.0
 mag_y = 0.0
 mag_z = 0.0
 
+vario = 0
+current = 0
+mah_drawn = 0
+mah_remaining = 0
+battery_soc = 0
+battery_warning = 0
+
 FC_versionMajor = 0
 FC_versionMinor = 0
 FC_versionPatchLevel = 0
@@ -58,9 +65,13 @@ rc_aux2 = 1500
 rc_aux3 = 1500
 rc_aux4 = 1500
 
-class Protocol():
-    inputBuffer = bytearray(1024) # used to store data from packets
-    bufferIndex = 0
+
+class Protocol:
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.inputBuffer = bytearray(1024)
+        self.bufferIndex = 0
 
     def read8(self):
         val = self.inputBuffer[self.bufferIndex] & 0xFF
@@ -85,8 +96,40 @@ class Protocol():
         self.bufferIndex += 1
         return val1 + val2 + val3 + val4
 
+    def read_u16(self):
+        b0 = self.read8()
+        b1 = self.read8()
+        return b0 | (b1 << 8)
+
+
+    def read_s16(self):
+        value = self.read_u16()
+        if value >= 32768:
+            value -= 65536
+        return value
+
+
+    def read_u32(self):
+        b0 = self.read8()
+        b1 = self.read8()
+        b2 = self.read8()
+        b3 = self.read8()
+        return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+
+
+    def read_s32(self):
+        value = self.read_u32()
+        if value >= 2147483648:
+            value -= 4294967296
+        return value
+
     def evaluateCommand(self, command):
-        global roll, pitch, yaw, battery, rssi, acc_x, acc_y, acc_z, gyro_x, gyro_y, gyro_z, mag_x, mag_y, mag_z, alt, rc_aux1, rc_aux2, rc_aux3, rc_aux4, rc_throttle, rc_pitch, rc_yaw, rc_roll
+        global roll, pitch, yaw, battery, rssi
+        global acc_x, acc_y, acc_z, gyro_x, gyro_y, gyro_z
+        global mag_x, mag_y, mag_z, alt, vario
+        global current, mah_drawn, mah_remaining, battery_soc, battery_warning
+        global rc_aux1, rc_aux2, rc_aux3, rc_aux4
+        global rc_throttle, rc_pitch, rc_yaw, rc_roll
         global FC_versionMajor, FC_versionMinor, FC_versionPatchLevel, trim_roll, trim_pitch
     
         if command == MSP_FC_VERSION:
@@ -95,29 +138,38 @@ class Protocol():
             FC_versionPatchLevel = self.read8()
 
         elif command == MSP_RAW_IMU:
-            acc_x = self.read16()
-            acc_y = self.read16()
-            acc_z = self.read16()
+            acc_x = self.read_s16()
+            acc_y = self.read_s16()
+            acc_z = self.read_s16()
 
-            gyro_x = self.read16() / 8
-            gyro_y = self.read16() / 8
-            gyro_z = self.read16() / 8
+            gyro_x = self.read_s16()
+            gyro_y = self.read_s16()
+            gyro_z = self.read_s16()
 
-            mag_x = self.read16() / 3
-            mag_y = self.read16() / 3
-            mag_z = self.read16() / 3
+            mag_x = self.read_s16()
+            mag_y = self.read_s16()
+            mag_z = self.read_s16()
 
         elif command == MSP_ATTITUDE:
-            roll = self.read16() / 10
-            pitch = self.read16() / 10
-            yaw = self.read16()
+            roll = self.read_s16() / 10.0
+            pitch = self.read_s16() / 10.0
+            yaw = self.read_u16()
 
         elif command == MSP_ALTITUDE:
-            alt = (self.read32() / 10) - 0
+            alt = self.read_s32() / 100.0
+            vario = self.read_s16()
             
         elif command == MSP_ANALOG:
-            battery = self.read8() / 10.0
-            rssi = self.read16()
+            battery = self.read_u16() / 1000.0
+
+            current = self.read_u16()
+            mah_drawn = self.read_u16()
+            mah_remaining = self.read_u16()
+
+            battery_soc = self.read8()
+            battery_warning = self.read8()
+
+            rssi = 0
 
         elif command == MSP_ACC_TRIM:
             trim_pitch = self.read16()
@@ -144,7 +196,10 @@ class Protocol():
         return roll, pitch, yaw, battery, rssi, acc_x, acc_y, acc_z, gyro_x, gyro_y, gyro_z, mag_x, mag_y, mag_z, alt, rc_aux1, rc_aux2, rc_aux3, rc_aux4, rc_throttle, rc_pitch, rc_yaw, rc_roll
   
     def sendRequestMSP(self, data):
-        writeSock(data)
+        result = writeSock(self.sock, data)
+
+        if result == -1:
+            raise ConnectionError("Failed to send MSP packet to Pluto")
 
     # def sendMulRequestMSP(self, data, i):
     #     com.writeMulSock(data, i)
