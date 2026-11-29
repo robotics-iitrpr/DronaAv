@@ -28,7 +28,7 @@ The flight commands (`PlutoMsg` on `/dN_drone_command`) come from `pluto_traject
 |---|---|---|
 | `drone_id` | `1` | Namespaces the topics. |
 | `marker_id` | `-1` | ArUco id on the drone. `-1` means "the only marker in view"; if several are visible nothing is published, so set it when more than one marker is in the scene. |
-| `marker_size_cm` | `2.8` | Outer black square. |
+| `marker_size_cm` | `6.5` | Outer black square. |
 | `camera_index` | `1` | OpenCV index of the overhead camera (`/dev/video1`). |
 | `frame_width`, `frame_height` | `1280`, `720` | Fallback resolution used only if the NPZ has no `image_size`. The node exits if the camera delivers something else. |
 | `fps`, `image_format` | `30`, `MJPG` | Must match the format used during calibration. |
