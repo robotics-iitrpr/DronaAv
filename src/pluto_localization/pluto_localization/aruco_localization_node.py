@@ -293,6 +293,8 @@ class ArucoLocalization(Node):
         self.pub_hz = 0.0
         self.cam = None
         self._last_warn = {}
+        self.diag = self._new_diag()
+        self.diag_t = time.time()
 
         # --- ROS interfaces ---
         prefix = f'/d{self.drone_id}'
@@ -331,6 +333,25 @@ class ArucoLocalization(Node):
             self.sp_trail.clear()
             self.actual_trail.clear()
         self.armed_status = armed_now
+
+    @staticmethod
+    def _new_diag():
+        return {'frames': 0, 'no_marker': 0, 'pose_fail': 0, 'reproj': 0, 'jump': 0, 'max_reproj': 0.0}
+
+    def _report_diag(self):
+        """Every 2 s: if many frames gave no usable pose, say why (helps find out why the tag gets lost)."""
+        now = time.time()
+        if now - self.diag_t < 2.0:
+            return
+        d = self.diag
+        bad = d['no_marker'] + d['pose_fail'] + d['reproj'] + d['jump']
+        if d['frames'] and bad > 0.1 * d['frames']:
+            self.get_logger().warn(
+                f"Last {now - self.diag_t:.0f} s: {bad}/{d['frames']} frames gave no pose "
+                f"[no marker seen: {d['no_marker']}, reprojection > {MAX_REPROJ_PX:.0f} px: {d['reproj']} "
+                f"(worst {d['max_reproj']:.1f} px), jump > {MAX_JUMP_CM:.0f} cm: {d['jump']}, pose failed: {d['pose_fail']}]")
+        self.diag = self._new_diag()
+        self.diag_t = now
 
     def _warn_throttled(self, key, text, period=2.0):
         now = time.time()
@@ -430,6 +451,8 @@ class ArucoLocalization(Node):
 
         now = time.time()
         fresh = {}      # marker id -> Track updated by THIS frame
+        rejected = False
+        self.diag['frames'] += 1
 
         if ids is not None:
             for i, marker_id in enumerate(ids.flatten()):
@@ -446,15 +469,22 @@ class ArucoLocalization(Node):
 
                 result = estimate_pose(img_pts, track.R, self.obj_points, self.camera_matrix, self.dist_coeffs)
                 if result is None:
+                    self.diag['pose_fail'] += 1
+                    rejected = True
                     continue
                 rvec, tvec, reproj = result
                 if reproj > MAX_REPROJ_PX:
+                    self.diag['reproj'] += 1
+                    self.diag['max_reproj'] = max(self.diag['max_reproj'], reproj)
+                    rejected = True
                     continue
 
                 raw = tvec.flatten()
                 if (track.t is not None and np.linalg.norm(raw - track.t) > MAX_JUMP_CM
                         and track.rejects < MAX_CONSEC_REJECTS):
                     track.rejects += 1      # implausible single-frame jump (e.g. flipped pose): skip it
+                    self.diag['jump'] += 1
+                    rejected = True
                     continue
                 track.rejects = 0
 
@@ -484,6 +514,10 @@ class ArucoLocalization(Node):
                              'Set the marker_id parameter to the drone\'s marker.')
             else:
                 self._publish_odom(next(iter(fresh.values())), t_frame)
+
+        if not fresh and not rejected:
+            self.diag['no_marker'] += 1
+        self._report_diag()
 
         for mid in list(self.tracks.keys()):
             if now - self.tracks[mid].last_seen > LOST_TIMEOUT_S:
@@ -590,8 +624,39 @@ class ArucoLocalization(Node):
         return canvas
 
     # ------------------------------------------------------------------ drawing
+    def _world_axes_px(self, t_cm):
+        """Pixel positions of the tag centre and of the tips of the world X, Y, Z axes drawn from it."""
+        pl = self.plane
+        length = 5.0 * self.half                      # 2.5 x the marker size (cm)
+        dirs = []
+        for unit in (np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0])):
+            f = self._world_to_floor(unit)
+            dirs.append(f[0] * pl['ex'] + f[1] * pl['ey'] + f[2] * pl['n'])
+        pts = np.array([t_cm] + [np.asarray(t_cm) + length * d for d in dirs], dtype=np.float64).reshape(-1, 1, 3)
+        pr, _ = cv2.projectPoints(pts, np.zeros(3), np.zeros(3), self.camera_matrix, self.dist_coeffs)
+        pr = pr.reshape(-1, 2)
+        return pr[0], pr[1:]
+
+    def _draw_world_axes(self, frame, t_cm):
+        """Real-world axes (the frame published on /dN_odom) drawn on the tag: X red, Y green, Z blue."""
+        if self.plane is None or t_cm[2] <= 1.0:
+            return
+        o_f, tips = self._world_axes_px(t_cm)
+        o = (int(round(o_f[0])), int(round(o_f[1])))
+        for name, tip, col in zip('XYZ', tips, ((0, 0, 255), (0, 255, 0), (255, 80, 0))):
+            p = (int(round(tip[0])), int(round(tip[1])))
+            if math.hypot(p[0] - o[0], p[1] - o[1]) < 12:
+                # axis points (almost) straight at the camera: draw the usual 'out of the screen' symbol
+                cv2.circle(frame, o, 10, col, 3, cv2.LINE_AA)
+                cv2.circle(frame, o, 3, col, -1, cv2.LINE_AA)
+                cv2.putText(frame, name, (o[0] + 14, o[1] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col, 2, cv2.LINE_AA)
+            else:
+                cv2.arrowedLine(frame, o, p, col, 4, cv2.LINE_AA, tipLength=0.22)
+                cv2.putText(frame, name, (p[0] + 8, p[1] + 8), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col, 2, cv2.LINE_AA)
+
     def _annotate_marker(self, frame, mid, track, img_pts, rvec, tvec):
-        cv2.drawFrameAxes(frame, self.camera_matrix, self.dist_coeffs, rvec, tvec, self.half * 1.5, 4)
+        cv2.drawFrameAxes(frame, self.camera_matrix, self.dist_coeffs, rvec, tvec, self.half * 1.5, 2)
+        self._draw_world_axes(frame, track.t)
 
         x, y, z = track.t
         if self.plane is not None:

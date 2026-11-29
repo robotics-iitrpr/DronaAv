@@ -4,7 +4,7 @@ import select
 
 PORT = 23
 CAMERA_PORT = 9060
-CAMERA_IP_ADDRESS = "192.168.0.1"
+CAMERA_IP_ADDRESS = "10.71.72.249"
 
 sock = None
 

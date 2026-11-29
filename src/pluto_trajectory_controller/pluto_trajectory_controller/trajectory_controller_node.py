@@ -73,6 +73,22 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('imu_timeout_sec', 0.50)
         self.declare_parameter('setpoint_timeout_sec', 1.00)
         self.declare_parameter('arm_warmup_sec', 0.50)
+        # +1: rc_roll = 1500 + phi*rc_per_deg (standard RC: roll right = >1500). -1: original mapping.
+        self.declare_parameter('roll_sign', -1.0)
+        # Heading: keep the yaw the drone had when it was armed (ignores the yaw in the setpoint)
+        # Yaw conventions (see README of the camera/world alignment):
+        #   yaw_rc_sign: +1 -> rc_yaw = 1500 + kp_yaw*err (negative feedback if a higher rc_yaw raises the reported yaw,
+        #                which is what a real flight log showed); -1 -> the original sign.
+        #   yaw_sign:    +1 -> reported yaw increases counter-clockwise seen from above (assumed by the maths);
+        #                -1 -> it increases clockwise (compass-like).
+        self.declare_parameter('yaw_rc_sign', 1.0)
+        self.declare_parameter('yaw_sign', 1.0)
+        self.declare_parameter('hold_yaw_at_arm', True)
+        self.declare_parameter('yaw_deadband_deg', 2.0)      # no yaw command inside this error
+        self.declare_parameter('max_yaw_rc_delta', 250)      # rc_yaw limited to 1500 +/- this (us)
+        # Limits on the velocity the outer loop may ask for (m/s); <= 0 disables
+        self.declare_parameter('max_vel_xy', 0.8)
+        self.declare_parameter('max_vel_z', 0.6)
 
         self.drone_id = int(self.get_parameter('drone_id').value)
         rate_hz = float(self.get_parameter('control_rate_hz').value)
@@ -101,6 +117,15 @@ class PlutoTrajectoryController(Node):
         self.imu_timeout = float(self.get_parameter('imu_timeout_sec').value)
         self.setpoint_timeout = float(self.get_parameter('setpoint_timeout_sec').value)
         self.arm_warmup_sec = float(self.get_parameter('arm_warmup_sec').value)
+        self.roll_sign = 1.0 if float(self.get_parameter('roll_sign').value) >= 0.0 else -1.0
+        self.yaw_rc_sign = 1.0 if float(self.get_parameter('yaw_rc_sign').value) >= 0.0 else -1.0
+        self.yaw_sign = 1.0 if float(self.get_parameter('yaw_sign').value) >= 0.0 else -1.0
+        self.hold_yaw_at_arm = bool(self.get_parameter('hold_yaw_at_arm').value)
+        self.yaw_deadband_deg = float(self.get_parameter('yaw_deadband_deg').value)
+        self.max_yaw_rc_delta = int(self.get_parameter('max_yaw_rc_delta').value)
+        self.max_vel_xy = float(self.get_parameter('max_vel_xy').value)
+        self.max_vel_z = float(self.get_parameter('max_vel_z').value)
+        self.yaw_hold_pending = False
 
         # --- Controller internal state ---
         self.is_armed = False
@@ -174,6 +199,13 @@ class PlutoTrajectoryController(Node):
                 self.pos_d = self.pos_meas.copy()
                 self.vel_d.fill(0.0)
             self.is_armed = True
+            self.yaw_hold_pending = self.hold_yaw_at_arm
+            if (self.yaw_hold_pending and self.last_imu_time is not None
+                    and (self._now_sec() - self.last_imu_time) <= self.imu_timeout):
+                self.yaw_d = self.yaw_meas
+                self.yaw_hold_pending = False
+                self.get_logger().info(
+                    f'Drone {self.drone_id}: holding heading {math.degrees(self.yaw_d) % 360.0:.0f} deg')
             self.pub_armed.publish(Bool(data=True))
             self.get_logger().info(f'Drone {self.drone_id} ARMING (holding 1000 us throttle for {self.arm_warmup_sec:.2f}s)')
         elif not arm and self.is_armed:
@@ -209,7 +241,8 @@ class PlutoTrajectoryController(Node):
         v = msg.twist.twist.linear
         self.pos_d = np.array([p.x, p.y, p.z], dtype=np.float64)
         self.vel_d = np.array([v.x, v.y, v.z], dtype=np.float64)
-        self.yaw_d = yaw_from_quaternion(msg.pose.pose.orientation)
+        if not self.hold_yaw_at_arm:
+            self.yaw_d = yaw_from_quaternion(msg.pose.pose.orientation)
         self.last_setpoint_time = self._now_sec()
 
     def _compute_attitude_thrust(self):
@@ -218,6 +251,12 @@ class PlutoTrajectoryController(Node):
         err_pos = self.pos_d - self.pos_meas
         self.int_pos = np.clip(self.int_pos + err_pos * self.dt, -0.6, 0.6)
         v_cmd = self.vel_d + self.kp_pos * err_pos + self.ki_pos * self.int_pos
+        v_xy = float(np.hypot(v_cmd[0], v_cmd[1]))
+        if self.max_vel_xy > 0.0 and v_xy > self.max_vel_xy:
+            v_cmd[0] *= self.max_vel_xy / v_xy
+            v_cmd[1] *= self.max_vel_xy / v_xy
+        if self.max_vel_z > 0.0:
+            v_cmd[2] = float(np.clip(v_cmd[2], -self.max_vel_z, self.max_vel_z))
 
         # 2. Inner Velocity PID -> Global Acceleration
         err_vel = v_cmd - self.vel_meas
@@ -235,8 +274,9 @@ class PlutoTrajectoryController(Node):
         az_eff = max(float(az), -0.8 * GRAVITY)
 
         # 3. Rotate horizontal acceleration by live IMU Yaw into Yaw-aligned Frame C
-        c_yaw = math.cos(self.yaw_meas)
-        s_yaw = math.sin(self.yaw_meas)
+        yaw_world = self.yaw_sign * self.yaw_meas      # nose direction, counter-clockwise from world +X
+        c_yaw = math.cos(yaw_world)
+        s_yaw = math.sin(yaw_world)
         a_fwd = ax * c_yaw + ay * s_yaw
         a_left = -ax * s_yaw + ay * c_yaw
 
@@ -256,14 +296,17 @@ class PlutoTrajectoryController(Node):
         phi_deg = max(-self.max_angle_deg, min(self.max_angle_deg, math.degrees(phi_d)))
         theta_deg = max(-self.max_angle_deg, min(self.max_angle_deg, math.degrees(theta_d)))
 
-        rc_roll = int(np.clip(round(1500.0 - phi_deg * self.rc_per_deg), 1000, 2000))
+        rc_roll = int(np.clip(round(1500.0 + self.roll_sign * phi_deg * self.rc_per_deg), 1000, 2000))
         rc_pitch = int(np.clip(round(1500.0 + theta_deg * self.rc_per_deg), 1000, 2000))
         rc_throttle = int(
             np.clip(round(self.rc_hover + self.k_thrust * (thrust_d - self.m * GRAVITY)), 1000, 2000)
         )
 
         yaw_err_deg = math.degrees(wrap_angle_rad(self.yaw_d - self.yaw_meas))
-        rc_yaw = int(np.clip(round(1500.0 - self.kp_yaw * yaw_err_deg), 1000, 2000))
+        if abs(yaw_err_deg) < self.yaw_deadband_deg:
+            yaw_err_deg = 0.0
+        rc_yaw = int(np.clip(round(1500.0 + self.yaw_rc_sign * self.kp_yaw * yaw_err_deg),
+                             1500 - self.max_yaw_rc_delta, 1500 + self.max_yaw_rc_delta))
 
         return rc_roll, rc_pitch, rc_throttle, rc_yaw
 
@@ -312,6 +355,12 @@ class PlutoTrajectoryController(Node):
             return
 
         self.sensor_loss_start = None
+
+        if self.yaw_hold_pending:
+            self.yaw_d = self.yaw_meas
+            self.yaw_hold_pending = False
+            self.get_logger().info(
+                f'Drone {self.drone_id}: holding heading {math.degrees(self.yaw_d) % 360.0:.0f} deg')
 
         # If setpoints have timed out or not yet arrived, hold current position with zero velocity
         setpoint_ok = (

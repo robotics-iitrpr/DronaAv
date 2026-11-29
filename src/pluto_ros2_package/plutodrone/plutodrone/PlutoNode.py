@@ -40,7 +40,7 @@ class PlutoNode(Node):
 
         self.declare_parameter('drone_id', 1)
         self.drone_id = self.get_parameter('drone_id').value
-        self.declare_parameter('ip_address', '192.168.1.143')
+        self.declare_parameter('ip_address', '10.238.242.249')
         self.ip_address = self.get_parameter('ip_address').value
         command_topic = f'/d{self.drone_id}_drone_command'
         ap_command_topic = f'/d{self.drone_id}_drone_ap_command'

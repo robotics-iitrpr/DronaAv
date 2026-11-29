@@ -39,7 +39,7 @@ class PlutoServer(Node):
         sensor_msg.roll = request.roll
         sensor_msg.pitch = request.pitch
         sensor_msg.yaw = request.yaw
-        sensor_msg.altitude = request.alt
+        sensor_msg.alt = request.alt
         sensor_msg.battery = request.battery
         sensor_msg.rssi = request.rssi
 
