@@ -1,0 +1,17 @@
+calibration error summary from camera_calibration.npz
+image size: 1280x720
+board: 5x7, square_len 0.0400 m, marker_len 0.0300 m
+views used: 38 (dropped outliers: 1)
+RMS reprojection error: 0.3727 px
+mean |err_x|: 0.1699 px
+mean |err_y|: 0.1859 px
+max per-view reprojection: 0.9902 px
+board tilt: median 11.4 deg, 2 views > 20 deg
+
+axis          mean_m       std_m       min_m       max_m  (board position)
+x             0.0444      0.3995     -0.4723      0.9274
+y             0.0595      0.2133     -0.3542      0.4245
+z             2.1795      0.2887      1.5764      2.6726
+
+err_x_px / err_y_px are mean absolute reprojection errors in image pixels.
+board_x/y/z_m are the recovered board position for each view (metres).

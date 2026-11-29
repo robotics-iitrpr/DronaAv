@@ -57,16 +57,49 @@ def rotation_angle_between(Ra, Rb):
     return np.arccos(np.clip(c, -1.0, 1.0))
 
 
+def load_camera_calibration(path):
+    """Load the NPZ written by camera_calibration and return (K, D, size).
+
+    ``size`` is the (width, height) stored in the calibration file, or None for
+    older NPZ files.  Validating the matrices here avoids silently running the
+    localizer with a mismatched camera model.
+    """
+    calib_path = os.path.expanduser(str(path))
+    try:
+        calib = np.load(calib_path)
+        K = np.asarray(calib['camera_matrix'], dtype=np.float64)
+        D = np.asarray(calib['dist_coeffs'], dtype=np.float64).ravel()
+    except (OSError, KeyError) as exc:
+        raise RuntimeError(
+            f"Cannot load camera calibration '{calib_path}' (cwd: {os.getcwd()}): {exc}. "
+            "Set the 'calibration_file' parameter.") from exc
+
+    if K.shape != (3, 3):
+        raise RuntimeError(f'{calib_path}: camera_matrix must be 3x3, got {K.shape}')
+    if D.size not in (4, 5, 8, 12, 14):
+        raise RuntimeError(
+            f'{calib_path}: unsupported dist_coeffs length {D.size}')
+
+    size = None
+    if 'image_size' in calib.files:
+        values = np.asarray(calib['image_size']).ravel()
+        if values.size >= 2:
+            size = (int(values[0]), int(values[1]))
+    return K, D.reshape(1, -1), size, calib_path
+
+
 # ==========================================
 # Threaded camera (latest frame only)
 # ==========================================
 class LatestFrameCamera:
-    def __init__(self, index, w, h):
+    def __init__(self, index, w, h, fps=30, image_format='MJPG'):
         backend = cv2.CAP_V4L2 if sys.platform.startswith('linux') else cv2.CAP_DSHOW
         self.cap = cv2.VideoCapture(index, backend)
-        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+        # FourCC before resolution: otherwise some UVC cameras lock to YUYV.
+        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*image_format))
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+        self.cap.set(cv2.CAP_PROP_FPS, float(fps))
         self.lock = threading.Lock()
         self.frame = None
         self.new = False
@@ -230,10 +263,16 @@ class ArucoLocalization(Node):
         self.declare_parameter('drone_id', 1)
         self.declare_parameter('marker_id', -1)             # -1 = the only marker in view
         self.declare_parameter('marker_size_cm', 5.0)       # outer black square
-        self.declare_parameter('camera_index', 2)
+        self.declare_parameter('camera_index', 1)
         self.declare_parameter('frame_width', 1280)         # MUST match the calibration resolution
         self.declare_parameter('frame_height', 720)
+        self.declare_parameter('fps', 30)
+        self.declare_parameter('image_format', 'MJPG')
         self.declare_parameter('calibration_file', 'camera_calibration.npz')
+        self.declare_parameter('camera_device', '/dev/video1')
+        self.declare_parameter('camera_settings_file', 'camera_settings.yaml')
+        self.declare_parameter('restore_camera_settings', True)
+        self.declare_parameter('use_calibration_resolution', True)
         self.declare_parameter('north_angle_deg', 0.0)      # Magnetic North, measured from floor +X, CCW from above
         self.declare_parameter('detect_scale', 1.0)         # lower (0.75 / 0.5) only if too slow
         self.declare_parameter('display_scale', 0.5)
@@ -243,6 +282,14 @@ class ArucoLocalization(Node):
         self.camera_index = int(self.get_parameter('camera_index').value)
         self.frame_w = int(self.get_parameter('frame_width').value)
         self.frame_h = int(self.get_parameter('frame_height').value)
+        self.fps = int(self.get_parameter('fps').value)
+        self.image_format = str(self.get_parameter('image_format').value).upper()
+        self.camera_device = str(self.get_parameter('camera_device').value)
+        self.camera_settings_file = str(self.get_parameter('camera_settings_file').value)
+        self.restore_camera_settings = bool(
+            self.get_parameter('restore_camera_settings').value)
+        self.use_calibration_resolution = bool(
+            self.get_parameter('use_calibration_resolution').value)
         self.detect_scale = float(self.get_parameter('detect_scale').value)
         self.display_scale = float(self.get_parameter('display_scale').value)
         phi = math.radians(float(self.get_parameter('north_angle_deg').value))
@@ -254,15 +301,20 @@ class ArucoLocalization(Node):
                 'Install OpenCV >= 4.7 with aruco (pip install opencv-contrib-python).')
 
         # --- camera calibration ---
-        calib_path = os.path.expanduser(str(self.get_parameter('calibration_file').value))
-        try:
-            calib = np.load(calib_path)
-            self.camera_matrix = calib['camera_matrix'].astype(np.float64)
-            self.dist_coeffs = calib['dist_coeffs'].astype(np.float64)
-        except (OSError, KeyError) as e:
-            raise RuntimeError(
-                f"Cannot load camera calibration '{calib_path}' (cwd: {os.getcwd()}): {e}. "
-                "Set the 'calibration_file' parameter.") from e
+        self.camera_matrix, self.dist_coeffs, calib_size, calib_path = load_camera_calibration(
+            self.get_parameter('calibration_file').value)
+        if calib_size is not None:
+            if calib_size != (self.frame_w, self.frame_h):
+                self.get_logger().warning(
+                    f'Calibration was saved at {calib_size[0]}x{calib_size[1]} but '
+                    f'frame_width/frame_height were {self.frame_w}x{self.frame_h}. '
+                    'Using the calibration resolution.')
+            if self.use_calibration_resolution:
+                self.frame_w, self.frame_h = calib_size
+        else:
+            self.get_logger().warning(
+                f'{calib_path} has no image_size; using frame_width/frame_height '
+                f'({self.frame_w}x{self.frame_h}).')
 
         half = float(self.get_parameter('marker_size_cm').value) / 2.0
         self.half = half
@@ -309,11 +361,43 @@ class ArucoLocalization(Node):
         self.create_subscription(Path, f'{prefix}_trajectory_path', self._path_cb, 10)
         self.create_subscription(Bool, f'{prefix}_armed', self._armed_cb, 10)
 
+        # Apply the tuned V4L2 settings once, before run() opens the stream.
+        self._restore_camera_settings()
+
         self.get_logger().info(
             f'ArUco localization for drone {self.drone_id} -> {prefix}_odom | '
             f'marker_id={"any (single marker)" if self.marker_id < 0 else self.marker_id}, '
             f'north_angle={math.degrees(phi):.1f} deg. '
             'Calibrate the floor first: rest the drone on the floor and press P at 6+ spread-out spots.')
+
+    def _restore_camera_settings(self):
+        """Apply saved real V4L2 controls once; never while streaming."""
+        if not self.restore_camera_settings:
+            self.get_logger().info(
+                'Camera settings restore disabled; using current hardware values.')
+            return
+        try:
+            from camera_calibration.v4l2_settings import restore_settings
+        except ImportError as exc:
+            self.get_logger().warning(
+                f'Cannot import camera_calibration.v4l2_settings: {exc}. '
+                'Camera hardware settings were not restored.')
+            return
+        try:
+            result = restore_settings(self.camera_device, self.camera_settings_file)
+        except (OSError, RuntimeError) as exc:
+            self.get_logger().warning(f'Could not restore camera settings: {exc}')
+            return
+        if result['missing_file']:
+            self.get_logger().info(
+                f'No camera settings file at {self.camera_settings_file}; '
+                'hardware settings left as they are.')
+            return
+        self.get_logger().info(
+            f'Restored {len(result["applied"])} V4L2 controls from '
+            f'{self.camera_settings_file} (once, at startup).')
+        for item in result['failed']:
+            self.get_logger().warning(f'Could not restore camera control {item}')
 
     # ------------------------------------------------------------------ ROS callbacks
     def _setpoint_cb(self, msg: Odometry):
@@ -832,7 +916,9 @@ class ArucoLocalization(Node):
 
     # ------------------------------------------------------------------ main loop
     def run(self):
-        self.cam = LatestFrameCamera(self.camera_index, self.frame_w, self.frame_h)
+        self.cam = LatestFrameCamera(
+            self.camera_index, self.frame_w, self.frame_h,
+            self.fps, self.image_format)
         if not self.cam.opened():
             raise RuntimeError(f'Could not open camera at index {self.camera_index}.')
         self.cam.start()
