@@ -1,0 +1,50 @@
+controls:
+  auto_exposure:
+    flags: ''
+    type: menu
+    value: 1
+  backlight_compensation:
+    flags: ''
+    type: int
+    value: 1
+  brightness:
+    flags: ''
+    type: int
+    value: 124
+  contrast:
+    flags: ''
+    type: int
+    value: 40
+  exposure_dynamic_framerate:
+    flags: ''
+    type: bool
+    value: 0
+  exposure_time_absolute:
+    flags: ''
+    type: int
+    value: 303
+  gain:
+    flags: ''
+    type: int
+    value: 0
+  power_line_frequency:
+    flags: ''
+    type: menu
+    value: 1
+  saturation:
+    flags: ''
+    type: int
+    value: 134
+  sharpness:
+    flags: ''
+    type: int
+    value: 255
+  white_balance_automatic:
+    flags: ''
+    type: bool
+    value: 1
+  white_balance_temperature:
+    flags: inactive
+    type: int
+    value: 4000
+device: /dev/video1

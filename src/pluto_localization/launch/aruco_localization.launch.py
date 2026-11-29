@@ -11,6 +11,8 @@ def generate_launch_description():
                               description='Drone ID (1..4); publishes /d<ID>_odom'),
         DeclareLaunchArgument('marker_id', default_value='-1',
                               description='ArUco id on the drone (-1 = the only marker in view)'),
+        DeclareLaunchArgument('marker_size_cm', default_value='8.5',
+                              description='Outer black square of the ArUco tag, in cm'),
         DeclareLaunchArgument('camera_index', default_value='2',
                               description='OpenCV camera index of the overhead camera'),
         DeclareLaunchArgument('calibration_file', default_value='camera_calibration.npz',
@@ -28,6 +30,7 @@ def generate_launch_description():
         parameters=[{
             'drone_id': ParameterValue(LaunchConfiguration('drone_id'), value_type=int),
             'marker_id': ParameterValue(LaunchConfiguration('marker_id'), value_type=int),
+            'marker_size_cm': ParameterValue(LaunchConfiguration('marker_size_cm'), value_type=float),
             'camera_index': ParameterValue(LaunchConfiguration('camera_index'), value_type=int),
             'calibration_file': ParameterValue(LaunchConfiguration('calibration_file'), value_type=str),
             'north_angle_deg': ParameterValue(LaunchConfiguration('north_angle_deg'), value_type=float),

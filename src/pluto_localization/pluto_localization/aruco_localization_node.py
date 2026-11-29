@@ -47,6 +47,7 @@ MAX_CONSEC_REJECTS = 5         # ... for at most this many frames in a row, then
 MAX_REPROJ_PX = 3.0            # reject frames whose pose fits the corners badly
 MAX_PUB_SPEED_MS = 3.0         # published velocity is clipped to +/- this per axis (m/s)
 LOST_TIMEOUT_S = 0.5
+EDGE_MARGIN_PX = 60            # warn when the tag gets this close to the image border (half a tag = lost tag)
 
 ARM_ODOM_MAX_AGE_S = 0.15      # refuse to arm unless /dN_odom was published this recently
 SETPOINT_MAX_AGE_S = 1.0       # hide the setpoint overlay if the planner went quiet
@@ -67,6 +68,10 @@ class LatestFrameCamera:
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+        # Lock exposure so floor glare does not saturate the tag (tune EXPOSURE: lower = darker)
+        self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1)    # 1 = manual on V4L2
+        self.cap.set(cv2.CAP_PROP_EXPOSURE, 80)
+        self.cap.set(cv2.CAP_PROP_GAIN, 0)
         self.lock = threading.Lock()
         self.frame = None
         self.new = False
@@ -229,7 +234,7 @@ class ArucoLocalization(Node):
 
         self.declare_parameter('drone_id', 1)
         self.declare_parameter('marker_id', -1)             # -1 = the only marker in view
-        self.declare_parameter('marker_size_cm', 5.0)       # outer black square
+        self.declare_parameter('marker_size_cm', 8.5)       # outer black square (85 mm tag)
         self.declare_parameter('camera_index', 2)
         self.declare_parameter('frame_width', 1280)         # MUST match the calibration resolution
         self.declare_parameter('frame_height', 720)
@@ -237,6 +242,7 @@ class ArucoLocalization(Node):
         self.declare_parameter('north_angle_deg', 0.0)      # Magnetic North, measured from floor +X, CCW from above
         self.declare_parameter('detect_scale', 1.0)         # lower (0.75 / 0.5) only if too slow
         self.declare_parameter('display_scale', 0.5)
+        self.declare_parameter('corner_refine', 'apriltag')  # 'apriltag' (line-fit, least z noise) or 'subpix'
 
         self.drone_id = int(self.get_parameter('drone_id').value)
         self.marker_id = int(self.get_parameter('marker_id').value)
@@ -275,7 +281,20 @@ class ArucoLocalization(Node):
         ], dtype=np.float32)
 
         params = cv2.aruco.DetectorParameters()
-        params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_NONE   # refined below on full-res
+        # Corner refinement drives z noise (depth comes from the tag's apparent size). AprilTag-style
+        # line fitting is more stable than cornerSubPix; it needs full-res detection (detect_scale 1.0).
+        self.builtin_refine = (str(self.get_parameter('corner_refine').value).lower() == 'apriltag'
+                               and self.detect_scale == 1.0)
+        params.cornerRefinementMethod = (cv2.aruco.CORNER_REFINE_APRILTAG if self.builtin_refine
+                                         else cv2.aruco.CORNER_REFINE_NONE)
+        params.adaptiveThreshWinSizeMin = 3
+        params.adaptiveThreshWinSizeMax = 43
+        params.adaptiveThreshWinSizeStep = 4
+        params.adaptiveThreshConstant = 5
+        params.minMarkerPerimeterRate = 0.02
+        params.perspectiveRemovePixelPerCell = 8
+        params.perspectiveRemoveIgnoredMarginPerCell = 0.2
+        params.minOtsuStdDev = 3.0
         self.detector = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(ARUCO_DICT), params)
         self.subpix_criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.001)
 
@@ -467,10 +486,17 @@ class ArucoLocalization(Node):
                 track = self.tracks.setdefault(mid, Track())
 
                 pts = (corners[i].reshape(4, 1, 2) / self.detect_scale).astype(np.float32)
-                cv2.cornerSubPix(gray, pts, (5, 5), (-1, -1), self.subpix_criteria)
+                if not self.builtin_refine:
+                    cv2.cornerSubPix(gray, pts, (5, 5), (-1, -1), self.subpix_criteria)
                 img_pts = pts.reshape(4, 2)
 
                 cv2.polylines(frame, [img_pts.astype(np.int32)], True, (0, 255, 255), 3, cv2.LINE_AA)
+                fh, fw = frame.shape[:2]
+                edge = min(float(img_pts[:, 0].min()), float(img_pts[:, 1].min()),
+                           fw - float(img_pts[:, 0].max()), fh - float(img_pts[:, 1].max()))
+                if edge < EDGE_MARGIN_PX:
+                    cv2.putText(frame, 'TAG NEAR EDGE', (20, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 3)
+                    self._warn_throttled('edge', 'Tag is within %d px of the image edge - it will be lost if it leaves the frame.' % EDGE_MARGIN_PX)
 
                 result = estimate_pose(img_pts, track.R, self.obj_points, self.camera_matrix, self.dist_coeffs)
                 if result is None:
@@ -528,6 +554,9 @@ class ArucoLocalization(Node):
             if now - self.tracks[mid].last_seen > LOST_TIMEOUT_S:
                 del self.tracks[mid]
 
+        fh, fw = frame.shape[:2]
+        cv2.rectangle(frame, (EDGE_MARGIN_PX, EDGE_MARGIN_PX), (fw - EDGE_MARGIN_PX, fh - EDGE_MARGIN_PX),
+                      (0, 140, 255), 1)
         self._draw_setpoint(frame)
 
     def _compose_ui(self, frame, fps=0.0, cam_fps=0.0):
