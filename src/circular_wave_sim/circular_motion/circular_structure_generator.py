@@ -38,8 +38,10 @@ from ring_geometry import (  # noqa: E402
     LevelZSpline,
     PolarReconfigSpline,
     compute_max_camera_fov_radius,
+    compute_safe_land_duration,
     compute_target_radius,
     eval_polar_pose_vel,
+    eval_safe_land_z_vz,
     eval_wave_z_vz,
     hermite_eval,
     quintic_profile,
@@ -155,6 +157,9 @@ class CircularStructureGenerator(Node):
         self.declare_parameter('wave_ramp_duration', 2.0)
         self.declare_parameter('max_wave_duration', 0.0)
         self.declare_parameter('land_duration', 4.0)
+        self.declare_parameter('z_touchdown', 0.05)
+        self.declare_parameter('land_descent_speed', 0.30)
+        self.declare_parameter('land_max_peak_speed', 0.32)
         self.declare_parameter('settle_tolerance', 0.08)
         self.declare_parameter('watchdog_timeout', 0.25)
         self.declare_parameter('ceiling_height', 3.05)
@@ -231,6 +236,15 @@ class CircularStructureGenerator(Node):
         )
         self.land_duration: float = max(
             0.2, float(self.get_parameter('land_duration').value)
+        )
+        self.z_touchdown: float = max(
+            0.02, float(self.get_parameter('z_touchdown').value)
+        )
+        self.land_descent_speed: float = max(
+            0.05, float(self.get_parameter('land_descent_speed').value)
+        )
+        self.land_max_peak_speed: float = max(
+            0.05, float(self.get_parameter('land_max_peak_speed').value)
         )
         self.settle_tolerance: float = max(
             0.01, float(self.get_parameter('settle_tolerance').value)
@@ -405,6 +419,8 @@ class CircularStructureGenerator(Node):
         self.takeoff_start_poses: Dict[str, Tuple[float, float, float]] = {}
         self.align_line_start_poses: Dict[str, Tuple[float, float, float]] = {}
         self.land_start_poses: Dict[str, Tuple[float, float, float]] = {}
+        self.land_start_vz: Dict[str, float] = {}
+        self.land_durations: Dict[str, float] = {}
         self.level_z_splines: Dict[str, LevelZSpline] = {}
         self.polar_splines: Dict[str, PolarReconfigSpline] = {}
         self.brake_splines: Dict[
@@ -770,7 +786,11 @@ class CircularStructureGenerator(Node):
         now_sec = self._now_sec()
         self.fault_monitor.update_armed(drone_ns, desired)
         if not desired and drone_ns in self.active_drones:
-            if self.enable_self_healing and self.task_mode == 'circle_wave':
+            if (
+                self.enable_self_healing
+                and self.task_mode == 'circle_wave'
+                and self.state not in (SwarmState.LAND, SwarmState.COMPLETED)
+            ):
                 self.fault_monitor.request_manual_kill(
                     drone_ns, max(0.0, now_sec), 'manual_disarm'
                 )
@@ -867,6 +887,8 @@ class CircularStructureGenerator(Node):
         self.takeoff_start_poses.clear()
         self.align_line_start_poses.clear()
         self.land_start_poses.clear()
+        self.land_start_vz.clear()
+        self.land_durations.clear()
         self.level_z_splines.clear()
         self.polar_splines.clear()
         self.brake_splines.clear()
@@ -998,12 +1020,10 @@ class CircularStructureGenerator(Node):
         ):
             return
         self.hover_frozen = False
-        if self.state in (SwarmState.CIRCULAR_WAVE, SwarmState.LINE_WAVE):
-            if not self.landing_requested:
-                self.landing_requested = True
-                self.ramp_down_start_time = now_sec if now_sec > 0.0 else None
-        elif now_sec > 0.0:
+        if now_sec > 0.0:
             self._begin_landing(now_sec)
+        else:
+            self.landing_requested = True
 
     # ------------------------------------------------------------------
     # Spline & Formation Seeding Helpers
@@ -1155,12 +1175,47 @@ class CircularStructureGenerator(Node):
         self.state_start_time = now_sec
 
     def _begin_landing(self, now_sec: float) -> None:
-        self.land_start_poses = {
-            ns: self._current_cmd_or_odom_pos(ns) for ns in self.active_drones
-        }
+        """Snapshot live (x0, y0, z0) per active drone and enter monotonic velocity-limited LAND."""
+        self.land_start_poses.clear()
+        self.land_start_vz.clear()
+        self.land_durations.clear()
+        for ns in self.active_drones:
+            rec = self.fault_monitor.records.get(ns)
+            if (
+                rec is not None
+                and rec.has_odom
+                and self.fault_monitor.odom_age_sec(ns, now_sec) <= self.watchdog_timeout
+            ):
+                x0, y0, z0 = (float(rec.x), float(rec.y), float(rec.z))
+                vz0 = min(-0.08, float(rec.vz))
+            else:
+                x0, y0, z0 = self._current_cmd_or_odom_pos(ns)
+                vz0 = min(-0.08, self._current_cmd_vel(ns)[2])
+            self.land_start_poses[ns] = (x0, y0, z0)
+            self.land_start_vz[ns] = vz0
+            self.land_durations[ns] = compute_safe_land_duration(
+                z0=z0,
+                z_touchdown=self.z_touchdown,
+                mean_descent_speed=self.land_descent_speed,
+                max_peak_speed=self.land_max_peak_speed,
+                min_duration=2.5,
+            )
+
         self.landing_requested = False
         self.ramp_down_start_time = None
-        self._transition_to(SwarmState.LAND, now_sec)
+        self.hover_frozen = False
+        self.suspect_drone = None
+        self.early_proximity_triggered = False
+        self.wave_amp_gain = 0.0
+        self.orbit_gain = 0.0
+        self.wave_vel_gain = 0.0
+        self.fault_monitor.cancel_fault()
+        max_dur = max(self.land_durations.values()) if self.land_durations else 2.5
+        self._transition_to(
+            SwarmState.LAND,
+            now_sec,
+            f'{self.state.value} -> LAND (T_max={max_dur:.2f}s, z_touchdown={self.z_touchdown:.2f}m)',
+        )
 
     def _enter_circular_wave_fresh(self, now_sec: float, detail: str) -> None:
         self.current_radius = self.target_radius
@@ -1366,9 +1421,18 @@ class CircularStructureGenerator(Node):
                 return
             self._watchdog_frozen = False
 
-        # 3. Step 50 Hz fault monitor when self-healing is enabled
+        # 3. Step 50 Hz fault monitor when self-healing is enabled (exempt controlled LAND & COMPLETED)
         suspect_list: List[str] = []
-        if self.enable_self_healing and self.state != SwarmState.WAITING_ODOM:
+        if (
+            self.enable_self_healing
+            and self.state
+            not in (
+                SwarmState.WAITING_ODOM,
+                SwarmState.LAND,
+                SwarmState.COMPLETED,
+                SwarmState.GLOBAL_FAILSAFE,
+            )
+        ):
             suspect_list = self.fault_monitor.step(
                 now=now_sec,
                 dt=dt_step,
@@ -1424,8 +1488,11 @@ class CircularStructureGenerator(Node):
             self._step_land(now_sec)
         elif self.state == SwarmState.COMPLETED:
             for ns in self.active_drones:
-                if self.publish_cmd_vel:
-                    self.vel_pubs[ns].publish(Twist())
+                x0, y0, z0 = self.land_start_poses.get(
+                    ns, self._current_cmd_or_odom_pos(ns)
+                )
+                z_rest = min(z0, self.z_touchdown)
+                self._publish_drone_command(ns, (x0, y0, z_rest), (0.0, 0.0, 0.0))
 
         self._maybe_publish_periodic_state(now_sec)
 
@@ -1580,18 +1647,8 @@ class CircularStructureGenerator(Node):
         """Advance decoupled circular wave envelopes, phases, and commands."""
         dalpha_dt = 0.0
         if self.landing_requested:
-            if self.ramp_down_start_time is None:
-                self.ramp_down_start_time = now_sec
-            t_down = now_sec - self.ramp_down_start_time
-            tau_down = min(1.0, max(0.0, t_down / self.wave_ramp_duration))
-            s_down, ds_down = quintic_profile(tau_down, self.wave_ramp_duration)
-            self.wave_amp_gain = 1.0 - s_down
-            dalpha_dt = -ds_down
-            self.orbit_gain = 1.0 - s_down
-            self.wave_vel_gain = 1.0 - s_down
-            if tau_down >= 1.0:
-                self._begin_landing(now_sec)
-                return
+            self._begin_landing(now_sec)
+            return
         elif self._wave_resuming_from_hover:
             self._resume_elapsed += 0.0 if self.hover_frozen else dt_step
             tau_res = min(1.0, max(0.0, self._resume_elapsed / self.brake_ramp_sec))
@@ -1708,12 +1765,14 @@ class CircularStructureGenerator(Node):
             return
 
         if (
-            self.max_wave_duration > 0.0
-            and not self.landing_requested
-            and self.wave_elapsed_active >= self.max_wave_duration
+            self.landing_requested
+            or (
+                self.max_wave_duration > 0.0
+                and self.wave_elapsed_active >= self.max_wave_duration
+            )
         ):
-            self.landing_requested = True
-            self.ramp_down_start_time = now_sec
+            self._begin_landing(now_sec)
+            return
 
         self._compute_wave_envelopes_and_step(
             now_sec, dt_step, count_mission_time=True
@@ -2114,20 +2173,14 @@ class CircularStructureGenerator(Node):
             self._transition_to(SwarmState.LINE_WAVE, now_sec)
 
     def _step_line_wave(self, now_sec: float, dt_step: float) -> None:
+        if self.landing_requested or (
+            self.max_wave_duration > 0.0
+            and self.wave_elapsed_active >= self.max_wave_duration
+        ):
+            self._begin_landing(now_sec)
+            return
         dalpha_dt = 0.0
-        if self.landing_requested:
-            if self.ramp_down_start_time is None:
-                self.ramp_down_start_time = now_sec
-            t_down = now_sec - self.ramp_down_start_time
-            tau_down = max(0.0, min(1.0, t_down / self.wave_ramp_duration))
-            s_down, ds_down = quintic_profile(tau_down, self.wave_ramp_duration)
-            self.wave_amp_gain = 1.0 - s_down
-            self.wave_vel_gain = 1.0 - s_down
-            dalpha_dt = -ds_down
-            if tau_down >= 1.0:
-                self._begin_landing(now_sec)
-                return
-        elif self._wave_ramp_elapsed < self.wave_ramp_duration:
+        if self._wave_ramp_elapsed < self.wave_ramp_duration:
             if not self.hover_frozen:
                 self._wave_ramp_elapsed = min(
                     self.wave_ramp_duration, self._wave_ramp_elapsed + dt_step
@@ -2170,26 +2223,41 @@ class CircularStructureGenerator(Node):
 
     def _step_land(self, now_sec: float) -> None:
         assert self.state_start_time is not None
-        elapsed = now_sec - self.state_start_time
-        tau = max(0.0, min(1.0, elapsed / self.land_duration))
-        s, ds_dt = quintic_profile(tau, self.land_duration)
+        elapsed = max(0.0, now_sec - self.state_start_time)
 
-        z_ground = 0.05
+        all_finished = True
         for ns in self.active_drones:
             x0, y0, z0 = self.land_start_poses.get(
                 ns, self._current_cmd_or_odom_pos(ns)
             )
-            dz = z_ground - z0
-            pos = (x0, y0, z0 + dz * s)
-            vel = (0.0, 0.0, dz * ds_dt)
-            self._publish_drone_command(ns, pos, vel)
+            t_land_ns = self.land_durations.get(
+                ns,
+                compute_safe_land_duration(
+                    z0=z0,
+                    z_touchdown=self.z_touchdown,
+                    mean_descent_speed=self.land_descent_speed,
+                    max_peak_speed=self.land_max_peak_speed,
+                    min_duration=2.5,
+                ),
+            )
+            z_val, vz_val = eval_safe_land_z_vz(
+                z0=z0,
+                z_touchdown=self.z_touchdown,
+                elapsed=elapsed,
+                duration=t_land_ns,
+                vz0=self.land_start_vz.get(ns, 0.0),
+                max_peak_speed=self.land_max_peak_speed,
+            )
+            self._publish_drone_command(ns, (x0, y0, z_val), (0.0, 0.0, vz_val))
+            if elapsed < t_land_ns:
+                all_finished = False
 
-        if tau >= 1.0:
+        if all_finished:
             if self.publish_cmd_vel:
                 zero_twist = Twist()
                 for ns in self.active_drones:
                     self.vel_pubs[ns].publish(zero_twist)
-            self._transition_to(SwarmState.COMPLETED, now_sec)
+            self._transition_to(SwarmState.COMPLETED, now_sec, 'LAND -> COMPLETED (touchdown reached)')
 
     # ------------------------------------------------------------------
     # Command & State Publishing
