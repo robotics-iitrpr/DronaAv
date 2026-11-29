@@ -1,0 +1,108 @@
+# Hardware-calibrated Pre-Flight Validation thresholds for Pluto 1.2 (Primus V5 / Magis V2).
+# Calibrated from stationary floor baselines on Drones 1, 2, and 3 (2026-11-29).
+# Localization and arena bounds are starter defaults — adjust to match your physical flight arena.
+
+drone_ids: [1]
+strict_mode: false                 # If true, WARNING checks also block arming
+allow_missing_fc_status: false     # Set true if running older PlutoNode without /dN_fc_status
+bench_only_mode: false           # true = validate Wi-Fi/FC hardware only (camera/controller/planner optional); ARM is locked
+require_trajectory_path: true      # Set false for manual/hover-only bringup without a planner
+
+arena:
+  x_min: -1.5
+  x_max: 1.5
+  y_min: -1.5
+  y_max: 1.5
+  z_min: -0.05
+  z_max: 1.8
+  wall_margin_m: 0.25
+
+network:
+  sensor_min_hz_pass: 20.0
+  sensor_min_hz_warn: 10.0
+  sensor_max_age_pass_s: 0.30
+  sensor_max_age_fail_s: 0.50
+  fc_status_max_age_s: 2.0
+
+power:
+  battery_v_pass: 3.85             # 1S 600 mAh LiPo healthy for swarm flight
+  battery_v_warn: 3.70             # Below 3.70 V sags too close to MagisV2 3.3 V cutoff under load
+  battery_v_max: 4.35
+  soc_pct_pass: 50                 # Measured: 4.10V=89%, 3.79V=42%, 4.13V=93%
+  soc_pct_warn: 30
+  swarm_voltage_spread_pass: 0.15
+  swarm_voltage_spread_warn: 0.25
+  idle_current_ma_pass: 250        # Measured Primus V5 idle: 0..146 mA
+  idle_current_ma_warn: 400
+
+fc:
+  require_angle_on: true
+  forbid_baro_on: true             # BARO is ON if rc_aux3 in [1300, 2100]
+  forbid_headfree_on: true         # HEADFREE is ON if rc_aux1 in [1300, 1700]
+  forbid_mag_on: true              # MAG is ON if rc_aux1 in [900, 1300]
+  i2c_rate_pass_per_s: 0.5         # Covers warm Drone 3 (~0.18 err/s) without false lockout
+  i2c_rate_fail_per_s: 5.0         # Rapid bus stall / disconnected sensor
+  i2c_total_warn: 50
+  required_sensor_mask: 7          # 0x07 = ACC (1) | BARO (2) | MAG (4)
+  cycle_time_us_pass: 250          # Measured on all 3 Primus V5 units: 128 us
+  cycle_time_us_warn: 500
+  level_deg_pass: 3.0              # Measured flat on floor: <= 0.4 deg
+  level_deg_warn: 8.0
+  acc_1g_lsb: 512.0                # Measured 1g = 511..512 LSB
+  acc_norm_tol_pass: 32.0          # 480..544
+  acc_norm_tol_warn: 52.0          # 460..564
+  gyro_abs_mean_pass: 12.0         # Measured resting gyro: -6..+3
+  gyro_abs_mean_warn: 25.0
+  gyro_std_pass: 5.0               # Measured resting gyro std: 0.8..2.1
+  gyro_std_warn: 10.0
+  mag_norm_min_pass: 120.0         # Measured earth field on D1..D3: 201..279
+  mag_norm_max_pass: 420.0
+  mag_norm_min_fail: 50.0
+  mag_norm_max_fail: 600.0
+  yaw_std_pass_deg: 3.5            # Measured resting yaw std: 0.78..1.44 deg
+  yaw_std_warn_deg: 7.0
+  trim_abs_pass: 25                # D1=(10,1), D2=(2,-4), D3=(55,-18)
+  trim_abs_warn: 60
+  trim_abs_fail: 100
+  motor_idle_max: 1020             # Measured disarmed motors: 1000 exact
+  rc_echo_tol_pass: 15
+  rc_echo_tol_warn: 30
+
+localization:
+  odom_min_hz_pass: 25.0
+  odom_min_hz_warn: 18.0
+  odom_max_age_pass_s: 0.15        # Matches aruco_localization_node ARM_ODOM_MAX_AGE_S
+  odom_max_age_fail_s: 0.30        # Matches trajectory_controller odom_timeout_sec
+  floor_z_pass_m: 0.10
+  floor_z_warn_m: 0.18
+  stationary_speed_pass_ms: 0.08
+  stationary_speed_warn_ms: 0.15
+  pos_jitter_pass_m: 0.015
+  pos_jitter_warn_m: 0.030
+
+controller:
+  cmd_min_hz_pass: 45.0            # Nominal 50 Hz loop
+  cmd_min_hz_warn: 35.0
+  cmd_max_age_s: 0.15
+  disarmed_throttle: 1000
+  disarmed_aux4_max: 1299          # Primus V5 ARM starts at AUX4 >= 1300
+  neutral_rc: 1500
+  neutral_tol: 10
+
+trajectory:
+  path_max_age_s: 3.5
+  start_align_pass_m: 0.12
+  start_align_warn_m: 0.20
+  max_step_jump_m: 0.35            # Sanity check for discontinuous planned path waypoints
+  max_horiz_speed_pass_ms: 1.2
+  max_horiz_speed_warn_ms: 1.8
+  max_vert_speed_pass_ms: 0.8
+  max_vert_speed_warn_ms: 1.2
+
+swarm:
+  init_sep_pass_m: 0.50
+  init_sep_warn_m: 0.40
+  traj_sep_pass_m: 0.45
+  traj_sep_warn_m: 0.35
+  downwash_dz_m: 0.25
+  downwash_xy_warn_m: 0.35

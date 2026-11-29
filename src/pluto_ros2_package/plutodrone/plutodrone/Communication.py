@@ -91,6 +91,6 @@ class Communication:
                     if not self.err_rcvd:
 
                         self.protocol.bufferIndex = 0
-                        self.protocol.evaluateCommand(self.cmd)
+                        self.protocol.evaluateCommand(self.cmd, self.data_size)
 
                 self.reset_parser()

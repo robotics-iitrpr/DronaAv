@@ -1,15 +1,31 @@
+import json
+import threading
+import time
+
 import rclpy
 from rclpy.node import Node
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 from custom_msgs.srv import PlutoPilot
 from custom_msgs.msg import PlutoMsg, PlutoMsgAP
 
 from plutodrone.Communication import Communication
-from plutodrone.Protocol import Protocol
+from plutodrone.Protocol import (
+    Protocol,
+    MSP_FC_VARIANT,
+    MSP_BOARD_INFO,
+    MSP_BUILD_INFO,
+    MSP_MODE_RANGES,
+    MSP_STATUS,
+    MSP_MOTOR,
+    MSP_PID,
+    MSP_BOXNAMES,
+    MSP_BOXIDS,
+    MSP_UID,
+    MSP_ACC_TRIM,
+)
 from plutodrone.Common import connectSock
-
-import threading
-import time
 
 
 NONE_COMMAND = 0
@@ -24,6 +40,18 @@ MSP_RC = 105
 MSP_ATTITUDE = 108
 MSP_ALTITUDE = 109
 MSP_ANALOG = 110
+
+STATIC_DIAG_CMDS = [
+    MSP_FC_VARIANT,
+    MSP_BOARD_INFO,
+    MSP_BUILD_INFO,
+    MSP_UID,
+    MSP_PID,
+    MSP_BOXNAMES,
+    MSP_BOXIDS,
+    MSP_MODE_RANGES,
+    MSP_ACC_TRIM,
+]
 
 
 class PlutoNode(Node):
@@ -104,6 +132,54 @@ class PlutoNode(Node):
             self.read_drone_ap_command,
             10
         )
+
+        # Non-breaking FC diagnostics publisher & disarmed-only ACC calibration service
+        self.fc_status_pub = self.create_publisher(
+            String,
+            f'/d{self.drone_id}_fc_status',
+            10
+        )
+        self.calibrate_acc_srv = self.create_service(
+            Trigger,
+            f'/d{self.drone_id}_calibrate_acc',
+            self.handle_calibrate_acc
+        )
+        self.fc_status_timer = self.create_timer(0.5, self.publish_fc_status)
+
+    def publish_fc_status(self):
+        if self.pro is None:
+            return
+        diag = self.pro.returnDiagnostics()
+        diag['drone_id'] = self.drone_id
+        diag['ip_address'] = self.ip_address
+        diag['connected'] = bool(self.is_socket_created and not self.stop_event.is_set())
+        diag['timestamp'] = time.time()
+        msg = String()
+        msg.data = json.dumps(diag, separators=(',', ':'))
+        self.fc_status_pub.publish(msg)
+
+    def handle_calibrate_acc(self, _request, response):
+        if self.pro is None or not self.is_socket_created:
+            response.success = False
+            response.message = f'Drone {self.drone_id} is not connected'
+            return response
+        with self.lock_user_rc:
+            aux4 = self.userRC[7]
+        if aux4 >= 1300 or self.droneRC[7] >= 1300:
+            response.success = False
+            response.message = (
+                f'Refused ACC calibration on Drone {self.drone_id}: drone is armed (aux4={aux4})'
+            )
+            return response
+        try:
+            self.pro.sendRequestMSP_ACC_CALIBRATION()
+            response.success = True
+            response.message = f'Sent MSP_ACC_CALIBRATION to Drone {self.drone_id}'
+            self.get_logger().info(response.message)
+        except (ConnectionError, OSError) as exc:
+            response.success = False
+            response.message = f'ACC calibration failed: {exc}'
+        return response
 
     # --------------------------------------------------
     # ROS COMMAND CALLBACKS
@@ -229,6 +305,8 @@ class PlutoNode(Node):
         try:
 
             self.pro.sendRequestMSP_ACC_TRIM()
+            loop_tick = 0
+            static_attempts = {cmd: 0 for cmd in STATIC_DIAG_CMDS}
 
             while not self.stop_event.is_set():
 
@@ -264,10 +342,22 @@ class PlutoNode(Node):
                     self.droneRC
                 )
 
-                # Request telemetry
+                # Request telemetry (+ periodic ~2 Hz MSP_STATUS / MSP_MOTOR diagnostics)
+                req_batch = list(requests)
+                if loop_tick % 22 == 0:
+                    req_batch.append(MSP_STATUS)
+                    req_batch.append(MSP_MOTOR)
+                elif loop_tick % 10 == 5:
+                    for scmd in STATIC_DIAG_CMDS:
+                        if not self.pro.has_static_cmd(scmd) and static_attempts[scmd] < 3:
+                            req_batch.append(scmd)
+                            static_attempts[scmd] += 1
+                            break
+
                 self.pro.sendRequestMSP_GET_DEBUG(
-                    requests
+                    req_batch
                 )
+                loop_tick += 1
 
                 # Process normal commands
                 with self.lock_command_type:

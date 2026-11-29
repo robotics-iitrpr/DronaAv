@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>DronaAv Mission Control — Pre-Flight &amp; Swarm GCS</title>
+<style>
+  :root {
+    --bg0:#06090f; --bg1:#0c121e; --bg2:#111a2b; --bg3:#17233a;
+    --line:#1e2d45; --text:#e8eef9; --dim:#8696b3; --mute:#55657f;
+    --go:#10e08a; --warn:#ffb020; --bad:#ff4d5e; --skip:#6b7a93; --cyan:#38c8ff; --violet:#a78bfa;
+    --d1:#38c8ff; --d2:#c084fc; --d3:#fb923c; --d4:#f472b6;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{background:radial-gradient(1200px 600px at 20% -10%,#0f1a30 0%,var(--bg0) 55%);color:var(--text);
+    font:13px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100%}
+  .mono,.num{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+  button,select{font:inherit;color:var(--text);background:var(--bg3);border:1px solid var(--line);border-radius:7px;
+    padding:6px 12px;font-weight:600;cursor:pointer;transition:filter .15s,transform .05s,border-color .15s}
+  button:hover:not(:disabled){filter:brightness(1.25);border-color:#2f4a73}
+  button:active:not(:disabled){transform:translateY(1px)}
+  button:disabled{opacity:.38;cursor:not-allowed}
+  button.go{background:linear-gradient(#12a86a,#0c7c4d);border-color:#1ed08b}
+  button.pri{background:linear-gradient(#1b8fd1,#116a9f);border-color:#38c8ff}
+  button.dim{background:var(--bg2)}
+  button.kill{background:linear-gradient(#e0283b,#a8101f);border-color:#ff6b79;font-weight:800;letter-spacing:.5px;
+    animation:pulse 2.2s infinite}
+  @keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(255,77,94,.0)}50%{box-shadow:0 0 14px 2px rgba(255,77,94,.45)}}
+
+  /* ---------- top deck ---------- */
+  header{position:sticky;top:0;z-index:50;background:rgba(8,12,20,.92);backdrop-filter:blur(8px);
+    border-bottom:1px solid var(--line);padding:10px 18px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+  .brand{display:flex;align-items:center;gap:12px}
+  .logo{width:30px;height:30px;border-radius:8px;background:conic-gradient(from 210deg,#38c8ff,#a78bfa,#10e08a,#38c8ff);
+    display:grid;place-items:center;font-weight:900;color:#06090f;font-size:15px}
+  .brand h1{font-size:15px;letter-spacing:.4px}
+  .brand small{display:block;color:var(--dim);font-size:11px}
+  .dot{width:9px;height:9px;border-radius:50%;display:inline-block;background:var(--bad);box-shadow:0 0 8px var(--bad)}
+  .dot.on{background:var(--go);box-shadow:0 0 8px var(--go);animation:blink 1.6s infinite}
+  @keyframes blink{50%{opacity:.45}}
+  .ready{padding:6px 16px;border-radius:999px;font-weight:800;letter-spacing:.6px;border:1px solid;font-size:13px}
+  .ready.go{color:#4dffb4;background:rgba(16,224,138,.13);border-color:var(--go);box-shadow:0 0 18px rgba(16,224,138,.25)}
+  .ready.bench{color:#ffd073;background:rgba(255,176,32,.12);border-color:var(--warn);box-shadow:0 0 18px rgba(255,176,32,.22)}
+  .ready.nogo{color:#ff8a96;background:rgba(255,77,94,.13);border-color:var(--bad);box-shadow:0 0 18px rgba(255,77,94,.28)}
+  .counters{display:flex;gap:6px}
+  .cnt{padding:2px 9px;border-radius:6px;font-weight:700;font-size:12px;background:var(--bg2);border:1px solid var(--line)}
+  .cnt.p{color:var(--go)}.cnt.w{color:var(--warn)}.cnt.f{color:var(--bad)}.cnt.s{color:var(--skip)}
+  .controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  label.tg{display:inline-flex;gap:5px;align-items:center;color:var(--dim);font-size:12px;cursor:pointer}
+
+  main{padding:14px 18px;max-width:1900px;margin:0 auto}
+  .banner{display:none;margin-bottom:12px;padding:10px 14px;border-radius:10px;border:1px solid rgba(255,77,94,.5);
+    background:linear-gradient(90deg,rgba(255,77,94,.14),rgba(255,77,94,.04));color:#ffb3bb}
+  .banner ul{margin:5px 0 0 18px}
+  .banner.bench{border-color:rgba(255,176,32,.5);background:linear-gradient(90deg,rgba(255,176,32,.13),rgba(255,176,32,.03));color:#ffd9a0}
+
+  /* ---------- fleet cards ---------- */
+  .fleet{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:14px;margin-bottom:14px}
+  .card{background:linear-gradient(180deg,var(--bg2),var(--bg1));border:1px solid var(--line);border-radius:14px;overflow:hidden}
+  .card.sel{border-color:#2f6fa8;box-shadow:0 0 0 1px #2f6fa8 inset}
+  .dc-hd{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);
+    background:linear-gradient(90deg,rgba(255,255,255,.04),transparent)}
+  .dtag{font-weight:800;letter-spacing:.6px;padding:2px 10px;border-radius:6px;color:#06090f}
+  .sub{color:var(--dim);font-size:11px;margin-top:2px}
+  .chip{display:inline-block;padding:1px 8px;border-radius:5px;font-size:10.5px;font-weight:800;letter-spacing:.4px;border:1px solid transparent}
+  .chip.ok{color:#4dffb4;background:rgba(16,224,138,.14);border-color:rgba(16,224,138,.4)}
+  .chip.bad{color:#ff8a96;background:rgba(255,77,94,.16);border-color:rgba(255,77,94,.45)}
+  .chip.warn{color:#ffd073;background:rgba(255,176,32,.14);border-color:rgba(255,176,32,.4)}
+  .chip.off{color:var(--dim);background:var(--bg3);border-color:var(--line)}
+  .dc-bd{display:grid;grid-template-columns:150px 1fr;gap:12px;padding:12px 14px}
+  .att canvas{width:150px;height:150px;display:block}
+  .kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px}
+  .k{color:var(--mute);font-size:10px;text-transform:uppercase;letter-spacing:.5px}
+  .v{font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .bar{height:8px;border-radius:5px;background:#0a101b;border:1px solid var(--line);overflow:hidden;position:relative}
+  .bar>i{display:block;height:100%;border-radius:5px;transition:width .25s}
+  .rowline{padding:0 14px 10px}
+  .modes{display:flex;flex-wrap:wrap;gap:5px;padding:0 14px 10px}
+  .motors{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:0 14px 10px}
+  .motors .m{font-size:10px;color:var(--dim);text-align:center}
+  .vbar{height:34px;width:100%;border-radius:5px;background:#0a101b;border:1px solid var(--line);position:relative;overflow:hidden;margin-bottom:2px}
+  .vbar>i{position:absolute;left:0;right:0;bottom:0;background:linear-gradient(#38c8ff,#116a9f);transition:height .2s}
+  .actions{display:flex;flex-wrap:wrap;gap:6px;padding:10px 14px;border-top:1px solid var(--line);background:rgba(0,0,0,.18)}
+  .actions button{padding:4px 9px;font-size:11.5px}
+
+  /* ---------- workspace ---------- */
+  .work{display:grid;grid-template-columns:minmax(520px,1.35fr) minmax(380px,1fr);gap:14px}
+  @media(max-width:1150px){.work{grid-template-columns:1fr}.dc-bd{grid-template-columns:1fr}.att{justify-self:center}}
+  .panel{background:linear-gradient(180deg,var(--bg2),var(--bg1));border:1px solid var(--line);border-radius:14px;margin-bottom:14px;overflow:hidden}
+  .ph{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;padding:9px 14px;border-bottom:1px solid var(--line);font-weight:800;letter-spacing:.3px}
+  .pb{padding:10px 14px}
+  .pills{display:flex;flex-wrap:wrap;gap:5px}
+  .pill{padding:3px 11px;border-radius:999px;background:var(--bg1);border:1px solid var(--line);color:var(--dim);font-weight:700;font-size:11.5px;cursor:pointer}
+  .pill.on{color:#fff;background:rgba(56,200,255,.16);border-color:var(--cyan)}
+  table{width:100%;border-collapse:collapse}
+  th{color:var(--mute);font-size:10.5px;text-transform:uppercase;letter-spacing:.5px;text-align:left;padding:5px 7px;border-bottom:1px solid var(--line)}
+  td{padding:6px 7px;border-bottom:1px solid rgba(30,45,69,.55);vertical-align:top;font-size:12px}
+  tr.f td:first-child{box-shadow:inset 3px 0 var(--bad)}
+  tr.w td:first-child{box-shadow:inset 3px 0 var(--warn)}
+  tr.p td:first-child{box-shadow:inset 3px 0 rgba(16,224,138,.55)}
+  tr.s td:first-child{box-shadow:inset 3px 0 rgba(107,122,147,.5)}
+  .bd{display:inline-block;min-width:44px;text-align:center;padding:1px 7px;border-radius:5px;font-size:10px;font-weight:900;letter-spacing:.4px}
+  .bd.PASS{background:rgba(16,224,138,.18);color:#4dffb4}
+  .bd.WARN{background:rgba(255,176,32,.2);color:#ffd073}
+  .bd.FAIL{background:rgba(255,77,94,.22);color:#ff8a96}
+  .bd.SKIP{background:rgba(107,122,147,.22);color:#9fb0c9}
+  .hint{margin-top:3px;padding:3px 7px;border-radius:5px;background:rgba(56,200,255,.08);border-left:2px solid var(--cyan);color:#a9dcf5;font-size:11px}
+  .dom{color:var(--mute);font-size:10.5px}
+  canvas#arena{width:100%;height:400px;display:block;border-radius:10px;background:#050810;border:1px solid var(--line)}
+  .rc{display:grid;grid-template-columns:48px 1fr 92px;gap:6px 8px;align-items:center;font-size:11px}
+  .rcb{height:12px;border-radius:4px;background:#0a101b;border:1px solid var(--line);position:relative;overflow:hidden}
+  .rcb .zone{position:absolute;top:0;bottom:0;background:rgba(255,77,94,.20)}
+  .rcb .cmd{position:absolute;top:1px;height:4px;width:3px;background:#ffd073;border-radius:2px}
+  .rcb .echo{position:absolute;bottom:1px;height:4px;width:3px;background:#38c8ff;border-radius:2px}
+  .log{height:190px;overflow:auto;background:#050810;border:1px solid var(--line);border-radius:8px;padding:7px;font:11.5px ui-monospace,monospace}
+  .log div{margin-bottom:2px}.INFO{color:#c4d0e6}.WARN{color:var(--warn)}.ERROR{color:var(--bad);font-weight:700}
+  .empty{color:var(--mute);padding:18px;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">D</div>
+    <div><h1>DRONA<span style="color:var(--cyan)">AV</span> MISSION CONTROL<small>Pre-Flight Validation &amp; Swarm GCS</small></h1></div>
+    <span class="dot" id="wsDot"></span><span id="wsTxt" class="mono" style="color:var(--dim)">connecting…</span>
+  </div>
+  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    <span class="ready nogo" id="readyBadge">HOLD — NO-GO</span>
+    <div class="counters">
+      <span class="cnt p mono" id="cP">P 0</span><span class="cnt w mono" id="cW">W 0</span>
+      <span class="cnt f mono" id="cF">F 0</span><span class="cnt s mono" id="cS">S 0</span>
+    </div>
+  </div>
+  <div class="controls">
+    <select id="profile" title="Validation profile">
+      <option value="full">Full Flight Stack</option>
+      <option value="bench">Hardware Bench (Wi-Fi/FC only)</option>
+    </select>
+    <select id="fleet" title="Active fleet">
+      <option value="1">1 Drone</option><option value="1,2">2 Drones (d1–d2)</option>
+      <option value="1,2,3">3 Drones</option><option value="1,2,3,4">4 Drones (Swarm)</option>
+    </select>
+    <label class="tg"><input type="checkbox" id="strict" /> Strict</label>
+    <button class="pri" id="bRun">Run Pre-Flight</button>
+    <button class="go" id="bArm" disabled>Arm Fleet</button>
+    <button class="dim" id="bDisarm">Disarm</button>
+    <button class="dim" id="bExport">Export Report</button>
+    <button class="kill" id="bKill">KILL ALL [SPACE]</button>
+  </div>
+</header>
+
+<main>
+  <div class="banner" id="banner"></div>
+  <section class="fleet" id="fleetGrid"></section>
+
+  <div class="work">
+    <div>
+      <div class="panel">
+        <div class="ph">
+          <span>Pre-Flight Validation Matrix</span>
+          <div style="display:flex;gap:10px;flex-wrap:wrap">
+            <div class="pills" id="tgtPills"></div>
+            <div class="pills" id="fltPills"></div>
+          </div>
+        </div>
+        <div class="pb" style="padding:0 6px 8px">
+          <table>
+            <thead><tr><th style="width:62px">ID</th><th>Check</th><th style="width:56px">Status</th><th style="width:190px">Measured</th><th style="width:150px">Threshold</th></tr></thead>
+            <tbody id="matrix"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="panel">
+        <div class="ph"><span>Tactical Arena (top-down)</span><span class="mono" style="color:var(--dim);font-weight:500">↑ +X (Mag North) · ← +Y (West)</span></div>
+        <div class="pb"><canvas id="arena" width="720" height="460"></canvas><div class="mono" id="pairs" style="margin-top:8px;color:var(--dim)"></div></div>
+      </div>
+      <div class="panel">
+        <div class="ph"><span id="rcTitle">RC Command vs FC Echo</span><span style="color:var(--dim);font-weight:500;font-size:11px"><b style="color:#ffd073">■</b> command &nbsp;<b style="color:#38c8ff">■</b> FC echo &nbsp;<b style="color:#ff6b79">▒</b> mode zone</span></div>
+        <div class="pb"><div class="rc" id="rcBox"></div></div>
+      </div>
+      <div class="panel">
+        <div class="ph"><span>Event Console</span><button class="dim" id="bClr" style="padding:2px 9px;font-size:11px">Clear</button></div>
+        <div class="pb"><div class="log" id="log"></div></div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const WS_URL = `ws://${location.hostname || '127.0.0.1'}:8765`;
+  const COL = {1:'#38c8ff',2:'#c084fc',3:'#fb923c',4:'#f472b6'};
+  let ws = null, report = null, snap = null, selected = 1, target = 'all', filter = 'all';
+  let msgCount = 0, msgRate = 0;
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const f = (v, d = 2) => (v == null || Number.isNaN(v)) ? '—' : Number(v).toFixed(d);
+
+  function log(level, text) {
+    const b = $('log'), d = document.createElement('div');
+    d.className = level; d.textContent = `[${new Date().toLocaleTimeString()}] ${level}  ${text}`;
+    b.appendChild(d); while (b.children.length > 250) b.removeChild(b.firstChild); b.scrollTop = b.scrollHeight;
+  }
+  function send(o) {
+    if (!ws || ws.readyState !== 1) return log('WARN', 'Not connected to server');
+    ws.send(JSON.stringify(o));
+  }
+  setInterval(() => { msgRate = msgCount; msgCount = 0; if (ws && ws.readyState === 1) $('wsTxt').textContent = `live · ${msgRate} msg/s`; }, 1000);
+
+  function connect() {
+    ws = new WebSocket(WS_URL);
+    ws.onopen = () => { $('wsDot').classList.add('on'); log('INFO', `Connected ${WS_URL}`); };
+    ws.onclose = () => { $('wsDot').classList.remove('on'); $('wsTxt').textContent = 'disconnected — retrying'; setTimeout(connect, 2000); };
+    ws.onmessage = (ev) => {
+      msgCount++;
+      let m; try { m = JSON.parse(ev.data); } catch { return; }
+      switch (m.op) {
+        case 'preflight_report': report = m; renderReport(); break;
+        case 'telemetry_snapshot': snap = m; renderSnap(); break;
+        case 'event_log': log(m.level || 'INFO', m.text || ''); break;
+        case 'arm_result': log(m.ok ? 'INFO' : 'ERROR', m.ok ? `ARMED ${JSON.stringify(m.drone_ids)}` : (m.error || 'arm refused')); break;
+        case 'calibrate_result': log(m.ok ? 'INFO' : 'WARN', m.message || m.error); break;
+        case 'bench_axis_result': log(m.ok ? 'INFO' : 'WARN', m.ok ? m.instructions : m.error); break;
+        case 'error': log('ERROR', m.error); break;
+      }
+    };
+  }
+
+  /* ---------------- report / matrix ---------------- */
+  function renderReport() {
+    const r = report, go = r.overall === 'GO', bench = !!r.bench_only_mode;
+    const rb = $('readyBadge');
+    if (go && bench) { rb.className = 'ready bench'; rb.textContent = 'BENCH READY — ARM LOCKED'; }
+    else if (go) { rb.className = 'ready go'; rb.textContent = 'GO FOR FLIGHT'; }
+    else { rb.className = 'ready nogo'; rb.textContent = 'HOLD — NO-GO'; }
+    $('cP').textContent = `P ${r.counts.PASS}`; $('cW').textContent = `W ${r.counts.WARN}`;
+    $('cF').textContent = `F ${r.counts.FAIL}`; $('cS').textContent = `S ${r.counts.SKIP}`;
+    $('bArm').disabled = !go || bench;
+    $('strict').checked = !!r.strict_mode;
+    $('profile').value = bench ? 'bench' : 'full';
+    const fl = (r.drone_ids || [1]).join(','); if ([...$('fleet').options].some(o => o.value === fl)) $('fleet').value = fl;
+    if (!(r.drone_ids || []).includes(selected)) selected = r.drone_ids[0];
+
+    const bn = $('banner');
+    if (bench) { bn.className = 'banner bench'; bn.style.display = 'block';
+      bn.innerHTML = '<b>Hardware Bench profile:</b> camera / controller / planner checks are skipped and ARM is locked. Switch to “Full Flight Stack” for takeoff.'; }
+    else if (r.blocker_reasons && r.blocker_reasons.length) { bn.className = 'banner'; bn.style.display = 'block';
+      bn.innerHTML = `<b>Arming blocked — ${r.blocker_reasons.length} blocker(s)</b><ul>` +
+        r.blocker_reasons.slice(0, 7).map(x => `<li>${esc(x)}</li>`).join('') +
+        (r.blocker_reasons.length > 7 ? `<li>…and ${r.blocker_reasons.length - 7} more</li>` : '') + '</ul>'; }
+    else bn.style.display = 'none';
+
+    renderTargetPills(); renderMatrix(); renderFleet(); renderRc();
+  }
+
+  function renderTargetPills() {
+    const ids = report.drone_ids || [1];
+    const items = [['all', 'All'], ['swarm', 'Swarm']].concat(ids.map(d => [String(d), `Drone ${d}`]));
+    $('tgtPills').innerHTML = items.map(([k, t]) => `<span class="pill ${target === k ? 'on' : ''}" data-t="${k}">${t}</span>`).join('');
+    $('tgtPills').querySelectorAll('.pill').forEach(e => e.onclick = () => { target = e.dataset.t; if (/^\d+$/.test(target)) selected = Number(target); renderReport(); renderSnap(); });
+    const fl = [['all', 'All'], ['FAIL', 'Fails'], ['WARN', 'Warns'], ['PASS', 'Pass'], ['SKIP', 'Skip']];
+    $('fltPills').innerHTML = fl.map(([k, t]) => `<span class="pill ${filter === k ? 'on' : ''}" data-f="${k}">${t}</span>`).join('');
+    $('fltPills').querySelectorAll('.pill').forEach(e => e.onclick = () => { filter = e.dataset.f; renderMatrix(); renderTargetPills(); });
+  }
+
+  function renderMatrix() {
+    const r = report; let rows = [];
+    const addSwarm = () => (r.swarm_checks || []).forEach(c => rows.push({ ...c, scope: 'Swarm' }));
+    const addDrone = (d) => ((r.drones[String(d)] || {}).checks || []).forEach(c => rows.push({ ...c, scope: `d${d}` }));
+    if (target === 'all') { addSwarm(); (r.drone_ids || []).forEach(addDrone); }
+    else if (target === 'swarm') addSwarm();
+    else addDrone(Number(target));
+    if (filter !== 'all') rows = rows.filter(c => c.status === filter);
+    const order = { FAIL: 0, WARN: 1, PASS: 2, SKIP: 3 };
+    rows.sort((a, b) => order[a.status] - order[b.status]);
+    $('matrix').innerHTML = rows.length ? rows.map(c => `
+      <tr class="${c.status[0].toLowerCase()}">
+        <td class="mono">${esc(c.id)}<div class="dom">${esc(c.scope)}</div></td>
+        <td><b>${esc(c.label)}</b><div class="dom">${esc(c.domain)} · ${esc(c.severity)}</div>
+          <div style="color:var(--dim);font-size:11.5px">${esc(c.message)}</div>
+          ${c.hint && (c.status === 'FAIL' || c.status === 'WARN') ? `<div class="hint">${esc(c.hint)}</div>` : ''}</td>
+        <td><span class="bd ${c.status}">${c.status}</span></td>
+        <td class="mono">${esc(c.value)}</td>
+        <td class="mono" style="color:var(--mute)">${esc(c.threshold)}</td>
+      </tr>`).join('') : '<tr><td colspan="5" class="empty">No checks match this filter.</td></tr>';
+  }
+
+  /* ---------------- fleet cards ---------------- */
+  function chip(txt, cls) { return `<span class="chip ${cls}">${esc(txt)}</span>`; }
+  function renderFleet() {
+    if (!report) return;
+    const ids = report.drone_ids || [1];
+    const grid = $('fleetGrid');
+    // rebuild only when set of cards or selection changes; canvases are redrawn in renderSnap
+    const sig = ids.join(',') + '|' + selected + '|' + !!report.bench_only_mode + '|' + ids.map(d => report.drones[d]?.ready).join('');
+    if (grid.dataset.sig !== sig) {
+      grid.dataset.sig = sig;
+      grid.innerHTML = ids.map(d => {
+        const dr = report.drones[String(d)] || {}, ready = !!dr.ready, bench = !!report.bench_only_mode;
+        return `<div class="card ${d === selected ? 'sel' : ''}" id="card${d}">
+          <div class="dc-hd">
+            <div><span class="dtag" style="background:${COL[d] || '#38c8ff'}">DRONE ${d}</span>
+              <div class="sub mono" id="sub${d}">—</div></div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end" id="badges${d}"></div>
+          </div>
+          <div class="dc-bd">
+            <div class="att"><canvas id="att${d}" width="300" height="300"></canvas></div>
+            <div>
+              <div class="kv" id="kv${d}"></div>
+              <div style="margin-top:8px"><div class="k">Battery</div><div class="bar"><i id="batt${d}" style="width:0%"></i></div>
+                <div class="mono" style="font-size:11.5px;margin-top:3px" id="battTxt${d}">—</div></div>
+            </div>
+          </div>
+          <div class="modes" id="modes${d}"></div>
+          <div class="motors" id="motors${d}"></div>
+          <div class="actions">
+            <button class="dim" data-a="focus" data-d="${d}">Focus</button>
+            <button class="dim" data-a="cal" data-d="${d}">Calibrate ACC</button>
+            <button class="dim" data-a="axis" data-d="${d}">Axis Check</button>
+            <button class="dim" data-a="axisok" data-d="${d}">Confirm +X</button>
+            <button class="go" data-a="arm" data-d="${d}" ${(!ready || bench) ? 'disabled' : ''}>Arm d${d}</button>
+            <button class="dim" data-a="disarm" data-d="${d}">Disarm d${d}</button>
+          </div></div>`;
+      }).join('');
+      grid.querySelectorAll('button[data-a]').forEach(b => b.onclick = () => {
+        const d = Number(b.dataset.d), a = b.dataset.a;
+        if (a === 'focus') { selected = d; target = String(d); renderReport(); renderSnap(); }
+        else if (a === 'cal') send({ op: 'calibrate_acc', drone_id: d });
+        else if (a === 'axis') send({ op: 'bench_axis_start', drone_id: d });
+        else if (a === 'axisok') send({ op: 'bench_axis_confirm', drone_id: d, confirmed: true });
+        else if (a === 'arm') send({ op: 'arm', drone_ids: [d], force: false });
+        else if (a === 'disarm') send({ op: 'disarm', drone_ids: [d] });
+      });
+    }
+    ids.forEach(d => {
+      const dr = report.drones[String(d)] || {}, ready = !!dr.ready, c = dr.counts || {};
+      const el = $('badges' + d); if (!el) return;
+      el.innerHTML = chip(ready ? 'READY' : 'NO-GO', ready ? 'ok' : 'bad') + chip(`F${c.FAIL || 0}/W${c.WARN || 0}`, (c.FAIL ? 'bad' : (c.WARN ? 'warn' : 'ok')));
+    });
+  }
+
+  function drawAttitude(cv, roll, pitch, yaw, col) {
+    const x = cv.getContext('2d'), W = cv.width, H = cv.height, cx = W / 2, cy = H / 2, R = W / 2 - 10;
+    x.clearRect(0, 0, W, H);
+    x.save(); x.beginPath(); x.arc(cx, cy, R, 0, 7); x.clip();
+    x.translate(cx, cy); x.rotate(-(roll || 0) * Math.PI / 180);
+    const off = Math.max(-R, Math.min(R, (pitch || 0) * 3.2));
+    x.fillStyle = '#12304f'; x.fillRect(-R * 2, -R * 2, R * 4, R * 2 + off);
+    x.fillStyle = '#4a3322'; x.fillRect(-R * 2, off, R * 4, R * 2);
+    x.strokeStyle = '#e8eef9'; x.lineWidth = 2; x.beginPath(); x.moveTo(-R, off); x.lineTo(R, off); x.stroke();
+    x.lineWidth = 1; x.fillStyle = '#cfe0f5'; x.font = '10px monospace'; x.textAlign = 'center';
+    for (let p = -20; p <= 20; p += 10) { if (!p) continue; const y = off - p * 3.2, w = p % 20 ? 14 : 24;
+      x.beginPath(); x.moveTo(-w, y); x.lineTo(w, y); x.stroke(); x.fillText(String(Math.abs(p)), w + 12, y + 3); }
+    x.restore();
+    x.strokeStyle = col; x.lineWidth = 3; x.beginPath(); x.arc(cx, cy, R, 0, 7); x.stroke();
+    // fixed aircraft symbol
+    x.strokeStyle = '#ffd073'; x.lineWidth = 3; x.beginPath(); x.moveTo(cx - 34, cy); x.lineTo(cx - 10, cy); x.lineTo(cx, cy + 8); x.lineTo(cx + 10, cy); x.lineTo(cx + 34, cy); x.stroke();
+    // compass tick for yaw (north marker on rim)
+    const a = (-(yaw || 0) - 90) * Math.PI / 180;
+    x.fillStyle = '#ff4d5e'; x.beginPath(); x.arc(cx + Math.cos(a) * (R + 0), cy + Math.sin(a) * (R + 0), 6, 0, 7); x.fill();
+    x.fillStyle = '#fff'; x.font = 'bold 9px monospace'; x.textAlign = 'center'; x.fillText('N', cx + Math.cos(a) * R, cy + Math.sin(a) * R + 3);
+  }
+
+  function renderSnap() {
+    if (!snap || !report) return;
+    const ids = report.drone_ids || [1];
+    ids.forEach(d => {
+      const s = (snap.drones || {})[String(d)]; if (!s || !$('kv' + d)) return;
+      $('sub' + d).textContent = `${s.ip_address || 'ip n/a'} · ${(s.uid || 'uid n/a').slice(0, 17)}`;
+      const link = s.rates || {};
+      const badges = $('badges' + d); const dr = report.drones[String(d)] || {}, c = dr.counts || {};
+      badges.innerHTML = chip(dr.ready ? 'READY' : 'NO-GO', dr.ready ? 'ok' : 'bad') + chip(`F${c.FAIL || 0}/W${c.WARN || 0}`, c.FAIL ? 'bad' : (c.WARN ? 'warn' : 'ok')) +
+        chip(s.armed ? 'ARMED' : 'DISARMED', s.armed ? 'bad' : 'off');
+      $('kv' + d).innerHTML = [
+        ['Attitude', s.roll_deg != null ? `R${f(s.roll_deg, 1)}° P${f(s.pitch_deg, 1)}° Y${f(s.yaw_deg, 0)}°` : '—'],
+        ['Altitude', s.alt_m != null ? `${f(s.alt_m, 2)} m` : '—'],
+        ['IMU link', `${f(link.sensor_hz, 0)} Hz`],
+        ['Odom link', link.odom_hz ? `${f(link.odom_hz, 0)} Hz` : '— (no camera)'],
+        ['I²C errors', s.i2c_errors ?? '—'],
+        ['FC cycle', s.cycle_time_us != null ? `${s.cycle_time_us} µs` : '—'],
+        ['Position', s.pos ? `${f(s.pos[0])}, ${f(s.pos[1])}, ${f(s.pos[2])}` : '—'],
+        ['Track err', s.tracking_error_m != null ? `${f(s.tracking_error_m * 100, 1)} cm` : '—'],
+        ['ACC trim', s.trim ? `${s.trim[0]}, ${s.trim[1]}` : '—'],
+        ['Firmware', s.variant ? `${s.variant} · ${s.build_date || ''}` : '—'],
+      ].map(([k, v]) => `<div><div class="k">${k}</div><div class="v mono">${esc(v)}</div></div>`).join('');
+
+      const v = s.battery_v, soc = s.battery_soc_pct;
+      const pct = soc != null ? soc : (v != null ? Math.max(0, Math.min(100, (v - 3.3) / 0.9 * 100)) : 0);
+      const bi = $('batt' + d); bi.style.width = pct + '%';
+      bi.style.background = pct >= 50 ? 'linear-gradient(90deg,#0c9f68,#10e08a)' : (pct >= 30 ? 'linear-gradient(90deg,#c78410,#ffb020)' : 'linear-gradient(90deg,#b01626,#ff4d5e)');
+      $('battTxt' + d).textContent = `${v != null ? f(v, 3) + ' V' : '—'} · ${soc != null ? soc + '%' : '—'} · ${s.mah_drawn != null ? s.mah_drawn + ' mAh used' : '—'} · ${s.current_ma != null ? s.current_ma + ' mA' : '—'}` +
+        (s.battery_warning ? `  ⚠ WARN ${s.battery_warning}` : '');
+
+      const modes = s.active_modes;
+      $('modes' + d).innerHTML = modes ? (modes.length ? modes.map(m => {
+        const bad = ['BARO', 'HEADFREE', 'MAG', 'FAILSAFE'].includes(m);
+        const good = m === 'ANGLE';
+        return chip((bad ? '⚠ ' : '') + m, bad ? 'bad' : (good ? 'ok' : 'warn'));
+      }).join('') : chip('NO MODES', 'warn')) : chip('modes: waiting for fc_status', 'off');
+
+      const mo = s.motors;
+      $('motors' + d).innerHTML = mo ? mo.slice(0, 4).map((p, i) => {
+        const h = Math.max(0, Math.min(100, (p - 1000) / 10));
+        return `<div><div class="vbar"><i style="height:${h}%"></i></div><div class="m mono">M${i + 1} ${p}</div></div>`;
+      }).join('') : '<div class="m" style="grid-column:1/-1">motors: waiting for fc_status</div>';
+
+      const cv = $('att' + d); if (cv) drawAttitude(cv, s.roll_deg, s.pitch_deg, s.yaw_deg, COL[d] || '#38c8ff');
+      const card = $('card' + d); if (card) card.classList.toggle('sel', d === selected);
+    });
+    renderArena(); renderRc();
+  }
+
+  /* ---------------- arena ---------------- */
+  function renderArena() {
+    const cv = $('arena'), x = cv.getContext('2d'), W = cv.width, H = cv.height;
+    x.clearRect(0, 0, W, H);
+    const a = snap.arena || { x_min: -1.5, x_max: 1.5, y_min: -1.5, y_max: 1.5, wall_margin_m: .25 };
+    const pad = 36, sx = Math.max(a.x_max - a.x_min, .5), sy = Math.max(a.y_max - a.y_min, .5);
+    const sc = Math.min((W - 2 * pad) / sy, (H - 2 * pad) / sx), cx = W / 2, cy = H / 2, mx = (a.x_min + a.x_max) / 2, my = (a.y_min + a.y_max) / 2;
+    const P = (wx, wy) => [cx - (wy - my) * sc, cy - (wx - mx) * sc];
+    x.lineWidth = 1; x.font = '10px monospace'; x.fillStyle = '#4a5a76'; x.strokeStyle = '#0f1a2b';
+    for (let g = Math.ceil(a.x_min * 2) / 2; g <= a.x_max + 1e-6; g += .5) { const [x1, y1] = P(g, a.y_min), [x2, y2] = P(g, a.y_max); x.beginPath(); x.moveTo(x1, y1); x.lineTo(x2, y2); x.stroke(); x.fillText(g.toFixed(1), x2 + 4, y2 + 3); }
+    for (let g = Math.ceil(a.y_min * 2) / 2; g <= a.y_max + 1e-6; g += .5) { const [x1, y1] = P(a.x_min, g), [x2, y2] = P(a.x_max, g); x.beginPath(); x.moveTo(x1, y1); x.lineTo(x2, y2); x.stroke(); x.fillText(g.toFixed(1), x1 - 8, y1 + 14); }
+    const [bx1, by1] = P(a.x_max, a.y_max), [bx2, by2] = P(a.x_min, a.y_min);
+    x.strokeStyle = '#ff4d5e'; x.lineWidth = 2; x.strokeRect(bx1, by1, bx2 - bx1, by2 - by1);
+    const m = a.wall_margin_m || .25, [m1, n1] = P(a.x_max - m, a.y_max - m), [m2, n2] = P(a.x_min + m, a.y_min + m);
+    x.setLineDash([6, 5]); x.strokeStyle = 'rgba(255,176,32,.55)'; x.lineWidth = 1.2; x.strokeRect(m1, n1, m2 - m1, n2 - n1); x.setLineDash([]);
+    const [ox, oy] = P(0, 0), [nx, ny] = P(.3, 0), [wx, wy] = P(0, .3);
+    x.lineWidth = 2; x.strokeStyle = '#ff6b79'; x.beginPath(); x.moveTo(ox, oy); x.lineTo(nx, ny); x.stroke(); x.fillStyle = '#ff6b79'; x.fillText('+X N', nx + 4, ny + 4);
+    x.strokeStyle = '#4dffb4'; x.beginPath(); x.moveTo(ox, oy); x.lineTo(wx, wy); x.stroke(); x.fillStyle = '#4dffb4'; x.fillText('+Y W', wx - 34, wy - 4);
+    const dr = snap.drones || {};
+    (snap.pairs || []).forEach(p => {
+      const A = dr[p.a], B = dr[p.b]; if (!A?.pos || !B?.pos) return;
+      const [x1, y1] = P(A.pos[0], A.pos[1]), [x2, y2] = P(B.pos[0], B.pos[1]);
+      x.strokeStyle = p.warning ? '#ff4d5e' : 'rgba(134,150,179,.4)'; x.lineWidth = p.warning ? 2.5 : 1; x.beginPath(); x.moveTo(x1, y1); x.lineTo(x2, y2); x.stroke();
+      x.fillStyle = p.warning ? '#ffb3bb' : '#8696b3'; x.font = '11px monospace'; x.fillText(`${p.dist_m.toFixed(2)}m`, (x1 + x2) / 2 + 5, (y1 + y2) / 2 - 5);
+    });
+    Object.values(dr).forEach(d => {
+      const col = COL[d.drone_id] || '#38c8ff';
+      if (d.planned_path && d.planned_path.length > 1) { x.strokeStyle = col; x.globalAlpha = .5; x.lineWidth = 2; x.beginPath();
+        d.planned_path.forEach((p, i) => { const [px, py] = P(p[0], p[1]); i ? x.lineTo(px, py) : x.moveTo(px, py); }); x.stroke(); x.globalAlpha = 1; }
+      if (d.setpoint) { const [sx2, sy2] = P(d.setpoint[0], d.setpoint[1]); x.strokeStyle = '#10e08a'; x.lineWidth = 2;
+        x.beginPath(); x.moveTo(sx2 - 7, sy2); x.lineTo(sx2 + 7, sy2); x.moveTo(sx2, sy2 - 7); x.lineTo(sx2, sy2 + 7); x.stroke(); }
+      if (d.pos) {
+        const [px, py] = P(d.pos[0], d.pos[1]);
+        if (d.setpoint) { const [sx2, sy2] = P(d.setpoint[0], d.setpoint[1]); x.setLineDash([3, 3]); x.strokeStyle = '#ffd073'; x.lineWidth = 1.2; x.beginPath(); x.moveTo(px, py); x.lineTo(sx2, sy2); x.stroke(); x.setLineDash([]); }
+        // heading cone: yaw 0 = +X (north, canvas up); positive yaw rotates clockwise from North
+        const hd = ((d.yaw_deg || 0) * Math.PI) / 180, hx = Math.sin(hd), hy = -Math.cos(hd);
+        x.fillStyle = col + '55'; x.beginPath(); x.moveTo(px, py);
+        x.arc(px, py, 30, Math.atan2(hy, hx) - .35, Math.atan2(hy, hx) + .35); x.closePath(); x.fill();
+        x.fillStyle = col; x.beginPath(); x.arc(px, py, 9, 0, 7); x.fill(); x.strokeStyle = d.armed ? '#10e08a' : '#050810'; x.lineWidth = 3; x.stroke();
+        x.fillStyle = '#fff'; x.font = 'bold 11px monospace'; x.fillText(`d${d.drone_id}  z=${d.pos[2].toFixed(2)}m`, px + 13, py + 4);
+      }
+    });
+    const pr = snap.pairs || [];
+    $('pairs').textContent = pr.length ? 'Separation: ' + pr.map(p => `d${p.a}-d${p.b} ${p.dist_m.toFixed(2)}m${p.warning ? ' [LOW]' : ''}`).join('  ·  ') : 'No overhead localization — arena shows only drones with /dN_odom.';
+  }
+
+  /* ---------------- RC loopback ---------------- */
+  function renderRc() {
+    if (!snap) return;
+    const s = (snap.drones || {})[String(selected)];
+    $('rcTitle').textContent = `RC Command vs FC Echo — Drone ${selected}`;
+    if (!s || (!s.rc_cmd && !s.rc_echo)) { $('rcBox').innerHTML = '<div class="empty" style="grid-column:1/-1">Waiting for /fc_status or controller command…</div>'; return; }
+    const names = ['Roll', 'Pitch', 'Yaw', 'Thr', 'AUX1', 'AUX2', 'AUX3', 'AUX4'];
+    const zones = { 4: [[1300, 1700]], 6: [[1300, 2000]], 7: [[1300, 2000]] }; // AUX1 headfree, AUX3 baro, AUX4 arm
+    const pos = (u) => Math.max(0, Math.min(100, (u - 1000) / 10));
+    $('rcBox').innerHTML = names.map((n, i) => {
+      const c = s.rc_cmd ? s.rc_cmd[i] : null, e = s.rc_echo ? s.rc_echo[i] : null;
+      const z = (zones[i] || []).map(([a, b]) => `<div class="zone" style="left:${pos(a)}%;width:${pos(b) - pos(a)}%"></div>`).join('');
+      return `<div class="mono" style="color:var(--dim)">${n}</div>
+        <div class="rcb">${i === 7 ? '' : z}${i === 7 ? `<div class="zone" style="left:${pos(1300)}%;width:${100 - pos(1300)}%;background:rgba(16,224,138,.16)"></div>` : ''}
+          ${c != null ? `<div class="cmd" style="left:${pos(c)}%"></div>` : ''}${e != null ? `<div class="echo" style="left:${pos(e)}%"></div>` : ''}</div>
+        <div class="mono" style="text-align:right">${c ?? '—'} / ${e ?? '—'}</div>`;
+    }).join('');
+  }
+
+  /* ---------------- wiring ---------------- */
+  $('bRun').onclick = () => send({ op: 'run_preflight' });
+  $('bArm').onclick = () => send({ op: 'arm', force: false });
+  $('bDisarm').onclick = () => send({ op: 'disarm' });
+  $('bKill').onclick = () => send({ op: 'kill_all' });
+  $('bClr').onclick = () => { $('log').innerHTML = ''; };
+  $('fleet').onchange = () => send({ op: 'set_config', config: { drone_ids: $('fleet').value.split(',').map(Number) } });
+  $('profile').onchange = () => send({ op: 'set_config', config: { bench_only_mode: $('profile').value === 'bench' } });
+  $('strict').onchange = () => send({ op: 'set_config', config: { strict_mode: $('strict').checked } });
+  $('bExport').onclick = () => {
+    if (!report) return log('WARN', 'No report yet');
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = `preflight_report_${new Date().toISOString().replace(/[:.]/g, '-')}.json`; a.click(); URL.revokeObjectURL(a.href);
+  };
+  addEventListener('keydown', (e) => {
+    if (e.code === 'Space' && !['INPUT', 'SELECT', 'BUTTON'].includes(e.target.tagName)) { e.preventDefault(); send({ op: 'kill_all' }); }
+  });
+  connect();
+})();
+</script>
+</body>
+</html>
