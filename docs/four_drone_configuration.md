@@ -12,7 +12,7 @@ colcon build --packages-up-to plutodrone plutoserver
 source install/setup.bash
 ```
 
-Replace `<ros_distro>` with the installed distribution, such as `humble` or `jazzy`.
+Replace `<ros_distro>` with the installed distribution, `humble`.
 
 ## Launch the four drone connections
 

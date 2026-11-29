@@ -22,7 +22,7 @@ read directly by `pluto_localization`.
 
 ```bash
 cd ~/DronaAv
-source /opt/ros/jazzy/setup.bash
+source /opt/ros/humble/setup.bash
 source install/setup.bash
 
 ros2 launch camera_calibration camera_calibration.launch.py

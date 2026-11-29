@@ -1,13 +1,13 @@
-# Multi-Drone Setup (ROS 2 Jazzy)
+# Multi-Drone Setup (ROS 2 Humble)
 
 This guide explains how to build, launch, and test multiple Pluto drones simultaneously using the `plutodrone` ROS 2 package.
 
 ## 1. Environment Setup
 
-Open a terminal and source ROS 2 Jazzy and the DronaAv workspace:
+Open a terminal and source ROS 2 Humble and the DronaAv workspace:
 
 ```bash
-source /opt/ros/jazzy/setup.bash
+source /opt/ros/humble/setup.bash
 cd ~/DronaAv
 source install/setup.bash
 ```
@@ -18,7 +18,7 @@ Whenever the package is modified, rebuild it:
 
 ```bash
 cd ~/DronaAv
-source /opt/ros/jazzy/setup.bash
+source /opt/ros/humble/setup.bash
 colcon build --packages-select plutodrone
 source install/setup.bash
 ```
@@ -82,7 +82,7 @@ This separates the ROS communication interfaces for individual drones.
 In another terminal, source the workspace:
 
 ```bash
-source /opt/ros/jazzy/setup.bash
+source /opt/ros/humble/setup.bash
 cd ~/DronaAv
 source install/setup.bash
 ```

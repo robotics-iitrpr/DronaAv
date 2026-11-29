@@ -7,7 +7,6 @@
   <maintainer email="robotics@iitrpr.ac.in">robotics-iitrpr</maintainer>
   <license>GPL-3.0-or-later</license>
 
-  <depend>rclpy</depend>
   <depend>sensor_msgs</depend>
   <depend>cv_bridge</depend>
 
