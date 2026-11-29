@@ -22,8 +22,10 @@ from ring_geometry import (  # noqa: E402
     PolarReconfigSpline,
     compute_max_camera_fov_radius,
     compute_polar_start,
+    compute_safe_land_duration,
     compute_target_radius,
     eval_polar_pose_vel,
+    eval_safe_land_z_vz,
     eval_wave_z_vz,
     hermite_eval,
     quintic_profile,
@@ -518,6 +520,35 @@ class TestSelfHealingCircularSwarm(unittest.TestCase):
             self.assertAlmostEqual(r_final, 0.50, places=6)
             self.assertLess(math.hypot(v_final[0], v_final[1]), 1e-6)
             self.assertAlmostEqual(math.hypot(p_final[0], p_final[1]), 0.50, places=6)
+
+    # ------------------------------------------------------------------
+    # 9. Smooth Velocity-Limited Monotonic Safe Landing Quintic
+    # ------------------------------------------------------------------
+    def test_safe_landing_monotonic_velocity_limited_quintic(self) -> None:
+        z_touchdown = 0.05
+        for z0 in (0.40, 1.00, 1.30, 1.60):
+            dur = compute_safe_land_duration(z0, z_touchdown=z_touchdown)
+            self.assertGreaterEqual(dur, max(2.5, z0 / 0.30) - 1e-9)
+
+            z_start, vz_start = eval_safe_land_z_vz(z0, z_touchdown, 0.0, dur)
+            self.assertAlmostEqual(z_start, z0, places=9)
+            self.assertAlmostEqual(vz_start, 0.0, places=9)
+
+            prev_z = z_start
+            peak_down_speed = 0.0
+            steps = 200
+            for k in range(1, steps + 1):
+                t = (dur * k) / float(steps)
+                z_cur, vz_cur = eval_safe_land_z_vz(z0, z_touchdown, t, dur)
+                self.assertLessEqual(z_cur, prev_z + 1e-12)
+                self.assertLessEqual(vz_cur, 1e-12)
+                peak_down_speed = max(peak_down_speed, abs(vz_cur))
+                prev_z = z_cur
+
+            self.assertLessEqual(peak_down_speed, 0.35 + 1e-9)
+            z_end, vz_end = eval_safe_land_z_vz(z0, z_touchdown, dur, dur)
+            self.assertAlmostEqual(z_end, z_touchdown, places=9)
+            self.assertAlmostEqual(vz_end, 0.0, places=9)
 
 
 if __name__ == '__main__':

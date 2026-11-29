@@ -514,3 +514,48 @@ class PolarReconfigSpline:
         )
         return pos, vel, r_now, psi_now
 
+
+def compute_safe_land_duration(
+    z0: float,
+    z_touchdown: float = 0.05,
+    mean_descent_speed: float = 0.30,
+    max_peak_speed: float = 0.32,
+    min_duration: float = 2.5,
+) -> float:
+    """Compute gentle landing duration guaranteeing T >= max(2.5, z0/0.30) and peak |vz| <= 0.35 m/s."""
+    z0_f = max(0.0, float(z0))
+    dz = max(0.0, z0_f - float(z_touchdown))
+    t_mean = z0_f / max(0.05, float(mean_descent_speed))
+    # Peak velocity of minimum-jerk quintic s(tau) is (15/8) * dz / T = 1.875 * dz / T
+    t_peak = (1.875 * dz) / max(0.05, float(max_peak_speed))
+    return max(float(min_duration), t_mean, t_peak)
+
+
+def eval_safe_land_z_vz(
+    z0: float,
+    z_touchdown: float,
+    elapsed: float,
+    duration: float,
+    vz0: float = 0.0,
+    max_peak_speed: float = 0.32,
+) -> Tuple[float, float]:
+    """Evaluate monotonic velocity-limited vertical landing pose and feedforward velocity."""
+    z0_f = float(z0)
+    zt_f = float(z_touchdown)
+    if z0_f <= zt_f:
+        return z0_f, 0.0
+    dur = max(1e-3, float(duration))
+    tau = max(0.0, min(1.0, float(elapsed) / dur))
+    if tau >= 1.0:
+        return zt_f, 0.0
+    dz_mag = z0_f - zt_f
+    # Preserve existing downward velocity seamlessly (clamped so Hermite stays strictly monotonic <= 0)
+    vz0_eff = max(-2.5 * dz_mag / dur, -float(max_peak_speed), min(0.0, float(vz0)))
+    if abs(vz0_eff) > 1e-4:
+        z_val, vz_val = hermite_eval(z0_f, vz0_eff, zt_f, 0.0, tau, dur)
+        return z_val, min(0.0, vz_val)
+    s, ds_dt = quintic_profile(tau, dur)
+    dz = zt_f - z0_f
+    return z0_f + dz * s, dz * ds_dt
+
+

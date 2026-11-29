@@ -63,6 +63,10 @@ class SwarmGazeboController(Node):
         self.declare_parameter('repulsion_gain', 0.45)
         self.declare_parameter('max_vel_xy', 1.5)
         self.declare_parameter('max_vel_z', 1.2)
+        self.declare_parameter('land_max_down_vel', 0.45)
+        self.declare_parameter('touchdown_z_thresh', 0.12)
+        self.declare_parameter('touchdown_vz_thresh', 0.08)
+        self.declare_parameter('touchdown_persist_sec', 0.25)
         self.declare_parameter('command_timeout_sec', 0.5)
         self.declare_parameter('world_name', 'swarm_four')
 
@@ -98,6 +102,18 @@ class SwarmGazeboController(Node):
         )
         self.max_vel_xy: float = float(self.get_parameter('max_vel_xy').value)
         self.max_vel_z: float = float(self.get_parameter('max_vel_z').value)
+        self.land_max_down_vel: float = max(
+            0.10, float(self.get_parameter('land_max_down_vel').value)
+        )
+        self.touchdown_z_thresh: float = max(
+            0.02, float(self.get_parameter('touchdown_z_thresh').value)
+        )
+        self.touchdown_vz_thresh: float = max(
+            0.02, float(self.get_parameter('touchdown_vz_thresh').value)
+        )
+        self.touchdown_persist_sec: float = max(
+            0.05, float(self.get_parameter('touchdown_persist_sec').value)
+        )
         self.cmd_timeout: float = float(
             self.get_parameter('command_timeout_sec').value
         )
@@ -120,6 +136,12 @@ class SwarmGazeboController(Node):
         self.drone_enabled: Dict[str, bool] = {ns: True for ns in self.namespaces}
         self.evicted_drones: Set[str] = set()
         self.descending_killed: Set[str] = set()
+        self.swarm_fsm_state: str = 'WAITING_ODOM'
+        self.landing_active: bool = False
+        self.landed_drones: Set[str] = set()
+        self.touchdown_accum_sec: Dict[str, float] = {
+            ns: 0.0 for ns in self.namespaces
+        }
         self.last_sim_time: Dict[str, float] = {}
         self.idle_until_wall: float = 0.0
 
@@ -127,6 +149,7 @@ class SwarmGazeboController(Node):
         self.create_subscription(
             String, '/swarm/command', self._swarm_command_cb, 10
         )
+        self.create_subscription(Empty, '/swarm/land', self._land_notify_cb, 10)
         self.create_subscription(Empty, '/swarm/reset', self._reset_cb, 10)
         self.create_subscription(Empty, '/swarm/start_wave', self._rearm_all_cb, 10)
         self.create_subscription(Empty, '/swarm/takeoff', self._rearm_all_cb, 10)
@@ -251,9 +274,46 @@ class SwarmGazeboController(Node):
                     f'[Gazebo Eviction] Commanding rapid floor drop (vz=-1.5m/s) on {ns} ({reason}).'
                 )
 
+    def _clear_landed_latch(self, reenable_motors: bool = True) -> None:
+        """Clear LANDED touchdown latches on restart, arm, or new takeoff."""
+        self.landing_active = False
+        for ns in self.namespaces:
+            self.touchdown_accum_sec[ns] = 0.0
+        if self.landed_drones:
+            previously_landed = list(self.landed_drones)
+            self.landed_drones.clear()
+            if reenable_motors:
+                for ns in previously_landed:
+                    if ns not in self.evicted_drones:
+                        self._set_drone_motor_enabled(
+                            ns, True, publish_arm_topic=False
+                        )
+
+    def _land_notify_cb(self, _msg: Empty) -> None:
+        """Mark controlled landing active; trajectory generator retains sole setpoint authority."""
+        if not self.landing_active:
+            for ns in self.namespaces:
+                self.integrals[ns][2] = min(0.0, float(self.integrals[ns][2]))
+        self.landing_active = True
+
     def _swarm_state_cb(self, msg: String) -> None:
         raw = msg.data.strip()
+        if not raw:
+            return
         if not raw.startswith('{'):
+            fsm_upper = raw.upper()
+            self.swarm_fsm_state = fsm_upper
+            if fsm_upper == 'LAND':
+                self.landing_active = True
+            elif fsm_upper in (
+                'WAITING_ODOM',
+                'TAKEOFF',
+                'ALIGN_CIRCLE',
+                'ALIGN_LINE',
+                'CIRCULAR_WAVE',
+                'LINE_WAVE',
+            ):
+                self._clear_landed_latch(reenable_motors=True)
             return
         try:
             payload = json.loads(raw)
@@ -261,6 +321,26 @@ class SwarmGazeboController(Node):
             return
         if not isinstance(payload, dict):
             return
+
+        fsm_str = str(payload.get('fsm_state', '')).strip().upper()
+        if fsm_str:
+            self.swarm_fsm_state = fsm_str
+            if fsm_str == 'LAND':
+                if not self.landing_active:
+                    for ns in self.namespaces:
+                        self.integrals[ns][2] = min(
+                            0.0, float(self.integrals[ns][2])
+                        )
+                self.landing_active = True
+            elif fsm_str in (
+                'WAITING_ODOM',
+                'TAKEOFF',
+                'ALIGN_CIRCLE',
+                'ALIGN_LINE',
+                'CIRCULAR_WAVE',
+                'LINE_WAVE',
+            ):
+                self._clear_landed_latch(reenable_motors=True)
 
         evicted_list = payload.get('evicted_drones', [])
         if isinstance(evicted_list, list):
@@ -295,6 +375,8 @@ class SwarmGazeboController(Node):
             reason = str(payload.get('reason', 'manual_kill'))
             if did:
                 self._kill_or_drop_drone(did, reason)
+        elif action == 'LAND_ALL':
+            self.landing_active = True
         elif action == 'ESTOP':
             self._estop_cb(Empty())
 
@@ -303,10 +385,16 @@ class SwarmGazeboController(Node):
         if not desired:
             self._kill_or_drop_drone(ns, 'arm_false')
             return
-        if self.drone_enabled.get(ns, True) == desired and ns not in self.evicted_drones:
+        if (
+            self.drone_enabled.get(ns, True) == desired
+            and ns not in self.evicted_drones
+            and ns not in self.landed_drones
+        ):
             return
         self.evicted_drones.discard(ns)
         self.descending_killed.discard(ns)
+        self.landed_drones.discard(ns)
+        self.touchdown_accum_sec[ns] = 0.0
         self._set_drone_motor_enabled(ns, True, publish_arm_topic=False)
         self.get_logger().warn(f'[Gazebo Rotor Control] {ns} ARMED (motors enabled)')
 
@@ -350,9 +438,13 @@ class SwarmGazeboController(Node):
         if desired:
             self.evicted_drones.clear()
             self.descending_killed.clear()
+            self._clear_landed_latch(reenable_motors=False)
             if was_any_disarmed:
                 self._upright_drones_in_gazebo()
                 self.idle_until_wall = time.monotonic() + 0.45
+        else:
+            self.landing_active = False
+            self.landed_drones.clear()
         for ns in self.namespaces:
             self._set_drone_motor_enabled(ns, desired, publish_arm_topic=True)
         self.get_logger().warn(
@@ -366,6 +458,7 @@ class SwarmGazeboController(Node):
         )
         self.evicted_drones.clear()
         self.descending_killed.clear()
+        self._clear_landed_latch(reenable_motors=False)
         if was_any_disarmed:
             self._upright_drones_in_gazebo()
             self.idle_until_wall = time.monotonic() + 0.45
@@ -375,6 +468,8 @@ class SwarmGazeboController(Node):
 
     def _estop_cb(self, _msg: Empty) -> None:
         self.descending_killed.clear()
+        self.landing_active = False
+        self.landed_drones.clear()
         for _ in range(3):
             for ns in self.namespaces:
                 self._set_drone_motor_enabled(ns, False, publish_arm_topic=True)
@@ -389,6 +484,7 @@ class SwarmGazeboController(Node):
         )
         self.evicted_drones.clear()
         self.descending_killed.clear()
+        self._clear_landed_latch(reenable_motors=False)
         if was_any_disarmed:
             self._upright_drones_in_gazebo()
         self.odom_state.clear()
@@ -423,10 +519,28 @@ class SwarmGazeboController(Node):
         if q_norm < 1e-6:
             return
         yaw = quaternion_to_yaw(q.x, q.y, q.z, q.w)
+        now_mono = time.monotonic()
+        lin_vz = float(msg.twist.twist.linear.z)
+        prev_entry = self.odom_state.get(ns)
+        if math.isfinite(lin_vz) and abs(lin_vz) > 1e-5:
+            vz_est = lin_vz
+        elif prev_entry is not None:
+            dt_o = now_mono - float(prev_entry['time'])
+            if dt_o > 1e-4:
+                raw_vz = (float(p.z) - float(prev_entry['pos'][2])) / dt_o
+                vz_est = 0.5 * float(prev_entry.get('vz', 0.0)) + 0.5 * max(
+                    -5.0, min(5.0, raw_vz)
+                )
+            else:
+                vz_est = float(prev_entry.get('vz', 0.0))
+        else:
+            vz_est = 0.0
+
         self.odom_state[ns] = {
             'pos': np.array([p.x, p.y, p.z], dtype=float),
+            'vz': vz_est,
             'yaw': yaw,
-            'time': time.monotonic(),
+            'time': now_mono,
         }
 
     def _target_pose_cb(self, msg: PoseStamped, ns: str) -> None:
@@ -436,6 +550,15 @@ class SwarmGazeboController(Node):
         q = msg.pose.orientation
         if not all(math.isfinite(val) for val in (p.x, p.y, p.z)):
             return
+        if (
+            ns in self.landed_drones
+            and float(p.z) > 0.20
+            and self.swarm_fsm_state not in ('LAND', 'COMPLETED')
+        ):
+            self.landed_drones.discard(ns)
+            self.touchdown_accum_sec[ns] = 0.0
+            self.landing_active = False
+            self._set_drone_motor_enabled(ns, True, publish_arm_topic=False)
         q_norm = math.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
         yaw = quaternion_to_yaw(q.x, q.y, q.z, q.w) if q_norm > 1e-6 else 0.0
         self.target_pose[ns] = {
@@ -456,13 +579,14 @@ class SwarmGazeboController(Node):
         }
 
     def _compute_apf_repulsion(self, ns: str, now: float) -> np.ndarray:
-        """Compute smooth 3D APF repulsion across healthy active drones only."""
+        """Compute smooth 3D APF repulsion across healthy active airborne drones only."""
         rep = np.zeros(3, dtype=float)
         pi = self.odom_state[ns]['pos']
         for other in self.namespaces:
             if (
                 other == ns
                 or other in self.evicted_drones
+                or other in self.landed_drones
                 or not self.drone_enabled.get(other, True)
                 or other not in self.odom_state
             ):
@@ -474,6 +598,8 @@ class SwarmGazeboController(Node):
             if 1e-4 < dist < self.repulsion_radius:
                 gain = self.repulsion_gain * (self.repulsion_radius - dist) / dist
                 rep += gain * diff
+        if self.landing_active or self.swarm_fsm_state in ('LAND', 'COMPLETED'):
+            rep[2] = 0.0
         return rep
 
     def _control_step(self) -> None:
@@ -507,6 +633,16 @@ class SwarmGazeboController(Node):
                     self.gz_pubs[ns].publish(Twist())
                     self.descending_killed.discard(ns)
                     self.drone_enabled[ns] = False
+                continue
+
+            if ns in self.landed_drones:
+                # Latched LANDED state: zero PID integrators and keep motors cleanly disabled
+                self.integrals[ns] = np.zeros(3)
+                self.prev_pos_err[ns] = None
+                if self.gz_enable_pubs[ns].get_subscription_count() > 0:
+                    self.gz_enable_pubs[ns].publish(Bool(data=False))
+                else:
+                    self.gz_pubs[ns].publish(Twist())
                 continue
 
             if ns in self.evicted_drones or not self.drone_enabled.get(ns, True):
@@ -553,6 +689,49 @@ class SwarmGazeboController(Node):
             target = self.target_pose[ns]
             v_ff = self.ff_twist[ns]['lin'] if has_vel_cmd else np.zeros(3)
 
+            is_landing_phase = self.landing_active or self.swarm_fsm_state in (
+                'LAND',
+                'COMPLETED',
+            )
+            if is_landing_phase:
+                z_meas = float(odom['pos'][2])
+                vz_meas = float(odom.get('vz', 0.0))
+                z_targ = float(target['pos'][2])
+                if (
+                    z_targ <= self.touchdown_z_thresh
+                    and z_meas <= self.touchdown_z_thresh
+                    and abs(vz_meas) < self.touchdown_vz_thresh
+                ):
+                    self.touchdown_accum_sec[ns] = (
+                        self.touchdown_accum_sec.get(ns, 0.0) + self.dt
+                    )
+                else:
+                    self.touchdown_accum_sec[ns] = 0.0
+
+                traj_completed_on_floor = (
+                    self.swarm_fsm_state == 'COMPLETED'
+                    and z_targ <= self.touchdown_z_thresh
+                    and z_meas <= self.touchdown_z_thresh
+                    and abs(vz_meas) < 0.12
+                )
+                if (
+                    self.touchdown_accum_sec[ns]
+                    >= self.touchdown_persist_sec - 1e-9
+                    or traj_completed_on_floor
+                ):
+                    self.landed_drones.add(ns)
+                    self.integrals[ns] = np.zeros(3)
+                    self.prev_pos_err[ns] = None
+                    self.gz_pubs[ns].publish(Twist())
+                    if self.gz_enable_pubs[ns].get_subscription_count() > 0:
+                        self.drone_enabled[ns] = False
+                        self.gz_enable_pubs[ns].publish(Bool(data=False))
+                    self.get_logger().info(
+                        f'[Touchdown Latch] {ns} LANDED cleanly at z={z_meas:.3f}m '
+                        f'(vz={vz_meas:.3f}m/s); integrators zeroed & motor thrust disabled.'
+                    )
+                    continue
+
             pos_err = target['pos'] - odom['pos']
             if self.prev_pos_err[ns] is not None:
                 d_err = (pos_err - self.prev_pos_err[ns]) / self.dt
@@ -565,6 +744,9 @@ class SwarmGazeboController(Node):
                 -0.25,
                 0.25,
             )
+            if is_landing_phase:
+                # Never accumulate positive upward Z-integral or command upward climb during LAND
+                self.integrals[ns][2] = min(0.0, float(self.integrals[ns][2]))
 
             v_rep = self._compute_apf_repulsion(ns, now)
             v_world = (
@@ -587,7 +769,15 @@ class SwarmGazeboController(Node):
                 scale = self.max_vel_xy / horiz_speed
                 vx_body *= scale
                 vy_body *= scale
-            vz_body = float(np.clip(vz_body, -self.max_vel_z, self.max_vel_z))
+
+            if is_landing_phase:
+                vz_body = float(
+                    np.clip(vz_body, -self.land_max_down_vel, 0.0)
+                )
+            else:
+                vz_body = float(
+                    np.clip(vz_body, -self.max_vel_z, self.max_vel_z)
+                )
 
             yaw_err = normalize_angle(target['yaw'] - yaw)
             wz = float(np.clip(self.kp_yaw * yaw_err, -0.8, 0.8))

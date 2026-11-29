@@ -172,6 +172,8 @@ class PlutoCascadedRCController(Node):
             ns: CascadedDroneState(self.dt, alpha) for ns in self.namespaces
         }
         self.drone_armed: Dict[str, bool] = {ns: auto_arm for ns in self.namespaces}
+        self.landed_drones: set = set()
+        self.touchdown_accum: Dict[str, float] = {ns: 0.0 for ns in self.namespaces}
 
         self.odom_cache: Dict[str, dict] = {}
         self.target_cache: Dict[str, dict] = {}
@@ -264,6 +266,9 @@ class PlutoCascadedRCController(Node):
     def _set_drone_armed(self, ns: str, arm: bool) -> None:
         prev = self.drone_armed.get(ns, False)
         self.drone_armed[ns] = bool(arm)
+        if arm:
+            self.landed_drones.discard(ns)
+            self.touchdown_accum[ns] = 0.0
         if arm != prev:
             self.controllers[ns].reset()
             self.armed_pubs[ns].publish(Bool(data=bool(arm)))
@@ -296,8 +301,10 @@ class PlutoCascadedRCController(Node):
         self.imu_yaw_cache.clear()
         self.imu_yaw_zero.clear()
         self.last_sim_time.clear()
+        self.landed_drones.clear()
         for ns, ctrl in self.controllers.items():
             ctrl.reset()
+            self.touchdown_accum[ns] = 0.0
             self.drone_armed[ns] = True
         self.idle_until_wall = time.monotonic() + 0.55
 
@@ -585,10 +592,32 @@ class PlutoCascadedRCController(Node):
             vel_d = self.ff_vel_cache[ns]['vel'] if has_ff else np.zeros(3, dtype=np.float64)
             v_rep = self._compute_apf_repulsion(ns, now)
 
-            # Auto-disarm once landed on the floor with zero vertical velocity
-            if targ['pos'][2] <= 0.06 and odom['pos'][2] <= 0.10 and np.linalg.norm(vel_d) < 1e-3:
-                self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, disarm_rc)
-                continue
+            # Latched touchdown disarm once settled on floor (clears on re-arm or target_z > 0.20 m)
+            if ns in self.landed_drones:
+                if float(targ['pos'][2]) > 0.20:
+                    self.landed_drones.discard(ns)
+                    self.touchdown_accum[ns] = 0.0
+                    ctrl.reset()
+                else:
+                    ctrl.reset()
+                    self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, disarm_rc)
+                    continue
+
+            vz_est = float(ctrl.vel_filt[2])
+            if (
+                float(targ['pos'][2]) <= 0.12
+                and float(odom['pos'][2]) <= 0.12
+                and abs(vz_est) < 0.08
+                and abs(float(vel_d[2])) < 0.08
+            ):
+                self.touchdown_accum[ns] = self.touchdown_accum.get(ns, 0.0) + self.dt
+                if self.touchdown_accum[ns] >= 0.25 - 1e-9:
+                    self.landed_drones.add(ns)
+                    ctrl.reset()
+                    self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, disarm_rc)
+                    continue
+            else:
+                self.touchdown_accum[ns] = 0.0
 
             phi_d, theta_d, thrust_d = self._compute_attitude_and_thrust(
                 ns=ns,
