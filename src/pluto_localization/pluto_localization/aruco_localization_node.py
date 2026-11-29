@@ -61,6 +61,37 @@ def rotation_angle_between(Ra, Rb):
     return np.arccos(np.clip(c, -1.0, 1.0))
 
 
+def load_camera_calibration(path):
+    """Load the NPZ written by camera_calibration and return (K, D, size).
+
+    ``size`` is the (width, height) stored in the calibration file, or None for
+    older NPZ files.  Validating the matrices here avoids silently running the
+    localizer with a mismatched camera model.
+    """
+    calib_path = os.path.expanduser(str(path))
+    try:
+        calib = np.load(calib_path)
+        K = np.asarray(calib['camera_matrix'], dtype=np.float64)
+        D = np.asarray(calib['dist_coeffs'], dtype=np.float64).ravel()
+    except (OSError, KeyError) as exc:
+        raise RuntimeError(
+            f"Cannot load camera calibration '{calib_path}' (cwd: {os.getcwd()}): {exc}. "
+            "Set the 'calibration_file' parameter.") from exc
+
+    if K.shape != (3, 3):
+        raise RuntimeError(f'{calib_path}: camera_matrix must be 3x3, got {K.shape}')
+    if D.size not in (4, 5, 8, 12, 14):
+        raise RuntimeError(
+            f'{calib_path}: unsupported dist_coeffs length {D.size}')
+
+    size = None
+    if 'image_size' in calib.files:
+        values = np.asarray(calib['image_size']).ravel()
+        if values.size >= 2:
+            size = (int(values[0]), int(values[1]))
+    return K, D.reshape(1, -1), size, calib_path
+
+
 # ==========================================
 # ROS 2 Camera Subscriber (latest frame only)
 # ==========================================
@@ -272,7 +303,13 @@ class ArucoLocalization(Node):
         self.declare_parameter('camera_topic', '/camera/image_raw')
         self.declare_parameter('frame_width', 1280)         # MUST match the calibration resolution
         self.declare_parameter('frame_height', 720)
+        self.declare_parameter('fps', 30)
+        self.declare_parameter('image_format', 'MJPG')
         self.declare_parameter('calibration_file', 'camera_calibration.npz')
+        self.declare_parameter('camera_device', '/dev/video1')
+        self.declare_parameter('camera_settings_file', 'camera_settings.yaml')
+        self.declare_parameter('restore_camera_settings', True)
+        self.declare_parameter('use_calibration_resolution', True)
         self.declare_parameter('north_angle_deg', 0.0)      # Magnetic North, measured from floor +X, CCW from above
         self.declare_parameter('detect_scale', 1.0)         # lower (0.75 / 0.5) only if too slow
         self.declare_parameter('display_scale', 0.5)
@@ -284,6 +321,14 @@ class ArucoLocalization(Node):
         )
         self.frame_w = int(self.get_parameter('frame_width').value)
         self.frame_h = int(self.get_parameter('frame_height').value)
+        self.fps = int(self.get_parameter('fps').value)
+        self.image_format = str(self.get_parameter('image_format').value).upper()
+        self.camera_device = str(self.get_parameter('camera_device').value)
+        self.camera_settings_file = str(self.get_parameter('camera_settings_file').value)
+        self.restore_camera_settings = bool(
+            self.get_parameter('restore_camera_settings').value)
+        self.use_calibration_resolution = bool(
+            self.get_parameter('use_calibration_resolution').value)
         self.detect_scale = float(self.get_parameter('detect_scale').value)
         self.display_scale = float(self.get_parameter('display_scale').value)
         phi = math.radians(float(self.get_parameter('north_angle_deg').value))
@@ -295,15 +340,20 @@ class ArucoLocalization(Node):
                 'Install OpenCV >= 4.7 with aruco (pip install opencv-contrib-python).')
 
         # --- camera calibration ---
-        calib_path = os.path.expanduser(str(self.get_parameter('calibration_file').value))
-        try:
-            calib = np.load(calib_path)
-            self.camera_matrix = calib['camera_matrix'].astype(np.float64)
-            self.dist_coeffs = calib['dist_coeffs'].astype(np.float64)
-        except (OSError, KeyError) as e:
-            raise RuntimeError(
-                f"Cannot load camera calibration '{calib_path}' (cwd: {os.getcwd()}): {e}. "
-                "Set the 'calibration_file' parameter.") from e
+        self.camera_matrix, self.dist_coeffs, calib_size, calib_path = load_camera_calibration(
+            self.get_parameter('calibration_file').value)
+        if calib_size is not None:
+            if calib_size != (self.frame_w, self.frame_h):
+                self.get_logger().warning(
+                    f'Calibration was saved at {calib_size[0]}x{calib_size[1]} but '
+                    f'frame_width/frame_height were {self.frame_w}x{self.frame_h}. '
+                    'Using the calibration resolution.')
+            if self.use_calibration_resolution:
+                self.frame_w, self.frame_h = calib_size
+        else:
+            self.get_logger().warning(
+                f'{calib_path} has no image_size; using frame_width/frame_height '
+                f'({self.frame_w}x{self.frame_h}).')
 
         half = float(self.get_parameter('marker_size_cm').value) / 2.0
         self.half = half
@@ -350,11 +400,43 @@ class ArucoLocalization(Node):
         self.create_subscription(Path, f'{prefix}_trajectory_path', self._path_cb, 10)
         self.create_subscription(Bool, f'{prefix}_armed', self._armed_cb, 10)
 
+        # Apply the tuned V4L2 settings once, before run() opens the stream.
+        self._restore_camera_settings()
+
         self.get_logger().info(
             f'ArUco localization for drone {self.drone_id} -> {prefix}_odom | '
             f'marker_id={"any (single marker)" if self.marker_id < 0 else self.marker_id}, '
             f'north_angle={math.degrees(phi):.1f} deg. '
             'Calibrate the floor first: rest the drone on the floor and press P at 6+ spread-out spots.')
+
+    def _restore_camera_settings(self):
+        """Apply saved real V4L2 controls once; never while streaming."""
+        if not self.restore_camera_settings:
+            self.get_logger().info(
+                'Camera settings restore disabled; using current hardware values.')
+            return
+        try:
+            from camera_calibration.v4l2_settings import restore_settings
+        except ImportError as exc:
+            self.get_logger().warning(
+                f'Cannot import camera_calibration.v4l2_settings: {exc}. '
+                'Camera hardware settings were not restored.')
+            return
+        try:
+            result = restore_settings(self.camera_device, self.camera_settings_file)
+        except (OSError, RuntimeError) as exc:
+            self.get_logger().warning(f'Could not restore camera settings: {exc}')
+            return
+        if result['missing_file']:
+            self.get_logger().info(
+                f'No camera settings file at {self.camera_settings_file}; '
+                'hardware settings left as they are.')
+            return
+        self.get_logger().info(
+            f'Restored {len(result["applied"])} V4L2 controls from '
+            f'{self.camera_settings_file} (once, at startup).')
+        for item in result['failed']:
+            self.get_logger().warning(f'Could not restore camera control {item}')
 
     # ------------------------------------------------------------------ ROS callbacks
     def _setpoint_cb(self, msg: Odometry):
@@ -670,16 +752,6 @@ class ArucoLocalization(Node):
         return canvas
 
     # ------------------------------------------------------------------ drawing
-    @staticmethod
-    def _safe_px(pt, limit=10000):
-        """Convert a projected 2D point to bounded int tuple, or None if invalid/extreme."""
-        x, y = float(pt[0]), float(pt[1])
-        if not (math.isfinite(x) and math.isfinite(y)):
-            return None
-        if abs(x) > limit or abs(y) > limit:
-            return None
-        return (int(round(x)), int(round(y)))
-
     def _world_axes_px(self, t_cm):
         """Pixel positions of the tag centre and of the tips of the world X, Y, Z axes drawn from it."""
         pl = self.plane
@@ -689,8 +761,6 @@ class ArucoLocalization(Node):
             f = self._world_to_floor(unit)
             dirs.append(f[0] * pl['ex'] + f[1] * pl['ey'] + f[2] * pl['n'])
         pts = np.array([t_cm] + [np.asarray(t_cm) + length * d for d in dirs], dtype=np.float64).reshape(-1, 1, 3)
-        if np.any(pts[:, 0, 2] <= 1.0):
-            return None, None
         pr, _ = cv2.projectPoints(pts, np.zeros(3), np.zeros(3), self.camera_matrix, self.dist_coeffs)
         pr = pr.reshape(-1, 2)
         return pr[0], pr[1:]
@@ -700,15 +770,9 @@ class ArucoLocalization(Node):
         if self.plane is None or t_cm[2] <= 1.0:
             return
         o_f, tips = self._world_axes_px(t_cm)
-        if o_f is None:
-            return
-        o = self._safe_px(o_f)
-        if o is None:
-            return
+        o = (int(round(o_f[0])), int(round(o_f[1])))
         for name, tip, col in zip('XYZ', tips, ((0, 0, 255), (0, 255, 0), (255, 80, 0))):
-            p = self._safe_px(tip)
-            if p is None:
-                continue
+            p = (int(round(tip[0])), int(round(tip[1])))
             if math.hypot(p[0] - o[0], p[1] - o[1]) < 12:
                 # axis points (almost) straight at the camera: draw the usual 'out of the screen' symbol
                 cv2.circle(frame, o, 10, col, 3, cv2.LINE_AA)
@@ -719,11 +783,7 @@ class ArucoLocalization(Node):
                 cv2.putText(frame, name, (p[0] + 8, p[1] + 8), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col, 2, cv2.LINE_AA)
 
     def _annotate_marker(self, frame, mid, track, img_pts, rvec, tvec):
-        if float(np.asarray(tvec).ravel()[2]) > 1.0:
-            try:
-                cv2.drawFrameAxes(frame, self.camera_matrix, self.dist_coeffs, rvec, tvec, self.half * 1.5, 2)
-            except cv2.error:
-                pass
+        cv2.drawFrameAxes(frame, self.camera_matrix, self.dist_coeffs, rvec, tvec, self.half * 1.5, 2)
         self._draw_world_axes(frame, track.t)
 
         x, y, z = track.t
@@ -745,15 +805,12 @@ class ArucoLocalization(Node):
             spd = vinfo[0]
             cv2.putText(frame, f'v:{spd:.0f} cm/s', (int(br[0]), int(br[1]) + 60),
                         cv2.FONT_HERSHEY_PLAIN, 1.8, (255, 0, 255), 2, cv2.LINE_AA)
-            if spd > 0 and track.t[2] > 1.0:   # arrow = where the marker will be in 0.5 s at this velocity
-                tip = track.t + track.v * 0.5
-                if tip[2] > 1.0:
-                    ahead = np.array([track.t, tip], dtype=np.float64)
-                    pr, _ = cv2.projectPoints(ahead, np.zeros(3), np.zeros(3), self.camera_matrix, self.dist_coeffs)
-                    p0 = self._safe_px(pr[0, 0])
-                    p1 = self._safe_px(pr[1, 0])
-                    if p0 is not None and p1 is not None:
-                        cv2.arrowedLine(frame, p0, p1, (255, 0, 255), 3, tipLength=0.25)
+            if spd > 0:   # arrow = where the marker will be in 0.5 s at this velocity
+                ahead = np.array([track.t, track.t + track.v * 0.5], dtype=np.float64)
+                pr, _ = cv2.projectPoints(ahead, np.zeros(3), np.zeros(3), self.camera_matrix, self.dist_coeffs)
+                p0 = tuple(int(c) for c in pr[0, 0])
+                p1 = tuple(int(c) for c in pr[1, 0])
+                cv2.arrowedLine(frame, p0, p1, (255, 0, 255), 3, tipLength=0.25)
 
     def _project_world_polyline(self, pts_world_cm):
         if self.plane is None or pts_world_cm is None or len(pts_world_cm) < 2:
@@ -767,11 +824,7 @@ class ArucoLocalization(Node):
             pts_cam.reshape(-1, 1, 3), np.zeros(3), np.zeros(3),
             self.camera_matrix, self.dist_coeffs,
         )
-        pts_2d = pr.reshape(-1, 2)
-        finite = np.all(np.isfinite(pts_2d), axis=1) & (np.abs(pts_2d[:, 0]) <= 10000) & (np.abs(pts_2d[:, 1]) <= 10000)
-        if np.sum(finite) < 2:
-            return None
-        return np.round(pts_2d[finite]).astype(np.int32)
+        return pr.reshape(-1, 2).astype(np.int32)
 
     def _draw_setpoint(self, frame):
         """Overlay the planned trajectory, trails, and next target on the camera image."""
