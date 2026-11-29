@@ -61,13 +61,10 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('k_thrust', 550.0)
         self.declare_parameter('kp_yaw', 4.0)
 
-        # --- AUX channel values (MagisV2 Rx_ESP mode: RxConfig.cpp) ---
-        # AUX1: 900-1300 MAG, 1300-1700 HEADFREE -> 2000 keeps both OFF (body-frame RPY)
-        # AUX2: 1450-1550 DevMode               -> 1000 keeps DevMode OFF
-        # AUX3: 1300-2100 BARO (Alt Hold)       -> 1000 keeps BARO_MODE OFF (direct thrust)
-        # AUX4: 900-2100 ANGLE, 1300-2100 ARM   -> 1500 arm / 1200 disarm
-        self.declare_parameter('rc_aux1', 2000)
-        self.declare_parameter('rc_aux2', 1000)
+        # --- AUX channel values ---
+        # Revert AUX1/AUX2 to 1500 (matching key_handling.py); keep AUX3=1000 to turn BARO_MODE OFF
+        self.declare_parameter('rc_aux1', 1500)
+        self.declare_parameter('rc_aux2', 1500)
         self.declare_parameter('rc_aux3', 1000)
         self.declare_parameter('rc_aux4_arm', 1500)
         self.declare_parameter('rc_aux4_disarm', 1200)
