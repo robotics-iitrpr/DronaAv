@@ -17,6 +17,12 @@ def generate_launch_description():
                               description='OpenCV camera index of the overhead camera'),
         DeclareLaunchArgument('calibration_file', default_value='camera_calibration.npz',
                               description='npz with camera_matrix + dist_coeffs (path or relative to cwd)'),
+        DeclareLaunchArgument('camera_device', default_value='/dev/video1',
+                              description='V4L2 device whose saved controls are restored'),
+        DeclareLaunchArgument('camera_settings_file', default_value='camera_settings.yaml',
+                              description='YAML with the tuned V4L2 controls'),
+        DeclareLaunchArgument('restore_camera_settings', default_value='true',
+                              description='Apply saved V4L2 controls once at startup'),
         DeclareLaunchArgument('north_angle_deg', default_value='0.0',
                               description='Angle of Magnetic North from the floor +X axis (deg, CCW from above)'),
     ]
@@ -32,7 +38,18 @@ def generate_launch_description():
             'marker_id': ParameterValue(LaunchConfiguration('marker_id'), value_type=int),
             'marker_size_cm': ParameterValue(LaunchConfiguration('marker_size_cm'), value_type=float),
             'camera_index': ParameterValue(LaunchConfiguration('camera_index'), value_type=int),
+            'frame_width': ParameterValue(LaunchConfiguration('frame_width'), value_type=int),
+            'frame_height': ParameterValue(LaunchConfiguration('frame_height'), value_type=int),
+            'fps': ParameterValue(LaunchConfiguration('fps'), value_type=int),
+            'image_format': ParameterValue(LaunchConfiguration('image_format'), value_type=str),
+            'use_calibration_resolution': ParameterValue(
+                LaunchConfiguration('use_calibration_resolution'), value_type=bool),
             'calibration_file': ParameterValue(LaunchConfiguration('calibration_file'), value_type=str),
+            'camera_device': ParameterValue(LaunchConfiguration('camera_device'), value_type=str),
+            'camera_settings_file': ParameterValue(
+                LaunchConfiguration('camera_settings_file'), value_type=str),
+            'restore_camera_settings': ParameterValue(
+                LaunchConfiguration('restore_camera_settings'), value_type=bool),
             'north_angle_deg': ParameterValue(LaunchConfiguration('north_angle_deg'), value_type=float),
         }],
     )
