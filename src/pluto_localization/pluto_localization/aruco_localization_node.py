@@ -31,6 +31,10 @@ from rclpy.duration import Duration
 from rclpy.node import Node
 from std_msgs.msg import Bool
 
+from cv_bridge import CvBridge
+from sensor_msgs.msg import Image
+from rclpy.qos import qos_profile_sensor_data
+
 # ==========================================
 # Tuning (units: centimetres inside this file, metres on the ROS topics)
 # ==========================================
@@ -58,54 +62,89 @@ def rotation_angle_between(Ra, Rb):
 
 
 # ==========================================
-# Threaded camera (latest frame only)
+# ROS 2 Camera Subscriber (latest frame only)
 # ==========================================
+
 class LatestFrameCamera:
-    def __init__(self, index, w, h):
-        backend = cv2.CAP_V4L2 if sys.platform.startswith('linux') else cv2.CAP_DSHOW
-        self.cap = cv2.VideoCapture(index, backend)
-        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+
+    def __init__(self, node, topic="/camera/image_raw"):
+
+        self.node = node
+
+        self.bridge = CvBridge()
+
         self.lock = threading.Lock()
+
         self.frame = None
         self.new = False
+
         self.running = True
+
         self.cap_count = 0
+
         self.ts = 0.0
         self.read_ts = 0.0
-        self.thread = threading.Thread(target=self._loop, daemon=True)
+
+        self.subscription = self.node.create_subscription(
+            Image,
+            topic,
+            self._image_callback,
+            qos_profile_sensor_data
+        )
+
+    def _image_callback(self, msg):
+
+        try:
+
+            frame = self.bridge.imgmsg_to_cv2(
+                msg,
+                desired_encoding="bgr8"
+            )
+
+            with self.lock:
+
+                self.frame = frame
+                self.new = True
+
+                # Local monotonic timestamp for velocity calculations
+                self.ts = time.perf_counter()
+
+                self.cap_count += 1
+
+        except Exception as e:
+
+            self.node.get_logger().error(
+                f"Camera image conversion failed: {e}"
+            )
 
     def opened(self):
-        return self.cap.isOpened()
+
+        with self.lock:
+            return self.frame is not None
 
     def start(self):
-        self.thread.start()
-
-    def _loop(self):
-        while self.running:
-            ret, f = self.cap.read()
-            if ret and f is not None:
-                with self.lock:
-                    self.frame = f
-                    self.new = True
-                    self.cap_count += 1
-                    self.ts = time.perf_counter()
+        pass
 
     def read(self):
+
         with self.lock:
+
             if not self.new:
                 return None
+
             self.new = False
+
             self.read_ts = self.ts
-            return self.frame
+
+            return self.frame.copy()
 
     def release(self):
-        self.running = False
-        if self.thread.is_alive():
-            self.thread.join(timeout=1)
-        self.cap.release()
 
+        self.running = False
+
+        self.node.destroy_subscription(
+            self.subscription
+        )
 
 # ==========================================
 # Per-marker track (filters tvec = x, y, z in cm, camera frame)
@@ -230,7 +269,7 @@ class ArucoLocalization(Node):
         self.declare_parameter('drone_id', 1)
         self.declare_parameter('marker_id', -1)             # -1 = the only marker in view
         self.declare_parameter('marker_size_cm', 5.0)       # outer black square
-        self.declare_parameter('camera_index', 2)
+        self.declare_parameter('camera_topic', '/camera/image_raw')
         self.declare_parameter('frame_width', 1280)         # MUST match the calibration resolution
         self.declare_parameter('frame_height', 720)
         self.declare_parameter('calibration_file', 'camera_calibration.npz')
@@ -240,7 +279,9 @@ class ArucoLocalization(Node):
 
         self.drone_id = int(self.get_parameter('drone_id').value)
         self.marker_id = int(self.get_parameter('marker_id').value)
-        self.camera_index = int(self.get_parameter('camera_index').value)
+        self.camera_topic = str(
+        self.get_parameter('camera_topic').value
+        )
         self.frame_w = int(self.get_parameter('frame_width').value)
         self.frame_h = int(self.get_parameter('frame_height').value)
         self.detect_scale = float(self.get_parameter('detect_scale').value)
@@ -861,18 +902,33 @@ class ArucoLocalization(Node):
 
     # ------------------------------------------------------------------ main loop
     def run(self):
-        self.cam = LatestFrameCamera(self.camera_index, self.frame_w, self.frame_h)
-        if not self.cam.opened():
-            raise RuntimeError(f'Could not open camera at index {self.camera_index}.')
+        
+        self.cam = LatestFrameCamera(
+        self,
+        topic=self.camera_topic
+        )
+
         self.cam.start()
+
+        self.get_logger().info(
+            f"Waiting for camera frames on {self.camera_topic}..."
+        )
 
         first = None
         t0 = time.time()
-        while first is None and time.time() - t0 < 3:
+
+        while first is None and time.time() - t0 < 30:
+
+            # Required to process incoming Image subscription callbacks
+            rclpy.spin_once(self, timeout_sec=0.01)
+
             first = self.cam.read()
-            time.sleep(0.01)
+
         if first is None:
-            raise RuntimeError('No frames received from the camera.')
+            raise RuntimeError(
+                f"No camera frames received on {self.camera_topic} "
+                "within 30 seconds. Check the browser stream and camera_bridge."
+            )
 
         h, w = first.shape[:2]
         if (w, h) != (self.frame_w, self.frame_h):
