@@ -50,14 +50,14 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('ki_pos', [0.08, 0.08, 0.15])
         self.declare_parameter('kp_vel', [3.2, 3.2, 4.5])
         self.declare_parameter('ki_vel', [0.30, 0.30, 0.60])
-        self.declare_parameter('kd_vel', [0.02, 0.02, 0.04])
+        self.declare_parameter('kd_vel', [0.0, 0.0, 0.0])
 
         # --- MagisV2 ANGLE mode (BARO_MODE OFF) RC scaling ---
         # desiredAngle = 2 * rcCommand (deci-deg) => 0.2 deg/us => 5.0 us/deg
         # max_angle_inclination = 200 deci-deg => +/-20.0 deg (1400..1600 us)
         self.declare_parameter('rc_per_deg', 5.0)
         self.declare_parameter('max_angle_deg', 20.0)
-        self.declare_parameter('rc_hover', 1615)
+        self.declare_parameter('rc_hover', 1630)
         self.declare_parameter('k_thrust', 800.0)
         self.declare_parameter('kp_yaw', 4.0)
 
@@ -76,6 +76,8 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('imu_timeout_sec', 0.50)
         self.declare_parameter('setpoint_timeout_sec', 1.00)
         self.declare_parameter('arm_warmup_sec', 0.50)
+        self.declare_parameter('failsafe_land_delay_sec', 0.50)
+        self.declare_parameter('failsafe_land_timeout_sec', 6.0)
         # +1: rc_roll = 1500 + phi*rc_per_deg (standard RC: roll right = >1500). -1: original mapping.
         self.declare_parameter('roll_sign', 1.0)
         # Heading: keep the yaw the drone had when it was armed (ignores the yaw in the setpoint)
@@ -120,6 +122,8 @@ class PlutoTrajectoryController(Node):
         self.imu_timeout = float(self.get_parameter('imu_timeout_sec').value)
         self.setpoint_timeout = float(self.get_parameter('setpoint_timeout_sec').value)
         self.arm_warmup_sec = float(self.get_parameter('arm_warmup_sec').value)
+        self.failsafe_land_delay = float(self.get_parameter('failsafe_land_delay_sec').value)
+        self.failsafe_land_timeout = float(self.get_parameter('failsafe_land_timeout_sec').value)
         self.roll_sign = 1.0 if float(self.get_parameter('roll_sign').value) >= 0.0 else -1.0
         self.yaw_rc_sign = 1.0 if float(self.get_parameter('yaw_rc_sign').value) >= 0.0 else -1.0
         self.yaw_sign = 1.0 if float(self.get_parameter('yaw_sign').value) >= 0.0 else -1.0
@@ -149,6 +153,9 @@ class PlutoTrajectoryController(Node):
         self.last_imu_time = None
         self.last_setpoint_time = None
         self.sensor_loss_start = None
+        self.failsafe_landing = False
+        self.failsafe_land_start = None
+        self.last_land_cmd_sent = None
 
         # --- Topic & service names ---
         prefix = f'/d{self.drone_id}'
@@ -197,6 +204,9 @@ class PlutoTrajectoryController(Node):
         if arm and not self.is_armed:
             self._reset_integrators()
             self.sensor_loss_start = None
+            self.failsafe_landing = False
+            self.failsafe_land_start = None
+            self.last_land_cmd_sent = None
             self.arm_start_time = self._now_sec()
             if self.last_odom_time is not None:
                 self.pos_d = self.pos_meas.copy()
@@ -214,6 +224,10 @@ class PlutoTrajectoryController(Node):
         elif not arm and self.is_armed:
             self.is_armed = False
             self.arm_start_time = None
+            self.sensor_loss_start = None
+            self.failsafe_landing = False
+            self.failsafe_land_start = None
+            self.last_land_cmd_sent = None
             self._reset_integrators()
             self.pub_armed.publish(Bool(data=False))
             self.get_logger().info(f'Drone {self.drone_id} DISARMED')
@@ -313,7 +327,16 @@ class PlutoTrajectoryController(Node):
 
         return rc_roll, rc_pitch, rc_throttle, rc_yaw
 
-    def _publish_pluto_msg(self, rc_roll: int, rc_pitch: int, rc_throttle: int, rc_yaw: int, armed: bool):
+    def _publish_pluto_msg(
+        self,
+        rc_roll: int,
+        rc_pitch: int,
+        rc_throttle: int,
+        rc_yaw: int,
+        armed: bool,
+        command_type: int = 0,
+        rc_aux3_override: int | None = None,
+    ):
         msg = PlutoMsg()
         msg.rc_roll = int(rc_roll)
         msg.rc_pitch = int(rc_pitch)
@@ -321,14 +344,44 @@ class PlutoTrajectoryController(Node):
         msg.rc_throttle = int(rc_throttle)
         msg.rc_aux1 = self.rc_aux1
         msg.rc_aux2 = self.rc_aux2
-        msg.rc_aux3 = self.rc_aux3
+        msg.rc_aux3 = self.rc_aux3 if rc_aux3_override is None else int(rc_aux3_override)
         msg.rc_aux4 = self.rc_aux4_arm if armed else self.rc_aux4_disarm
         msg.pluto_index = self.drone_id
-        msg.command_type = 0
+        msg.command_type = int(command_type)
         msg.trim_roll = 0
         msg.trim_pitch = 0
         msg.is_auto_pilot_on = False
         self.pub_cmd.publish(msg)
+
+    def _run_failsafe_land(self, now: float):
+        """Send firmware LAND (command_type=2) with BARO_MODE ON until touchdown timeout, then disarm."""
+        if not self.failsafe_landing:
+            self.failsafe_landing = True
+            self.failsafe_land_start = now
+            self.last_land_cmd_sent = None
+            self.get_logger().error(
+                f'Drone {self.drone_id}: localization/IMU lost > {self.failsafe_land_delay:.2f}s '
+                '-> triggering firmware LAND failsafe (command_type=2, BARO ON)'
+            )
+
+        land_elapsed = now - self.failsafe_land_start
+        if self.failsafe_land_timeout > 0.0 and land_elapsed >= self.failsafe_land_timeout:
+            self.get_logger().info(
+                f'Drone {self.drone_id}: firmware LAND failsafe finished ({land_elapsed:.1f}s) -> DISARMING'
+            )
+            self._set_armed(False)
+            self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
+            return
+
+        # Re-send LAND every 0.25s in case a UDP packet drops; MagisV2 ignores duplicates once isLanding=true.
+        cmd_type = 0
+        if self.last_land_cmd_sent is None or (now - self.last_land_cmd_sent) >= 0.25:
+            cmd_type = 2
+            self.last_land_cmd_sent = now
+        self._publish_pluto_msg(
+            1500, 1500, 1500, 1500,
+            armed=True, command_type=cmd_type, rc_aux3_override=1500,
+        )
 
     def _control_loop(self):
         if not self.is_armed:
@@ -342,6 +395,11 @@ class PlutoTrajectoryController(Node):
             self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=True)
             return
 
+        if self.failsafe_landing:
+            self._reset_integrators()
+            self._run_failsafe_land(now)
+            return
+
         odom_ok = self.last_odom_time is not None and (now - self.last_odom_time) <= self.odom_timeout
         imu_ok = self.last_imu_time is not None and (now - self.last_imu_time) <= self.imu_timeout
 
@@ -350,11 +408,13 @@ class PlutoTrajectoryController(Node):
             if self.sensor_loss_start is None:
                 self.sensor_loss_start = now
                 self.get_logger().warn(
-                    f'Drone {self.drone_id}: waiting/lost odom_ok={odom_ok}, imu_ok={imu_ok}; holding safe throttle'
+                    f'Drone {self.drone_id}: waiting/lost odom_ok={odom_ok}, imu_ok={imu_ok}; holding before LAND'
                 )
             loss_dur = now - self.sensor_loss_start
-            safe_throttle = self.rc_hover if loss_dur < 0.5 else max(1000, self.rc_hover - 60)
-            self._publish_pluto_msg(1500, 1500, safe_throttle, 1500, armed=True)
+            if loss_dur < self.failsafe_land_delay:
+                self._publish_pluto_msg(1500, 1500, self.rc_hover, 1500, armed=True)
+            else:
+                self._run_failsafe_land(now)
             return
 
         self.sensor_loss_start = None
