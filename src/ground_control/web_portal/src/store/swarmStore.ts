@@ -587,7 +587,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     sourceMode: 'live',
     activeMode: 'circle_wave',
     vizTab: '3d',
-    linePlane: 'YZ',
+    linePlane: initialParams.lineAxis === 'X' ? 'XZ' : 'YZ',
     fleetViewOverride: 'auto',
     overlays: {
       expectedPath: true,
@@ -674,6 +674,10 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           if (typeof snap.hover_frozen === 'boolean') {
             set({ hoverFrozen: snap.hover_frozen });
           }
+          if (snap.estop_active === true) {
+            telemetryBuffer.setAllArmed(false, performance.now());
+            set({ hoverFrozen: false });
+          }
           if (Array.isArray(snap.recent_events)) {
             for (const ev of snap.recent_events) {
               const dedupKey = `${ev.ts}_${ev.type}_${ev.drone_id ?? ''}_${ev.detail}`;
@@ -683,11 +687,14 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
                 ev.type === 'DRONE_KILLED' ||
                 ev.type === 'FAULT_DETECTED' ||
                 ev.type === 'EARLY_PROXIMITY_HOLD' ||
-                ev.type === 'CORRELATED_FAULT'
+                ev.type === 'CORRELATED_FAULT' ||
+                ev.type === 'REMOTE_ESTOP'
                   ? 'ALERTS'
                   : 'FSM';
               const sev: EventSeverity =
-                ev.type === 'DRONE_KILLED' || ev.type === 'CORRELATED_FAULT'
+                ev.type === 'DRONE_KILLED' ||
+                ev.type === 'CORRELATED_FAULT' ||
+                ev.type === 'REMOTE_ESTOP'
                   ? 'error'
                   : ev.type === 'FAULT_DETECTED' ||
                       ev.type === 'EARLY_PROXIMITY_HOLD'
@@ -957,7 +964,8 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
             latestSwarmSnap?.fsm_state ?? cur.fsmStage,
             drones,
             kpis,
-            latestSwarmSnap?.formation?.target_radius ?? null
+            latestSwarmSnap?.formation?.target_radius ?? null,
+            latestSwarmSnap?.formation?.target_line_length_m ?? null
           );
         }
 
@@ -1149,7 +1157,15 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
             );
           }
         }
-        return { formationParams: next };
+        return {
+          formationParams: next,
+          linePlane:
+            patch.lineAxis !== undefined
+              ? patch.lineAxis === 'X'
+                ? 'XZ'
+                : 'YZ'
+              : s.linePlane,
+        };
       }),
 
     applyParamsToMockSim: () => {

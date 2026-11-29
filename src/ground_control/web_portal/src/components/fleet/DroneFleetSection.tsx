@@ -280,6 +280,12 @@ const DroneTelemetryCard: React.FC<{
               {drone.slotAngleDeg.toFixed(0)}°
             </span>
           )}
+          {drone.slotLineOffsetM !== null && !isEvicted && (
+            <span className="rounded bg-sky-50 px-1.5 py-0.2 font-mono text-[10px] font-bold text-sky-800 border border-sky-200">
+              s={drone.slotLineOffsetM >= 0 ? '+' : ''}
+              {drone.slotLineOffsetM.toFixed(2)}m
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1">
@@ -566,7 +572,9 @@ const CompactDroneTable: React.FC<{
                 <td className="px-2.5 py-2 text-[#0F172A]">
                   {d.slotAngleDeg !== null && !isEvicted
                     ? `${d.slotAngleDeg.toFixed(0)}° / `
-                    : ''}
+                    : d.slotLineOffsetM !== null && !isEvicted
+                      ? `s=${d.slotLineOffsetM >= 0 ? '+' : ''}${d.slotLineOffsetM.toFixed(2)}m / `
+                      : ''}
                   {d.yawDeg !== null ? `${d.yawDeg.toFixed(0)}°` : 'N/A'}
                 </td>
                 <td className="px-2.5 py-2">

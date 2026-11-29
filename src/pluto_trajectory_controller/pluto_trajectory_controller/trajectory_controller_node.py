@@ -8,13 +8,15 @@ Position-PI -> Velocity-PID -> 3D thrust-vectoring inversion; and publishes
 Pluto ROS 2 interface.
 """
 
+import json
 import math
+from typing import Optional
 import numpy as np
 
 import rclpy
 from rclpy.node import Node
 from nav_msgs.msg import Odometry
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, Empty, String
 from std_srvs.srv import SetBool
 from custom_msgs.msg import PlutoMsg, SensorMsg
 
@@ -114,13 +116,19 @@ class PlutoTrajectoryController(Node):
         self.vel_d = np.zeros(3, dtype=np.float64)
         self.yaw_d = 0.0
 
-        self.last_odom_time = None
-        self.last_imu_time = None
-        self.last_setpoint_time = None
-        self.sensor_loss_start = None
+        self.last_odom_time: Optional[float] = None
+        self.last_imu_time: Optional[float] = None
+        self.last_setpoint_time: Optional[float] = None
+        self.sensor_loss_start: Optional[float] = None
+        self.estop_latched: bool = False
+        self.evicted: bool = False
+        self.landing_active: bool = False
+        self.landed_latch: bool = False
+        self.touchdown_accum: float = 0.0
 
         # --- Topic & service names ---
         prefix = f'/d{self.drone_id}'
+        self.ns_alias = f'X3_{self.drone_id}'
         self.odom_topic = f'{prefix}_odom'
         self.imu_topic = f'{prefix}_sensor_data'
         self.setpoint_topic = f'{prefix}_trajectory_setpoint'
@@ -138,6 +146,21 @@ class PlutoTrajectoryController(Node):
         )
         self.sub_arm = self.create_subscription(
             Bool, self.arm_name, self._arm_topic_cb, 10
+        )
+        self.sub_estop = self.create_subscription(
+            Empty, '/swarm/emergency_stop', self._estop_cb, 10
+        )
+        self.sub_reset = self.create_subscription(
+            Empty, '/swarm/reset', self._reset_cb, 10
+        )
+        self.sub_land = self.create_subscription(
+            Empty, '/swarm/land', self._land_cb, 10
+        )
+        self.sub_swarm_cmd = self.create_subscription(
+            String, '/swarm/command', self._swarm_cmd_cb, 10
+        )
+        self.sub_swarm_state = self.create_subscription(
+            String, '/swarm/state', self._swarm_state_cb, 10
         )
         self.srv_arm = self.create_service(
             SetBool, self.arm_name, self._arm_srv_cb
@@ -175,13 +198,116 @@ class PlutoTrajectoryController(Node):
             self.get_logger().info(f'Drone {self.drone_id} DISARMED')
 
     def _arm_topic_cb(self, msg: Bool):
-        self._set_armed(bool(msg.data))
+        desired = bool(msg.data)
+        if desired and self.estop_latched:
+            return
+        if desired:
+            self.evicted = False
+            self.landed_latch = False
+            self.touchdown_accum = 0.0
+        self._set_armed(desired)
 
     def _arm_srv_cb(self, request: SetBool.Request, response: SetBool.Response):
-        self._set_armed(bool(request.data))
+        desired = bool(request.data)
+        if desired and self.estop_latched:
+            response.success = False
+            response.message = f'Drone {self.drone_id} E-Stop latched; reset session first'
+            return response
+        if desired:
+            self.evicted = False
+            self.landed_latch = False
+            self.touchdown_accum = 0.0
+        self._set_armed(desired)
         response.success = True
         response.message = f'Drone {self.drone_id} {"armed" if self.is_armed else "disarmed"}'
         return response
+
+    def _estop_cb(self, _msg: Empty):
+        """STRICT HARDWARE SAFETY: immediate neutral 1500/1500/1000/1500 + AUX4 disarm."""
+        self.estop_latched = True
+        self.landing_active = False
+        self.last_setpoint_time = None
+        self.vel_d.fill(0.0)
+        self._set_armed(False)
+        self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
+
+    def _evict_self(self):
+        self.evicted = True
+        self.last_setpoint_time = None
+        self.vel_d.fill(0.0)
+        self._set_armed(False)
+        self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
+
+    def _reset_cb(self, _msg: Empty):
+        self.estop_latched = False
+        self.evicted = False
+        self.landing_active = False
+        self.landed_latch = False
+        self.touchdown_accum = 0.0
+        self.last_setpoint_time = None
+        self._reset_integrators()
+
+    def _land_cb(self, _msg: Empty):
+        if not self.estop_latched and not self.evicted:
+            self.landing_active = True
+
+    def _swarm_cmd_cb(self, msg: String):
+        raw = msg.data.strip()
+        if not raw.startswith('{'):
+            return
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(payload, dict):
+            return
+        action = str(payload.get('action', '')).strip().upper()
+        if action == 'ESTOP':
+            self._estop_cb(Empty())
+        elif action == 'KILL_DRONE':
+            did = str(payload.get('drone_id', '')).strip()
+            if did in (self.ns_alias, f'd{self.drone_id}', str(self.drone_id)):
+                self._evict_self()
+        elif action == 'LAND_ALL':
+            self._land_cb(Empty())
+        elif action == 'RESET_SESSION':
+            self._reset_cb(Empty())
+
+    def _swarm_state_cb(self, msg: String):
+        raw = msg.data.strip()
+        if not raw.startswith('{'):
+            return
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(payload, dict):
+            return
+        if payload.get('estop_active') is True:
+            if not self.estop_latched:
+                self._estop_cb(Empty())
+            return
+        fsm = str(payload.get('fsm_state', '')).strip().upper()
+        if fsm == 'LAND':
+            self.landing_active = True
+        elif fsm in (
+            'WAITING_ODOM',
+            'TAKEOFF',
+            'ALIGN_LINE',
+            'ALIGN_CIRCLE',
+            'LINE_WAVE',
+            'CIRCULAR_WAVE',
+        ):
+            self.landing_active = False
+            if fsm == 'WAITING_ODOM' and payload.get('estop_active') is False:
+                self.estop_latched = False
+        evicted_list = payload.get('evicted_drones', [])
+        if isinstance(evicted_list, list):
+            for entry in evicted_list:
+                if isinstance(entry, dict):
+                    did = str(entry.get('drone_id', '')).strip()
+                    if did in (self.ns_alias, f'd{self.drone_id}') and not self.evicted:
+                        self._evict_self()
 
     def _odom_cb(self, msg: Odometry):
         p = msg.pose.pose.position
@@ -196,8 +322,14 @@ class PlutoTrajectoryController(Node):
         self.last_imu_time = self._now_sec()
 
     def _setpoint_cb(self, msg: Odometry):
+        if self.estop_latched or self.evicted:
+            return
         p = msg.pose.pose.position
         v = msg.twist.twist.linear
+        if self.landed_latch and float(p.z) > 0.20 and not self.landing_active:
+            self.landed_latch = False
+            self.touchdown_accum = 0.0
+            self._reset_integrators()
         self.pos_d = np.array([p.x, p.y, p.z], dtype=np.float64)
         self.vel_d = np.array([v.x, v.y, v.z], dtype=np.float64)
         self.yaw_d = yaw_from_quaternion(msg.pose.pose.orientation)
@@ -208,7 +340,11 @@ class PlutoTrajectoryController(Node):
         # 1. Outer Position PI + Feedforward Velocity (World Frame)
         err_pos = self.pos_d - self.pos_meas
         self.int_pos = np.clip(self.int_pos + err_pos * self.dt, -0.6, 0.6)
+        if self.landing_active:
+            self.int_pos[2] = min(0.0, float(self.int_pos[2]))
         v_cmd = self.vel_d + self.kp_pos * err_pos + self.ki_pos * self.int_pos
+        if self.landing_active:
+            v_cmd[2] = float(np.clip(v_cmd[2], -0.45, 0.0))
 
         # 2. Inner Velocity PID -> Global Acceleration
         err_vel = v_cmd - self.vel_meas
@@ -276,7 +412,7 @@ class PlutoTrajectoryController(Node):
         self.pub_cmd.publish(msg)
 
     def _control_loop(self):
-        if not self.is_armed:
+        if not self.is_armed or self.estop_latched or self.evicted:
             self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
             return
 
@@ -297,6 +433,26 @@ class PlutoTrajectoryController(Node):
             return
 
         self.sensor_loss_start = None
+
+        if self.landed_latch:
+            self._reset_integrators()
+            self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
+            return
+
+        if (
+            float(self.pos_d[2]) <= 0.12
+            and float(self.pos_meas[2]) <= 0.12
+            and abs(float(self.vel_meas[2])) < 0.08
+            and abs(float(self.vel_d[2])) < 0.08
+        ):
+            self.touchdown_accum += self.dt
+            if self.touchdown_accum >= 0.25 - 1e-9:
+                self.landed_latch = True
+                self._reset_integrators()
+                self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
+                return
+        else:
+            self.touchdown_accum = 0.0
 
         # If setpoints have timed out or not yet arrived, hold current position with zero velocity
         setpoint_ok = (

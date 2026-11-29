@@ -1,208 +1,170 @@
-# Multi-Drone Swarm Ground Control Station (GCS) & Real-Time Web Portal
+# Autonomous Multi-UAV Swarm Platform — Localization, Control, Self-Healing Trajectories & Offline GCS
 
-An offline-first, daylight-studio **Swarm Ground Control Station (GCS)** built on **Vite + React 18 + TypeScript + Three.js (React Three Fiber) + Zustand** and backed by a **Two-Lane Localhost ROS 2 Bridge** (`websocket_server` + `video_server`). Designed for real-time 3D/2D spatial situational awareness, mathematical pre-flight validation, overhead ArUco MJPEG video monitoring, runtime ROS 2 topic/service remapping, multi-tier safety interlocks, and `10 Hz` CSV/JSON post-flight accuracy reporting across $N = 1\text{--}10$ autonomous quadrotors.
+An end-to-end **ROS 2 Jazzy / Humble** (Python `3.10`-compatible) autonomous multi-quadrotor platform integrating **Overhead ArUco Vision Localization**, **Unified Fault-Tolerant Self-Healing Trajectory Planning** across **Task 1 (Collinear Line Wave)** and **Task 2 (Circular Rotating Wave)**, **Simulation & Physical MagisV2 Cascaded Flight Control**, and a **100% Offline Two-Lane Ground Control Station (GCS) Web Portal**.
 
 ---
 
 ## Table of Contents
 
-1. [Web Portal & Ground Control Highlights](#1-web-portal--ground-control-highlights)
-2. [Web Portal UI Architecture & Component Map](#2-web-portal-ui-architecture--component-map)
-3. [Two-Lane Localhost Backend Architecture](#3-two-lane-localhost-backend-architecture)
-4. [Three-Tier Real-Time Rendering Pipeline (`30–50 Hz` / `60 FPS` / `10 Hz`)](#4-three-tier-real-time-rendering-pipeline-3050-hz--60-fps--10-hz)
-5. [Runtime Topic Mapper, Built-In Profiles & Live Topic Inspector](#5-runtime-topic-mapper-built-in-profiles--live-topic-inspector)
-6. [Interactive Pre-Flight Validator & Formation Analytics](#6-interactive-pre-flight-validator--formation-analytics)
-7. [Multi-Tier Flight Safety, Atomic Transitions & Fault Injection](#7-multi-tier-flight-safety-atomic-transitions--fault-injection)
-8. [10 Hz Flight Telemetry Recorder & Post-Flight Reporting](#8-10-hz-flight-telemetry-recorder--post-flight-reporting)
-9. [Workspace Structure & Supporting ROS 2 Packages](#9-workspace-structure--supporting-ros-2-packages)
-10. [Prerequisites & Installation (`apt` + `requirements.txt` + `npm`)](#10-prerequisites--installation-apt--requirementstxt--npm)
-11. [Build, Verification & Execution Guide](#11-build-verification--execution-guide)
-12. [Documentation Index & Troubleshooting](#12-documentation-index--troubleshooting)
+1. [Platform Architecture & Five Core Subsystems](#1-platform-architecture--five-core-subsystems)
+2. [Overhead ArUco Vision Localization & Sensor Fusion](#2-overhead-aruco-vision-localization--sensor-fusion)
+3. [Unified Self-Healing Trajectory Engine (Line Wave & Circular Wave)](#3-unified-self-healing-trajectory-engine-line-wave--circular-wave)
+4. [Downstream Flight Controllers & Hardware Safety Split](#4-downstream-flight-controllers--hardware-safety-split)
+5. [Two-Lane Localhost GCS Backend & Offline 3D/2D Web Portal](#5-two-lane-localhost-gcs-backend--offline-3d2d-web-portal)
+6. [Repository Layout & Preserved Baselines](#6-repository-layout--preserved-baselines)
+7. [Prerequisites & Environment Setup (`apt` + `requirements.txt` + `npm`)](#7-prerequisites--environment-setup-apt--requirementstxt--npm)
+8. [Verified Build & Automated Verification Suite](#8-verified-build--automated-verification-suite)
+9. [Verified Execution Guide (Gazebo, Standalone Mock, Hardware & Web Portal)](#9-verified-execution-guide-gazebo-standalone-mock-hardware--web-portal)
+10. [Documentation Index & Field Troubleshooting](#10-documentation-index--field-troubleshooting)
 
 ---
 
-## 1. Web Portal & Ground Control Highlights
+## 1. Platform Architecture & Five Core Subsystems
 
-### Core Web Application Specialties
-- **100% Offline-First Zero-CDN Bundle:** Compiles all JavaScript, CSS, icons (`lucide-react`), and WebGL/Three.js assets into local relative chunks inside `src/ground_control/web_portal/dist/`. Zero runtime requests are made to external CDNs, font servers, or cloud APIs—enabling operation over isolated field Wi-Fi routers or air-gapped containers.
-- **High-Contrast Daylight Studio Ergonomics:** Engineered strictly in a bright studio palette (`#F0F7FF` wash, `#FFFFFF` cards, `#F6FBFF` 3D viewport, zero dark-mode panels) with a 10-drone high-contrast color identity palette, `font-mono tabular-nums` jitter-free numeric readouts, and automatic z-index isolation (unmounting Three.js `<Html>` labels whenever modals or slide-over drawers open).
-- **Live-First Boot & Strict Zero-Fake-Data (`N/A`) Policy:** Boots directly into **`LIVE WS`** mode with zero synthetic fallback values. Every unreceived telemetry field (odometry, target pose, battery voltage, RC PWM, FSM state, origin lock, cycle count, KPIs) renders **`N/A`**, and target reticles plot strictly from received ROS setpoints.
-- **Rotation-Invariant 2D PCA Mode-Availability Gate:** Evaluates horizontal target covariance eigenvalues ($d_{\perp,\text{RMS}} = \sqrt{\lambda_{\min}}$) alongside `/swarm/state` tags so collinear streams are never misplotted in Circular mode (or vice versa). Inactive or mismatched formations cleanly render an explicit **`Not Available (N/A)`** studio overlay.
-- **Interactive 3D Metric Arena (`Arena3D`):** Right-handed ENU-to-Three.js 3D viewport featuring `1.0 m` & `0.5 m` metric floor grids, ArUco `ID 100` origin fiducial, 3D quadrotor models with live attitude & `LOC LOST` dimming (`28%` opacity), `+` crosshair target reticles, 140-point `Float32Array` trajectory ribbons, 3D drift tethers, pulsing Coral-Red proximity breach beams ($d_{ij} < d_{\text{safe}}$), wireframe geofence box, and **formation-mean-altitude ($\bar{z}$) overhead camera frustum pyramid & cross-section slice**.
-- **Mode-Specialized 2D Tactical Canvases (`Line2DView` & `Circle2DView`):**
-  - *Task 1 — Line Wave (`Line2DView`):* Switchable **`Y–Z`** and **`X–Z`** side-elevation projections, harmonic wave curve reconstruction, ground-effect floor (`0.30 m`) & ceiling (`3.05 m`) markers, collinearity & spacing error strips, and per-drone signed $\Delta z_i$ error bars.
-  - *Task 2 — Circular Wave (`Circle2DView`):* Split dual-canvas stage combining a **Top-Down `X–Y` Orbital Radar** (dynamic target radius ring, equispaced slot spokes, overhead FOV rectangle, radial/angular error KPIs, wave phase sync `%`) with a synchronized **360-Point Multi-Drone $Z(t)$ Altitude Strip Chart**.
-- **Overhead Camera Viewer (`CameraPanel` — Live MJPEG + Synthetic ArUco Canvas):**
-  - *In `LIVE WS` mode:* Streams `24–30 FPS` MJPEG from `http://127.0.0.1:8080/stream` off the JS main thread, auto-discovers ROS camera topics (`raw` & `aruco_debug`), and provides live FPS selection (`10 / 15 / 24 / 30 FPS`), stream refresh, fullscreen expansion, and `/health` diagnostics.
-  - *In `MOCK` mode:* Renders a perspective-projected `10 ft` nadir overhead camera simulation with `ID:100 ORIGIN` fiducial, rotating per-drone `4x4` ArUco tags, green detection boxes, live altitude callouts, and `DROPOUT` markers on simulated localization loss.
-- **Zero Hardcoded ROS Topics in UI (`ConfigMapperDrawer` + `AllTopicsInspectorDrawer`):** Every topic template (`{ns}`, `{index}`, `{id1}`), service binding, transport type (`topic` vs `service`), and `eval`-free dot-notation JSON field path (`pose.pose.position.x`, `data.0`, `rc_throttle`, `battery`) is editable live in the browser and persisted in `localStorage`, paired with a live searchable **All ROS 2 Topics Inspector** (`Hz` meter, `PUBLISHABLE` / `MJPEG LANE` badges, `Pause/Resume JSON` payload viewer).
-- **Adaptive $N = 1\text{--}10$ Fleet Telemetry UI (`DroneFleetSection`):** Renders rich **4-column drone telemetry cards** for $N \le 4$ and automatically transitions to a **compact high-density fleet table** for $N = 5\text{--}10$.
-- **Built-In `30 Hz` Browser `MOCK` Simulator:** Full closed-loop offline swarm simulator supporting both Line Wave and Circular Wave, interactive parameter hot-reload from Pre-Flight, and one-click fault/disturbance injectors—requiring zero ROS processes for UI demos or operator training.
-
----
-
-## 2. Web Portal UI Architecture & Component Map
+The workspace is organized around five equally critical engineering subsystems sharing a single right-handed **ENU (`world`)** coordinate frame anchored to floor fiducial **ArUco Tag `ID 100` (`(0, 0, 0)`)**:
 
 ```text
-+---------------------------------------------------------------------------------------------------+
-| TOP COMMAND BAR (Sticky)                                                                          |
-| [LIVE WS | MOCK]  [WS Hz | Video Status]  [Task 1: Line | Task 2: Circle]  [FSM Stepper & Timer]  |
-| [Pre-Flight (PASS/WARN/FAIL)]  [CSV Rec / Stop]  [Topics (N)]  [Config]  [REMOTE E-STOP Alt+Sh+X] |
-+---------------------------------------------------------------------------------------------------+
-| MISSION CONTROL STRIP                                                                             |
-| [2-Step ARM / DISARM] | [Takeoff] [Align] [Start Wave] [Land] | [Hover/Freeze] [Reset] [Mock Inj] |
-+--------------------------------------------------------------+------------------------------------+
-| LEFT (~62%): VIZ STAGE                                       | RIGHT (~38%): OPERATIONS COLUMN    |
-| - Mode Tabs: [3D Arena] | [2D Projection (YZ/XZ or XY+Z(t))] | 1. Overhead Camera Panel           |
-| - Layer Toggles: [Expected Path] [Actual Trails]             |    - Topic dropdown & FPS selector |
-|   [Drift Tethers] [Camera FOV Cone] [Geofence Box]           |    - Live MJPEG / Mock ArUco view  |
-| - 60 FPS WebGL / HTML5 2D Canvas + Mode Accuracy Strip       |    - Fullscreen modal expand       |
-|                                                              | 2. Swarm Health & Safety KPI Panel |
-|                                                              |    - RMS Drift, Min d_ij, Loc, Bat |
-|                                                              |    - Fault countdown & overrides   |
-|                                                              | 3. Categorized Event Console       |
-|                                                              |    - [ALL | ALERTS | COMMANDS |FSM]|
-+--------------------------------------------------------------+------------------------------------+
-| BOTTOM: ADAPTIVE DRONE FLEET SECTION                                                              |
-| - N <= 4: 4-Column Detailed Telemetry Cards (Pose, Target, Drift, Yaw, RC/Vel, Battery, Disarm)   |
-| - N = 5..10: High-Density Tabular Fleet View with Tabular-Nums & Per-Drone Guarded Controls       |
-+---------------------------------------------------------------------------------------------------+
-| SLIDE-OVER DRAWERS, MODALS & INTERLOCKS                                                           |
-| * PreFlightValidatorModal   * ConfigMapperDrawer          * AllTopicsInspectorDrawer              |
-| * PostFlightSummaryModal    * ArmedDroneGuardModal        * TransitionOverlay (Stop->Flush->Start)|
-+---------------------------------------------------------------------------------------------------+
+  +-----------------------------------------------------------------------------------+
+  | 1. PERCEPTION & LOCALIZATION (pluto_localization / aruco_odometry_bridge)         |
+  |    - 10 ft (3.05 m, 80 deg HFOV) single/dual nadir camera PnP + LM refinement     |
+  |    - Upright-normal anti-flip gating, calibrated intrinsics, 50 Hz mock responder |
+  +-----------------------------------------+-----------------------------------------+
+                                            |  /<ns>/odometry, /<ns>/vision/odom, /d<k>_odom
+                                            v
+  +-----------------------------------------------------------------------------------+
+  | 2. UNIFIED SELF-HEALING PLANNER (circular_wave_sim: unified_healing_swarm @ 50Hz) |
+  |    - Task 1 Line Wave: L(N) = (N-1)d contraction (3d -> 2d -> 1d -> 0)            |
+  |    - Task 2 Circular Wave: R(N) polar contraction (0.80 -> 0.65 -> 0.50 -> 0.0m)  |
+  |    - 3.0s Fly-Grace (+ <0.45m proximity hold) + 3.0s Hover-Wait -> Evict & Resync |
+  |    - Instant Latched Remote E-Stop (/swarm/emergency_stop) & Zero-Bounce Land     |
+  +--------------------+-----------------------------------------+--------------------+
+                       | /<ns>/target_pose & /<ns>/cmd_vel       | /swarm/state & /swarm/command
+                       v                                         v
+  +-----------------------------------------+   +-------------------------------------+
+  | 3. FLIGHT CONTROL & HARDWARE DRIVERS    |   | 4. TWO-LANE ROS 2 GCS BACKEND       |
+  | - Sim: x3_swarm_gazebo_controller (PID  |   | - Lane 1 (:8765): websocket_server  |
+  |   + FF + APF + /enable cut + LAND latch)|   |   (512-cb drain, allowlist ACKs)    |
+  | - HW: pluto_cascaded_rc_controller &    |   | - Lane 2 (:8080): video_server      |
+  |   pluto_trajectory_controller -> MSP    |   |   (single-slot lazy MJPEG, 0% idle) |
+  |   plutodrone / plutoserver (1000 disarm)|   +------------------+------------------+
+  +-----------------------------------------+                      |
+                                                                   v
+                                                +-------------------------------------+
+                                                | 5. OFFLINE 3D/2D GCS WEB PORTAL     |
+                                                | - React 18 + Three.js + Zustand     |
+                                                | - Crisp White & Soft Sky-Blue UI    |
+                                                | - Live/Mock parity, Pre-Flight, CSV |
+                                                +-------------------------------------+
 ```
 
-### Frontend 4-Layer Source Layout (`src/ground_control/web_portal/src/`)
+---
 
-| Layer | Directory / Files | Responsibility |
+## 2. Overhead ArUco Vision Localization & Sensor Fusion
+
+- **Hardware & Gazebo Overhead Vision (`pluto_localization` & `aruco_odometry_bridge`):**
+  - Supports **Single-Camera 4-Drone Mode** (`3.05 m / 10 ft` ceiling mount, `80°` HFOV, `1280×720` or `960×540`) and **Scalable Dual-Camera Overlapping Mode** (`x = ±0.30 m`) for larger spans.
+  - Solves 6-DoF marker poses using `cv2.solvePnPGeneric(..., SOLVEPNP_IPPE_SQUARE)` followed by Levenberg-Marquardt (`solvePnPRefineLM`) iterative refinement and upright Z-normal anti-flip gating to reject monocular planar pose ambiguity.
+  - Includes interactive intrinsic/extrinsic calibration (`ros2 run pluto_localization calibrate_camera`), world-frame lock on origin marker `ID 100`, IIR velocity estimation, and EKF-ready diagonal pose/twist covariance matrices.
+  - Lazily publishes annotated `/overhead_camera/aruco_debug` frames only when downstream viewers subscribe.
+- **Closed-Loop Standalone Mock Responder (`use_mock:=true`):**
+  - Publishes 50 Hz synthetic odometry (`/<ns>/odometry`, `/<ns>/vision/odom`, `/d<k>_odom`, `/<ns>/pose`) tracking `/<ns>/target_pose` (`τ = 0.06 s`) and honors live fault injection on `/swarm/mock_fault` (`freeze_pose`, `drop_odom`, `recover`), per-drone eviction drops, and fleet-wide Remote E-Stop drops.
+
+---
+
+## 3. Unified Self-Healing Trajectory Engine (Line Wave & Circular Wave)
+
+Implemented in `unified_healing_swarm.py` backed by pure-Python `ring_geometry.py` and `fault_monitor.py` (`0` `rclpy` imports in geometry/fault math):
+
+| Capability | Task 1: Collinear Line Wave (`task:=line_wave`) | Task 2: Circular Rotating Wave (`task:=circular_wave`) |
 |---|---|---|
-| **Types** | `types/swarm.ts` | Strict TypeScript wire, domain, profile, KPI, validation, and recorder interfaces (`0` `any`). |
-| **Layer 1 — Config** | `config/constants.ts`, `profiles.ts`, `topicConfig.ts` | Studio theme constants, 10-drone palette, safety thresholds, 4 runtime presets, `{ns}`/`{index}`/`{id1}` template resolver, dot-path JSON extractor, and `localStorage` persistence. |
-| **Layer 2 — Services** | `services/wsClient.ts`, `topicAdapter.ts`, `mockSimulator.ts`, `flightRecorder.ts` | Socket-epoch guarded WebSocket client with ACK tracking, ROS JSON $\to$ buffer adapter, `30 Hz` synthetic simulator + fault injectors, and `10 Hz` CSV / Event JSON exporter. |
-| **Layer 3 — Store & Math** | `store/telemetryBuffer.ts`, `analytics.ts`, `swarmStore.ts` | `NaN`-guarded mutable `Float32Array` ring buffers, drift/separation/PCA/pre-flight math engine, `10 Hz` Zustand store, `ArmedDroneGuard`, and atomic `Stop → Flush → Restart` controller. |
-| **Layer 4 — Presentation** | `components/{layout,visualization,camera,safety,fleet,preflight,drawers}/*` | Pure declarative UI components containing **zero hardcoded ROS topic names**. |
+| **Nominal Formation ($N=4$)** | Centered slots `[-1.5d, -0.5d, +0.5d, +1.5d]`, `d = 0.70 m`, span `L = 2.10 m`, `Δφ = 90°` | Equispaced ring `R = 0.80 m`, chord `1.131 m`, `T_rot = 12.0 s`, `Δθ = Δφ = 90°` |
+| **Self-Healing Contraction ($4 \to 3 \to 2 \to 1$)** | **Total length reduces** $L(N) = (N - 1)d$: `2.10 m → 1.40 m → 0.70 m → 0.00 m` (`≤ 0.5d` shift/drone, spacing `≥ d` at all times) | **Orbit radius reduces** $R(N)$: `0.80 m → 0.65 m → 0.50 m → 0.00 m` (CCW circular-mean minimum-displacement polar splines) |
+| **Initial Slot Assignment** | Exact 2D minimum-squared-distance non-crossing assignment (`2×2` square, circle, or arbitrary floor spawns) | Branch-cut-safe `wrap_angle_pi` cyclic CCW order preservation (`r_start < 0.05 m` radial guard) |
+| **Vertical Wave Kinematics** | Exact product-rule $(z, v_z)$ with decoupled $(\alpha, \beta=0, \gamma)$ quintic ramp/brake envelopes (`z_base = 1.30 m`, `A = 0.25 m`, `T_wave = 6.0 s`) | Simultaneous orbital $(\beta)$ + vertical $(\alpha, \gamma)$ traveling wave with analytical polar $(v_x, v_y, v_z)$ feedforward |
+| **3s + 3s Fault & Collision Guards** | `0.25 s` odom watchdog, `0.40 m` tracking trigger, `0.30 s` ArUco Z-spike filter, `0.50 s` recovery hysteresis, `< 0.45 m` lateral/rear-end early hold, `1.50 s` correlated 2-drone drop `GLOBAL_FAILSAFE` | Identical 50 Hz `SwarmFaultMonitor` state machine + mid-`LEVEL_Z` / mid-`RECONFIG_XY` $C^1$ Hermite velocity-continuous re-seeding |
+| **Safe Land & Remote E-Stop** | First-class `/swarm/land` (`≤ 0.32 m/s` monotonic zero-bounce descent, upward $v_{z0}$ clamped to `0`) & latched `/swarm/emergency_stop` (`GLOBAL_FAILSAFE`, halts all `target_pose` setpoints) | Identical first-class `/swarm/land` & latched `/swarm/emergency_stop` across all states |
+
+Backward-compatible entry points (`circular_wave_generator`, `line_wave_generator`, `x3_unified_swarm_controller`) all delegate to `UnifiedHealingSwarmNode`, automatically providing self-healing, Safe Land, and Remote E-Stop.
 
 ---
 
-## 3. Two-Lane Localhost Backend Architecture
+## 4. Downstream Flight Controllers & Hardware Safety Split
 
-Multiplexing `960×540` camera frames (`>1.5 MB` raw) over a JSON WebSocket stalls `JSON.parse` and delays emergency commands. `ground_control` isolates telemetry/commands and video onto two dedicated localhost servers:
+Simulation and physical nano-quadrotor controllers enforce a strict actuator safety boundary:
 
-```text
- [ROS 2 Graph: Pose, Odom, FSM, RC, Battery]        [ROS 2 Graph: Image / CompressedImage]
-                      |                                                |
-                      v                                                v
- +------------------------------------------+      +-----------------------------------------+
- | LANE 1: websocket_server.py              |      | LANE 2: video_server.py                 |
- | ws://127.0.0.1:8765                      |      | http://127.0.0.1:8080                   |
- | - Drains up to 512 ROS callbacks/tick    |      | - ThreadingHTTPServer (5..30 FPS MJPEG) |
- | - Drop-oldest Queue(2048) backpressure   |      | - Single-slot O(1) overwrite (0 lag)    |
- | - Excludes Image pixels; tags is_image   |      | - Lazy subscribe (0% CPU at 0 viewers)  |
- | - Allowlisted publish & call_service     |      | - Zero-reencode CompressedImage fastpath|
- +--------------------+---------------------+      +-------------------+---------------------+
-                      | (<5 ms JSON envelopes)                         | (Browser C++ JPEG decode)
-                      +-----------------------+------------------------+
-                                              v
-                            [GCS Web Portal (http://127.0.0.1:5173)]
-```
-
-### Video Server HTTP Endpoints (`127.0.0.1:8080`)
-- `GET /topics` — JSON list of discovered `sensor_msgs/msg/Image` and `sensor_msgs/msg/CompressedImage` topics.
-- `GET /health` — JSON server diagnostics (`ok`, `active_topics`, `measured_fps`, `viewer_count`, `discovered_topic_count`).
-- `GET /stream?topic=<ros_topic>&fps=24&width=960&quality=75` — Low-latency `multipart/x-mixed-replace; boundary=frame` stream.
+1. **Gazebo Multi-Rotor Velocity Controller (`scripts/x3_swarm_gazebo_controller.py`):**
+   - Runs a 50 Hz 3D PID + analytical velocity feedforward + active-only Artificial Potential Field (APF) repulsion loop publishing body-FLU `geometry_msgs/msg/Twist` to Gazebo `MulticopterVelocityControl`.
+   - Subscribes directly to `/swarm/emergency_stop`, `/swarm/command`, and `/swarm/state`: on fleet E-Stop or single-drone eviction, immediately latches motor disable (`/<ns>/enable = False`, with `-1.5 m/s` rapid drop fallback until `z < 0.15 m` if enable topics are unbridged) and rejects further setpoints.
+   - Implements a **Zero-Bounce `LANDED` Touchdown Latch** (`z <= 0.12 m` and `|vz| < 0.08 m/s` for `0.25 s` while `target_z <= 0.12 m` $\to$ zero vertical APF repulsion, reset integrators, clamp `vz in [-0.45, 0.0] m/s`, publish zero twist & disarm).
+2. **Physical Pluto 1.2 (MagisV2) Cascaded Controllers (`pluto_cascaded_rc_controller.py` & `pluto_trajectory_controller`):**
+   - 50 Hz two-stage Position PI $\to$ Velocity PID $\to$ nonlinear 3D thrust-vectoring inversion $\to$ MagisV2 ANGLE-mode RC PWM (`1500 ± 100 µs` roll/pitch, `1000..2000 µs` throttle, `AUX4` arm/disarm) driving `plutodrone` MSP sockets (`custom_msgs/msg/PlutoMsg`).
+   - **Strict Hardware Safety Rule:** Never applies negative dive velocities on E-Stop or eviction—instead immediately outputs neutral sticks + minimum throttle (`1500 / 1500 / 1000 / 1500`) and `AUX4 = disarm`, latched until explicit reset/re-arm.
+   - Companion `px4_rpyt_bridge.py` provides ENU/FLU $\to$ NED/FRD quaternion & thrust bridging for PX4 SITL/offboard stacks.
 
 ---
 
-## 4. Three-Tier Real-Time Rendering Pipeline (`30–50 Hz` / `60 FPS` / `10 Hz`)
+## 5. Two-Lane Localhost GCS Backend & Offline 3D/2D Web Portal
 
-To sustain `N = 4–10` drones streaming telemetry at `30–50 Hz` (`150–1,500+ msg/s`) with zero React DOM jank:
-1. **High-Rate Ingestion (`30–50 Hz`):** `topicAdapter.ts` writes incoming coordinates directly into pre-allocated `Float32Array` ring buffers (`140`-point 3D trails + `360`-point $Z(t)$ histories) inside `telemetryBuffer.ts` with zero React state allocations.
-2. **Direct Canvas Mutation (`60 FPS`):** `Arena3D.tsx` (`useFrame`), `Line2DView.tsx` (`requestAnimationFrame`), and `Circle2DView.tsx` (`requestAnimationFrame`) read `telemetryBuffer` directly and update WebGL `BufferAttribute` arrays and 2D canvas paths in place.
-3. **Throttled UI Store (`10 Hz`):** Every `100 ms`, `swarmStore.ts` computes fleet snapshots, formation KPIs, `250 ms` localization watchdogs, and edge-triggered console alerts for React cards, badges, and tables.
-
----
-
-## 5. Runtime Topic Mapper, Built-In Profiles & Live Topic Inspector
-
-Click **`Config`** in the top bar to switch presets or remap any topic, service, or JSON field path live (saved to `localStorage` under `swarm_gcs_topic_config_v1`):
-
-| Profile ID | Label | Namespaces | Odometry / Setpoint | Per-Drone Arming | Camera Default |
-|---|---|---|---|---|---|
-| **`sim_circular_x3`** *(Default)* | Simulation — Gazebo X3 | `X3_1 .. X3_N` | `/{ns}/odometry` & `/{ns}/target_pose` (`PoseStamped`) | Topic `/{ns}/arm` (`Bool`) + `/swarm/command` | `/overhead_camera/image` |
-| **`sim_aruco_line`** | Simulation — Overhead ArUco | `drone_0 .. drone_{N-1}` | `/aruco/{ns}/odometry` & `/{ns}/desired_state` (`Odometry`) | Topic `/{ns}/enable` (`Bool`) | `/overhead_camera/aruco_debug` |
-| **`hardware_pluto`** | Hardware — Pluto 1.2 Offboard | `d1 .. dN` | `/{ns}_odom` & `/{ns}_trajectory_setpoint` (`Odometry`) | Service `/{ns}_arm` (`SetBool`) | `/overhead_camera/aruco_debug` |
-| **`custom`** | Custom Operator Mapping | Editable $1\text{--}10$ | Custom `{ns}`, `{index}`, `{id1}` templates + dot-paths | Configurable `topic` or `service` | Any discovered image topic |
-
-- **Automatic Unit Normalization:** `topicAdapter.ts` supports both quaternion orientation and scalar magnetometer yaw (`0..359°`), and automatically normalizes decivolt hardware telemetry (`> 15`, e.g., `41 -> 4.1 V`) onto the 1S LiPo curve (`3.35 V .. 4.20 V`).
-- **All ROS 2 Topics Live Inspector (`Topics` Drawer):** Displays every discovered ROS topic, live `Hz` rate, `PUBLISHABLE` / `MJPEG LANE` tags, instant search filter, `Pause JSON / Resume JSON` toggle, and expandable raw JSON payload viewer.
+- **Two-Lane ROS 2 Bridge (`src/ground_control`):**
+  - **Lane 1 — `websocket_server` (`ws://127.0.0.1:8765`):** Drains up to `512` ROS callbacks/tick, applies drop-oldest `Queue(2048)` backpressure, strips raw `Image`/`CompressedImage` pixel arrays from JSON (tagging `"is_image": true`), validates localhost `Origin`, and executes allowlisted `publish` and `call_service` commands with request-ID ACKs.
+  - **Lane 2 — `video_server` (`http://127.0.0.1:8080`):** Multi-threaded HTTP `multipart/x-mixed-replace` MJPEG streamer (`5..30 FPS`), single-slot $O(1)$ frame overwrite (zero queue lag), shared JPEG cache across browser tabs, **lazy ROS subscription** (`0%` CPU when `0` viewers connected), and zero-reencode `CompressedImage` passthrough.
+- **100% Offline Daylight-Studio Web Portal (`src/ground_control/web_portal`):**
+  - **Crisp White & Soft Sky-Blue Light Theme** (`#F0F7FF` wash, `#FFFFFF` cards, `#F6FBFF` canvases) with **zero external CDN links** in `dist/`.
+  - **Single Active Swarm Mode Architecture** (`Task 1: Line Wave` vs `Task 2: Circular Wave`) guarded by rotation-invariant 2D PCA + `/swarm/state` `formation_type` verification; unreceived live fields strictly display **`N/A`**.
+  - **3-Tier Real-Time Pipeline:** `30–50 Hz` `Float32Array` ring ingestion (`telemetryBuffer.ts`) $\to$ `60 FPS` direct WebGL (`Arena3D.tsx`) & HTML5 2D canvas (`Line2DView.tsx` side-elevation + contracted `3d -> 2d -> 1d` span + `Z(t)` strip chart, `Circle2DView.tsx` top-down radar + contracted `0.80 -> 0.65 -> 0.50 m` rings + `Z(t)` strip chart) $\to$ `10 Hz` Zustand telemetry/KPI store (`swarmStore.ts`).
+  - **Multi-Tier Operator Safety:** Instant 1-click **`REMOTE E-STOP`** (`Alt+Shift+X`), 2-step confirmed Arm/Disarm & per-drone Kill/Disarm, `ArmedDroneGuardModal` before live mode/source switches, blurred `TransitionOverlay` (`Stop → Flush → Restart` with `3.9 s / 4.2 s` anti-deadlock watchdogs), Interactive **Pre-Flight Validator**, runtime **Topic Mapper** (`sim_circular_x3`, `sim_aruco_line`, `hardware_pluto`, `custom`), `10 Hz` **CSV / JSON Flight Recorder**, and full-parity browser **`MOCK`** simulator.
 
 ---
 
-## 6. Interactive Pre-Flight Validator & Formation Analytics
-
-Click **`Pre-Flight`** in the top command bar to open the interactive parameter sandbox and dry-run **5 automated `PASS / WARN / FAIL` readiness assertions** before arming:
-
-1. **Full-Cycle 3D Separation Check:** Evaluates 120 phase steps across $T_{\text{cycle}} = \max(T_{\text{wave}}, T_{\text{rot}})$ against $d_{\text{safe}}$ (`0.40 m` default) and computes minimum collision-safe circular radius $R_{\min}(N)$.
-2. **`10 ft` Overhead Camera Frustum Coverage:** Verifies formation span at wave crest $z_{\text{crest}} = z_{\text{base}} + A$ fits inside the nadir camera footprint $W_{\text{vis}} = 2(H_{\text{ceiling}} - z_{\text{crest}})\tan(\text{HFOV}/2)$ with `0.82` sensor aspect-ratio margin.
-3. **3D Geofence & Ground-Effect Floor (`0.30 m`):** Checks wave trough $z_{\text{base}} - A \ge 0.30\text{ m}$, wave crest $\le Z_{\max}$, and horizontal span within $[-X_{\max}, +X_{\max}] \times [-Y_{\max}, +Y_{\max}]$.
-4. **Nano-Quadrotor Dynamic Feasibility:** Verifies peak orbital speed $v_{xy} \le 1.5\text{ m/s}$, vertical wave speed $v_z \le 1.0\text{ m/s}$, and peak total acceleration $a_{\text{peak}} \le 3.0\text{ m/s}^2$.
-5. **Live System & Safety Readiness Gate:** Checks WebSocket connection, allowlisted `/swarm/emergency_stop`, fresh `< 250 ms` odometry across all $N$ drones, battery $\ge 15\%$, and MJPEG video `/health`.
-- Includes **One-Click Copy ROS 2 Launch Command** and instant **Apply to Mock Simulator**.
-
----
-
-## 7. Multi-Tier Flight Safety, Atomic Transitions & Fault Injection
-
-- **Instant Single-Click `REMOTE E-STOP` (`Alt+Shift+X`):** Never gated behind any modal or transition lock. Immediately dispatches emergency motor cut (`< 5 ms`), surfaces a top-level ACK/diagnostic banner, and provides a one-click **`Restart Sim / Reset Session`** recovery action.
-- **2-Step Confirmed Arming & Per-Drone Kill/Disarm:** Global `ARM SWARM / DISARM` requires confirmation within `3.0 s`; per-drone `Kill / Disarm` buttons require confirmation within `4.0 s`.
-- **Soft-Safety `Hover / Freeze` Hold:** Freezes orbital and vertical wave phase progression in-place so vehicles hold separated 3D stations without descending into mutual prop-wash.
-- **`ArmedDroneGuardModal` & Atomic `Stop → Flush → Restart` (`TransitionOverlay`):** Switching formations (`Line Wave` $\leftrightarrow$ `Circular Wave`), switching `LIVE WS` $\leftrightarrow$ `MOCK`, or resetting while any live drone is `ARMED` opens a safety modal listing every armed vehicle (`Cancel (Keep Flying)` on `Esc` vs `Confirm E-Stop & Switch`). Confirmed transitions run a locked `STOPPING → FLUSHING → RESTARTING` sequence that flushes all `Float32Array` rings and resets socket epochs, guarded by dual `3.9 s / 4.2 s` anti-deadlock watchdogs.
-- **`250 ms` Localization Watchdog & Live Fault Observability (`SwarmHealthPanel`):** Flags stale drones as `LOC LOST`, dims 3D actors, logs edge-triggered alerts in `EventConsole`, and renders live fault-grace countdowns, `Cancel Fault` / `Kill Now` overrides, dynamic target ring shrinking, and `EVICTED` card isolation whenever connected to fault-tolerant swarm nodes.
-
----
-
-## 8. 10 Hz Flight Telemetry Recorder & Post-Flight Reporting
-
-Click **`CSV`** in the top bar to record synchronized `10 Hz` fleet snapshots; click **`Stop`** to open the **Post-Flight Telemetry & Accuracy Report** modal displaying:
-- **Summary KPIs:** Flight Duration (`s`), Total Sample Rows, Overall Fleet RMS Drift (`cm`), Peak 3D Drift (`cm`), Minimum Pairwise Separation $d_{\min}$ (`m`), Localization Uptime (`%`), and Total Fault Alerts.
-- **One-Click Exports:**
-  1. **20-Column Flight Telemetry CSV** (`t_sec,mode,fsm_stage,drone_id,drone_status,target_radius_m,x,y,z,tx,ty,tz,dx,dy,dz,err_3d,yaw_deg,battery_v,min_sep_m,loc_ok`).
-  2. **Structured Session Event Log JSON** (`{ summary, events }`) capturing every alert, operator command, and FSM transition.
-
----
-
-## 9. Workspace Structure & Supporting ROS 2 Packages
+## 6. Repository Layout & Preserved Baselines
 
 ```text
 .
-├── requirements.txt                          # Python dependencies (NumPy <2.0, OpenCV-ArUco, WebSockets, Matplotlib, PyYAML, Pytest)
-├── README.md                                 # Swarm GCS Web Portal & Workspace Guide
+├── requirements.txt                          # Python deps (NumPy <2.0, OpenCV-ArUco, WebSockets, Matplotlib, PyYAML, Pytest)
+├── README.md                                 # Unified Platform Architecture, Verification & Execution Guide
 ├── docs/
-│   ├── swarm_gcs_documentation.md            # Deep-dive GCS architecture, wire protocols, math & safety specs
+│   ├── swarm_gcs_documentation.md            # Deep-dive GCS wire protocols, math, PCA gate & safety interlocks
 │   ├── system_architecture.md                # MagisV2 MSP <-> ROS 2 hardware data flow
-│   ├── drone_communication_and_control.md    # RC PWM scaling & MSP command frames
-│   └── four_drone_configuration.md           # Multi-drone Wi-Fi STA IP & /d1..d4 setup
+│   ├── drone_communication_and_control.md    # RC PWM scaling & MSP packet specification
+│   └── four_drone_configuration.md           # Multi-drone Wi-Fi STA IP & /d1..d4 hardware mapping
 └── src/
-    ├── ground_control/                       # PRIMARY GCS PACKAGE: Two-lane ROS 2 bridges + Offline Web Portal
-    │   ├── ground_control/
-    │   │   ├── websocket_server.py           # Lane 1: ws://127.0.0.1:8765 JSON telemetry & command/service bridge
-    │   │   └── video_server.py               # Lane 2: http://127.0.0.1:8080 lazy single-slot MJPEG server
+    ├── circular_wave_sim/                    # Unified Self-Healing Planner, Gazebo Sim, Vision/Mock Bridge & Validators
+    │   ├── circular_motion/
+    │   │   ├── ring_geometry.py              # Pure-Python Line & Circle contraction, slot solvers, Hermite & Safe Land math
+    │   │   ├── fault_monitor.py              # Pure-Python 50 Hz SwarmFaultMonitor (3s+3s, hysteresis, proximity & infra guards)
+    │   │   ├── unified_healing_swarm.py      # Canonical 50 Hz ROS 2 node (task:=line_wave | circular_wave, Land, E-Stop)
+    │   │   ├── circular_structure_generator.py          # Thin wrapper (default task:=circular_wave)
+    │   │   ├── line_wave_generator.py                   # Thin wrapper (default task:=line_wave)
+    │   │   ├── aruco_odometry_bridge.py                 # 10 ft ArUco PnP localizer + 50 Hz closed-loop mock responder
+    │   │   ├── pluto_cascaded_rc_controller.py          # Multi-drone 50 Hz cascaded thrust-vectoring MagisV2 RC controller
+    │   │   ├── px4_rpyt_bridge.py                       # ENU/FLU -> PX4 NED/FRD attitude-thrust bridge
+    │   │   ├── preflight_circular_wave_validator.py     # Offline validator for Line & Circular waves (N=4,3,2) + Safe Land
+    │   │   ├── test_self_healing_circular_swarm.py      # 11-test pure-Python unit suite covering all invariants
+    │   │   ├── circular_structure_generator_baseline.py # Preserved pre-self-healing circular baseline
+    │   │   ├── circular_self_healing_baseline.py        # Preserved pre-unification circular self-healing baseline
+    │   │   ├── line_wave_generator_baseline.py          # Preserved original X3 line-wave baseline
+    │   │   └── virtual_structure_generator_baseline.py  # Preserved original ArUco virtual-structure line-wave baseline
+    │   ├── scripts/
+    │   │   ├── x3_swarm_gazebo_controller.py # Canonical 50 Hz Gazebo multi-drone PID + FF + APF + E-Stop/LAND controller
+    │   │   └── x3_unified_swarm_controller.py# CLI-compatible wrapper delegating to UnifiedHealingSwarmNode
     │   ├── launch/
-    │   │   ├── ground_control.launch.py      # Standalone WebSocket + MJPEG bridge launcher
-    │   │   └── circular_wave_live.launch.py  # Convenience wrapper launching Gazebo sim + GCS bridges
-    │   └── web_portal/                       # Offline Vite + React 18 + TypeScript + Three.js Web Portal
-    ├── circular_wave_sim/                    # Supporting Gazebo Harmonic multi-drone simulation & wave planner
-    ├── pluto_trajectory_controller/          # Supporting 50 Hz cascaded PID -> MagisV2 RC hardware controller
-    └── pluto_ros2_package/                   # Supporting custom_msgs, plutodrone MSP driver & plutoserver
+    │   │   ├── unified_swarm_live.launch.py  # Full Gazebo + Unified Swarm (task:=line_wave|circular_wave) + GCS launcher
+    │   │   ├── line_wave_live.launch.py      # Convenience launcher defaulting to Task 1 (Line Wave)
+    │   │   ├── circular_wave_live.launch.py  # Convenience launcher defaulting to Task 2 (Circular Wave)
+    │   │   └── x3_sim.launch.py              # Standalone Gazebo Harmonic multi-drone world + ROS-GZ bridges
+    │   └── worlds/                           # swarm_four.sdf (10 ft 80 deg camera) & multicopter_4drones.sdf
+    ├── ground_control/                       # Two-Lane ROS 2 GCS Backend (:8765 WS + :8080 MJPEG) & Offline Web Portal
+    ├── pluto_localization/                   # Physical USB Overhead Camera ArUco Localization & Camera Calibration
+    ├── pluto_trajectory_controller/          # Single/Multi-Drone Hardware Cascaded Trajectory Controller & Planners
+    └── pluto_ros2_package/                   # custom_msgs, plutodrone MSP driver, and plutoserver telemetry nodes
 ```
 
 ---
 
-## 10. Prerequisites & Installation (`apt` + `requirements.txt` + `npm`)
+## 7. Prerequisites & Environment Setup (`apt` + `requirements.txt` + `npm`)
 
 ### 1. System, ROS 2 & Node.js Packages (`apt`)
-Supports **Ubuntu 24.04 LTS + ROS 2 Jazzy** (Python `3.12`) and **Ubuntu 22.04 LTS + ROS 2 Humble** (Python `3.10`), plus **Node.js `>= 18.19`** and **`npm >= 9`**:
+Supports **Ubuntu 24.04 LTS + ROS 2 Jazzy** and **Ubuntu 22.04 LTS + ROS 2 Humble**, plus **Node.js `>= 18.19`**:
 
 ```bash
 sudo apt update
@@ -216,19 +178,16 @@ sudo apt install -y \
   nodejs npm
 ```
 
-### 2. Python Dependencies (`requirements.txt` Method)
-Install the pinned root `requirements.txt` (`numpy<2.0` for `cv_bridge` ABI compatibility, `opencv-contrib-python`, `websockets`, `matplotlib`, `PyYAML`, `pytest`) inside a virtual environment that inherits system ROS 2 packages:
-
+### 2. Python Dependencies (`requirements.txt`)
 ```bash
 python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
 ```
-*(Alternative without a virtualenv on Ubuntu 24.04 PEP 668: `pip install --break-system-packages -r requirements.txt`.)*
+*(Tip: If global `~/.local` site-packages on a shared machine contain a conflicting `numpy>=2.0` build, prefix Python/ROS commands with `PYTHONNOUSERSITE=1` or activate `.venv`.)*
 
-### 3. Web Portal Frontend Packages (`npm`)
-
+### 3. Web Portal Frontend Dependencies (`npm`)
 ```bash
 cd src/ground_control/web_portal
 npm install
@@ -237,75 +196,161 @@ cd ../../..
 
 ---
 
-## 11. Build, Verification & Execution Guide
+## 8. Verified Build & Automated Verification Suite
 
-### Build & Pre-Flight Checks
+Run from the workspace root (`DronaAv/`):
 
 ```bash
-# 1. Build ROS 2 packages from workspace root
+# 1. Source ROS 2 and build all 7 workspace packages
 source /opt/ros/jazzy/setup.bash
 [ -f .venv/bin/activate ] && source .venv/bin/activate
-colcon build --symlink-install --packages-select custom_msgs circular_wave_sim ground_control
+PYTHONNOUSERSITE=1 colcon build --symlink-install
 source install/setup.bash
 
-# 2. Type-check & build the 100% offline Web Portal bundle
+# 2. Run pure-Python unit tests (Line & Circle 4->3->2->1, 2x2 square align, 3s+3s, Hermite, Safe Land)
+python3 -m pytest src/circular_wave_sim/circular_motion/test_self_healing_circular_swarm.py -v
+
+# 3. Run offline mathematical pre-flight validator for BOTH Line Wave and Circular Wave (N=4, 3, 2)
+PYTHONNOUSERSITE=1 ros2 run circular_wave_sim preflight_validator --task both
+
+# 4. Type-check & build the 100% offline Web Portal production bundle
 cd src/ground_control/web_portal
-npx tsc --noEmit
-npm run build
+npx tsc --noEmit && npm run build
 cd ../../..
-```
-
-### Option A — Pure Browser `MOCK` Mode (Zero ROS Required)
-Ideal for UI inspection, parameter dry-runs, fault-injection demos, and CSV export testing:
-
-```bash
-cd src/ground_control/web_portal
-npm run dev
-```
-Open **`http://127.0.0.1:5173/`** and click **`MOCK`** in the top-left switcher.
-
-### Option B — Full `LIVE WS` Mode with Gazebo Harmonic Simulation + Overhead Camera
-
-```bash
-# Terminal 1 — Launch Gazebo + Trajectory Planner + WebSocket (:8765) + MJPEG Video (:8080)
-source /opt/ros/jazzy/setup.bash
-[ -f .venv/bin/activate ] && source .venv/bin/activate
-source install/setup.bash
-ros2 launch circular_wave_sim circular_wave_live.launch.py headless:=false
-
-# Terminal 2 — Launch GCS Web Portal (opens http://127.0.0.1:5173/ in LIVE WS mode)
-cd src/ground_control/web_portal
-npm run dev
-```
-*(For offline static serving without Vite dev server, run `npm run preview` on `http://127.0.0.1:4173/` or `python3 -m http.server 4173 --bind 127.0.0.1 --directory src/ground_control/web_portal/dist`.)*
-
-### Option C — Standalone GCS Bridges + Physical Pluto 1.2 Hardware Stack
-
-```bash
-# Terminal 1 — Standalone Two-Lane GCS Bridges (:8765 & :8080)
-source /opt/ros/jazzy/setup.bash && source install/setup.bash
-ros2 launch ground_control ground_control.launch.py
-
-# Terminal 2 — GCS Web Portal -> open Config -> select "Hardware — Pluto 1.2 Offboard"
-cd src/ground_control/web_portal && npm run dev
-
-# Terminals 3..5 — Physical Pluto MSP drivers, telemetry servers & cascaded controllers
-ros2 launch plutodrone plutodrone.launch.py drone1_ip_address:=192.168.1.101 drone2_ip_address:=192.168.1.102 drone3_ip_address:=192.168.1.103 drone4_ip_address:=192.168.1.104
-ros2 launch plutoserver plutoserver.launch.py
-ros2 launch pluto_trajectory_controller controller.launch.py
 ```
 
 ---
 
-## 12. Documentation Index & Troubleshooting
+## 9. Verified Execution Guide (Gazebo, Standalone Mock, Hardware & Web Portal)
 
-- **[Swarm GCS Comprehensive Technical Specification](docs/swarm_gcs_documentation.md)** — Full requirements matrix, coordinate frame derivations, WebSocket/MJPEG wire schemas, 4-layer frontend specs, PCA mode-gate math, safety state machines, and CSV schemas.
-- **[Ground Control Package Reference](src/ground_control/README.md)** — Detailed CLI flags, launch arguments, REST/WebSocket endpoints, and `web_portal` scripts.
-- **[Simulation & Trajectory Reference](src/circular_wave_sim/README.md)** & **[Mathematical Deep-Dive](src/circular_wave_sim/circular_motion/OVERVIEW_FOR_REVIEW.md)**
-- **[MagisV2 MSP Architecture](docs/system_architecture.md)**, **[Communication & Control](docs/drone_communication_and_control.md)**, & **[Four-Drone Hardware Setup](docs/four_drone_configuration.md)**
+### Mode 1 — Full Gazebo Harmonic Simulation + Self-Healing Swarm + GCS Web Portal
+
+#### A. Run Task 1 — Collinear Line Wave (`3d -> 2d -> 1d` Self-Healing + Safe Land + Remote E-Stop)
+```bash
+# Terminal 1 — Launch Gazebo + Unified Swarm (task:=line_wave) + WebSocket (:8765) + MJPEG (:8080)
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+PYTHONNOUSERSITE=1 ros2 launch circular_wave_sim line_wave_live.launch.py \
+  headless:=false \
+  line_spacing:=0.70 \
+  z_base:=1.30 \
+  amplitude:=0.25
+
+# Terminal 2 — Launch Offline GCS Web Portal (http://127.0.0.1:5173/) and select "Task 1: Line Wave"
+cd src/ground_control/web_portal && npm run dev
+```
+
+#### B. Run Task 2 — Circular Rotating Wave (`0.80 -> 0.65 -> 0.50 m` Self-Healing + Safe Land + Remote E-Stop)
+```bash
+# Terminal 1 — Launch Gazebo + Unified Swarm (task:=circular_wave) + WebSocket (:8765) + MJPEG (:8080)
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+PYTHONNOUSERSITE=1 ros2 launch circular_wave_sim circular_wave_live.launch.py \
+  headless:=false \
+  z_base:=1.30 \
+  amplitude:=0.25
+
+# Terminal 2 — Launch Offline GCS Web Portal (http://127.0.0.1:5173/) and select "Task 2: Circular Wave"
+cd src/ground_control/web_portal && npm run dev
+```
+*(You can also pass `task:=line_wave` or `task:=circular_wave` directly to `unified_swarm_live.launch.py`, or switch live between tasks inside the Web Portal.)*
+
+---
+
+### Mode 2 — Standalone Headless ROS 2 Mock Mode (Zero Gazebo GPU Required)
+
+Ideal for fast deterministic testing of `3s + 3s` fault eviction, contraction, `/swarm/land`, and `/swarm/emergency_stop`:
+
+```bash
+# Terminal 1 — 50 Hz Closed-Loop Mock Odometry Responder
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+PYTHONNOUSERSITE=1 ros2 run circular_wave_sim aruco_odometry_bridge \
+  --ros-args -p use_mock:=true -p simulate_motion:=true -p publish_rate_hz:=50.0
+
+# Terminal 2 — Unified Self-Healing Node (choose task:=line_wave OR task:=circular_wave)
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+PYTHONNOUSERSITE=1 ros2 run circular_wave_sim unified_healing_swarm \
+  --ros-args -p task:=line_wave -p line_spacing:=0.70
+
+# Terminal 3 — Live Fault Injection, Manual Kill, Zero-Bounce Safe Land, or Latched Remote E-Stop:
+# (a) Freeze X3_2 in-place -> 3s Fly-Grace + 3s Hover-Wait -> Auto-Evict & Contract:
+ros2 topic pub --once /swarm/mock_fault std_msgs/msg/String '{data: "{\"drone_id\":\"X3_2\",\"mode\":\"freeze_pose\"}"}'
+
+# (b) Immediate Manual Kill / Evict X3_3 -> Contract to 2 drones:
+ros2 topic pub --once /swarm/command std_msgs/msg/String '{data: "{\"cmd_id\":\"cli_1\",\"action\":\"KILL_DRONE\",\"drone_id\":\"X3_3\",\"reason\":\"manual_test\"}"}'
+
+# (c) Zero-Bounce Monotonic Safe Land across all surviving drones:
+ros2 topic pub --once /swarm/land std_msgs/msg/Empty '{}'
+
+# (d) Immediate Latched Remote E-Stop across all drones:
+ros2 topic pub --once /swarm/emergency_stop std_msgs/msg/Empty '{}'
+```
+
+---
+
+### Mode 3 — Standalone GCS Bridges & Explicit `publish_allowlist` Command
+
+`ros2 launch ground_control ground_control.launch.py` pre-populates `publish_allowlist` automatically. If launching `websocket_server` directly via `ros2 run`, pass the explicit allowlist so `/swarm/emergency_stop`, `/swarm/land`, and `/swarm/command` are unlocked for live operator control:
+
+```bash
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+
+# Option A (Recommended): Launch both WebSocket (:8765) and MJPEG Video (:8080) with full allowlist
+PYTHONNOUSERSITE=1 ros2 launch ground_control ground_control.launch.py port:=8765 video_port:=8080 default_fps:=24
+
+# Option B: Direct CLI node invocation with explicit publish_allowlist
+PYTHONNOUSERSITE=1 ros2 run ground_control websocket_server --ros-args \
+  -p port:=8765 \
+  -p publish_allowlist:="/swarm/emergency_stop:std_msgs/msg/Empty,/swarm/land:std_msgs/msg/Empty,/swarm/command:std_msgs/msg/String,/swarm/mock_fault:std_msgs/msg/String,/swarm/arm:std_msgs/msg/Bool,/swarm/takeoff:std_msgs/msg/Empty,/swarm/align:std_msgs/msg/Empty,/swarm/start_wave:std_msgs/msg/Empty,/swarm/hover_freeze:std_msgs/msg/Bool,/swarm/reset:std_msgs/msg/Empty,/swarm/set_task:std_msgs/msg/String"
+
+PYTHONNOUSERSITE=1 ros2 run ground_control video_server --ros-args -p port:=8080 -p default_fps:=24
+```
+
+---
+
+### Mode 4 — Physical Pluto 1.2 (MagisV2) Hardware + Overhead USB ArUco Camera
+
+```bash
+# Terminal 1 — Calibrate / Run Overhead USB ArUco Localization
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+PYTHONNOUSERSITE=1 ros2 launch pluto_localization aruco_localization.launch.py
+
+# Terminal 2 — Pluto 1.2 Multi-Drone MSP Drivers & Telemetry Servers
+ros2 launch plutodrone plutodrone.launch.py \
+  drone1_ip_address:=192.168.1.101 drone2_ip_address:=192.168.1.102 \
+  drone3_ip_address:=192.168.1.103 drone4_ip_address:=192.168.1.104
+ros2 launch plutoserver plutoserver.launch.py
+
+# Terminal 3 — 50 Hz Cascaded Hardware RC Controller (Immediate 1000-us Disarm on E-Stop/Eviction)
+PYTHONNOUSERSITE=1 ros2 run circular_wave_sim pluto_cascaded_rc_controller \
+  --ros-args -p num_drones:=4 -p localization_source:=pluto
+
+# Terminal 4 — Unified Self-Healing Planner + Two-Lane GCS Bridges
+PYTHONNOUSERSITE=1 ros2 run circular_wave_sim unified_healing_swarm \
+  --ros-args -p task:=line_wave -p localization_source:=pluto
+PYTHONNOUSERSITE=1 ros2 launch ground_control ground_control.launch.py
+```
+
+---
+
+### Mode 5 — Pure Browser Offline `MOCK` Simulator (Zero ROS Required)
+
+```bash
+cd src/ground_control/web_portal
+npm run dev
+# Or serve the built static dist/ bundle completely offline without Vite:
+python3 -m http.server 4173 --bind 127.0.0.1 --directory dist
+```
+Open **`http://127.0.0.1:5173/`** (or `:4173`), click **`MOCK`** in the top-left bar, switch between **`Task 1: Line Wave`** and **`Task 2: Circular Wave`**, and test **`Freeze Drone (3s+3s Auto-Kill)`**, **`Drop Odom`**, **`Instant Kill Drone`**, **`Land`**, and **`REMOTE E-STOP`**.
+
+---
+
+## 10. Documentation Index & Field Troubleshooting
+
+- **[Swarm GCS Technical Specification](docs/swarm_gcs_documentation.md)** — Wire schemas, coordinate transforms, PCA mode gate, safety state machines, and CSV export format.
+- **[Ground Control Package Guide](src/ground_control/README.md)** — WebSocket & MJPEG server parameters, endpoints, and `web_portal` build commands.
+- **[Simulation & Unified Swarm Guide](src/circular_wave_sim/README.md)** & **[Mathematical Derivations](src/circular_wave_sim/circular_motion/OVERVIEW_FOR_REVIEW.md)**
+- **[MagisV2 MSP Hardware Architecture](docs/system_architecture.md)**, **[RC & MSP Protocol](docs/drone_communication_and_control.md)**, & **[Four-Drone Wi-Fi STA Setup](docs/four_drone_configuration.md)**
 
 ### Quick Troubleshooting
-- **Port `5173` already in use:** Run `fuser -k 5173/tcp` before `npm run dev`.
-- **`E-Stop endpoint is not yet marked publishable` banner:** Start the backend via `ros2 launch ground_control ground_control.launch.py` so `publish_allowlist` pre-registers `/swarm/emergency_stop` and `/swarm/command`.
-- **Camera panel shows `MJPEG Stream Offline`:** Verify `video_server` is running via `curl http://127.0.0.1:8080/health`.
-- **Drones show `LOC LOST` in `LIVE WS` mode:** Open the **`Topics`** drawer to check active odometry topic names and `Hz` rates, then select the matching profile in **`Config`**.
+- **`E-Stop endpoint is not yet marked publishable` warning:** Start the WebSocket bridge via `ground_control.launch.py` or pass `-p publish_allowlist:=...` as shown in Mode 3 above.
+- **NumPy `2.x` vs system `cv_bridge`/`matplotlib` warning:** Prefix ROS/Python commands with `PYTHONNOUSERSITE=1` or activate `.venv` (`numpy<2.0`).
+- **Drones display `LOC LOST` in `LIVE WS` mode:** Open the **`Topics`** drawer to inspect live odometry topic names and `Hz` rates, then select the matching preset in **`Config`**.

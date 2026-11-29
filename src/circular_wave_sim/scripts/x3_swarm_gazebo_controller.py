@@ -136,6 +136,7 @@ class SwarmGazeboController(Node):
         self.drone_enabled: Dict[str, bool] = {ns: True for ns in self.namespaces}
         self.evicted_drones: Set[str] = set()
         self.descending_killed: Set[str] = set()
+        self.estop_latched: bool = False
         self.swarm_fsm_state: str = 'WAITING_ODOM'
         self.landing_active: bool = False
         self.landed_drones: Set[str] = set()
@@ -323,6 +324,11 @@ class SwarmGazeboController(Node):
             return
 
         fsm_str = str(payload.get('fsm_state', '')).strip().upper()
+        if payload.get('estop_active') is True:
+            if not self.estop_latched:
+                self._estop_cb(Empty())
+            return
+
         if fsm_str:
             self.swarm_fsm_state = fsm_str
             if fsm_str == 'LAND':
@@ -340,7 +346,10 @@ class SwarmGazeboController(Node):
                 'CIRCULAR_WAVE',
                 'LINE_WAVE',
             ):
-                self._clear_landed_latch(reenable_motors=True)
+                if fsm_str == 'WAITING_ODOM' and payload.get('estop_active') is False:
+                    self.estop_latched = False
+                if not self.estop_latched:
+                    self._clear_landed_latch(reenable_motors=True)
 
         evicted_list = payload.get('evicted_drones', [])
         if isinstance(evicted_list, list):
@@ -376,14 +385,19 @@ class SwarmGazeboController(Node):
             if did:
                 self._kill_or_drop_drone(did, reason)
         elif action == 'LAND_ALL':
-            self.landing_active = True
+            if not self.estop_latched:
+                self.landing_active = True
         elif action == 'ESTOP':
             self._estop_cb(Empty())
+        elif action == 'RESET_SESSION':
+            self._reset_cb(Empty())
 
     def _drone_arm_cb(self, msg: Bool, ns: str) -> None:
         desired = bool(msg.data)
         if not desired:
             self._kill_or_drop_drone(ns, 'arm_false')
+            return
+        if self.estop_latched:
             return
         if (
             self.drone_enabled.get(ns, True) == desired
@@ -434,8 +448,10 @@ class SwarmGazeboController(Node):
         was_any_disarmed = (
             any(not v for v in self.drone_enabled.values())
             or bool(self.evicted_drones)
+            or self.estop_latched
         )
         if desired:
+            self.estop_latched = False
             self.evicted_drones.clear()
             self.descending_killed.clear()
             self._clear_landed_latch(reenable_motors=False)
@@ -452,6 +468,8 @@ class SwarmGazeboController(Node):
         )
 
     def _rearm_all_cb(self, _msg: Empty) -> None:
+        if self.estop_latched:
+            return
         was_any_disarmed = (
             any(not v for v in self.drone_enabled.values())
             or bool(self.evicted_drones)
@@ -467,21 +485,32 @@ class SwarmGazeboController(Node):
                 self._set_drone_motor_enabled(ns, True, publish_arm_topic=True)
 
     def _estop_cb(self, _msg: Empty) -> None:
-        self.descending_killed.clear()
+        self.estop_latched = True
         self.landing_active = False
         self.landed_drones.clear()
-        for _ in range(3):
-            for ns in self.namespaces:
-                self._set_drone_motor_enabled(ns, False, publish_arm_topic=True)
+        self.target_pose.clear()
+        self.ff_twist.clear()
+        for ns in self.namespaces:
+            self.integrals[ns] = np.zeros(3)
+            self.prev_pos_err[ns] = None
+            if self.gz_enable_pubs[ns].get_subscription_count() > 0:
+                self.descending_killed.discard(ns)
+                for _ in range(3):
+                    self._set_drone_motor_enabled(ns, False, publish_arm_topic=True)
+            else:
+                self.descending_killed.add(ns)
+                self.arm_state_pubs[ns].publish(Bool(data=False))
         self.get_logger().error(
-            '[REMOTE E-STOP] Cut Gazebo rotors (/enable=False) on all drones!'
+            '[REMOTE E-STOP] Latched fleet-wide E-Stop across all Gazebo drones!'
         )
 
     def _reset_cb(self, _msg: Empty) -> None:
         was_any_disarmed = (
             any(not v for v in self.drone_enabled.values())
             or bool(self.evicted_drones)
+            or self.estop_latched
         )
+        self.estop_latched = False
         self.evicted_drones.clear()
         self.descending_killed.clear()
         self._clear_landed_latch(reenable_motors=False)
@@ -544,7 +573,11 @@ class SwarmGazeboController(Node):
         }
 
     def _target_pose_cb(self, msg: PoseStamped, ns: str) -> None:
-        if time.monotonic() < self.idle_until_wall or ns in self.evicted_drones:
+        if (
+            self.estop_latched
+            or time.monotonic() < self.idle_until_wall
+            or ns in self.evicted_drones
+        ):
             return
         p = msg.pose.position
         q = msg.pose.orientation
@@ -568,7 +601,11 @@ class SwarmGazeboController(Node):
         }
 
     def _cmd_vel_cb(self, msg: Twist, ns: str) -> None:
-        if time.monotonic() < self.idle_until_wall or ns in self.evicted_drones:
+        if (
+            self.estop_latched
+            or time.monotonic() < self.idle_until_wall
+            or ns in self.evicted_drones
+        ):
             return
         self.ff_twist[ns] = {
             'lin': np.array(

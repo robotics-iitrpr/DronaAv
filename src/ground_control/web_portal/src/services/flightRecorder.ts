@@ -41,7 +41,8 @@ export class FlightTelemetryRecorder {
     fsmStage: string | null,
     drones: DroneLiveSnapshot[],
     kpis: SwarmKpiSummary,
-    targetRadiusM: number | null = null
+    targetRadiusM: number | null = null,
+    targetLineLengthM: number | null = null
   ): void {
     if (!this.active) return;
     const tSec = Number(((performance.now() - this.startPerfMs) * 0.001).toFixed(3));
@@ -53,6 +54,7 @@ export class FlightTelemetryRecorder {
         droneId: d.namespace,
         droneStatus: d.selfHealingStatus,
         targetRadiusM: fmtOrNull(targetRadiusM, 3),
+        targetLineLengthM: fmtOrNull(targetLineLengthM, 3),
         x: fmtOrNull(d.position?.x, 4),
         y: fmtOrNull(d.position?.y, 4),
         z: fmtOrNull(d.position?.z, 4),
@@ -147,6 +149,7 @@ export function buildCsvContent(rows: FlightSampleRow[]): string {
     'drone_id',
     'drone_status',
     'target_radius_m',
+    'target_line_length_m',
     'x',
     'y',
     'z',
@@ -171,6 +174,7 @@ export function buildCsvContent(rows: FlightSampleRow[]): string {
       csvCell(r.droneId),
       csvCell(r.droneStatus),
       csvCell(r.targetRadiusM),
+      csvCell(r.targetLineLengthM),
       csvCell(r.x),
       csvCell(r.y),
       csvCell(r.z),

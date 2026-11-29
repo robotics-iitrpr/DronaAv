@@ -19,16 +19,24 @@ if _MODULE_DIR not in sys.path:
 from fault_monitor import DroneHealthStatus, SwarmFaultMonitor  # noqa: E402
 from ring_geometry import (  # noqa: E402
     LevelZSpline,
+    LineReconfigSpline,
     PolarReconfigSpline,
+    _segments_cross_2d,
+    check_line_camera_fov,
+    compute_line_slot_offsets,
+    compute_line_spacing,
     compute_max_camera_fov_radius,
     compute_polar_start,
     compute_safe_land_duration,
+    compute_target_line_length,
     compute_target_radius,
     eval_polar_pose_vel,
     eval_safe_land_z_vz,
     eval_wave_z_vz,
     hermite_eval,
     quintic_profile,
+    solve_initial_line_assignment,
+    solve_line_contraction_slots,
     solve_minimum_displacement_slots,
     wrap_angle_pi,
 )
@@ -522,33 +530,322 @@ class TestSelfHealingCircularSwarm(unittest.TestCase):
             self.assertAlmostEqual(math.hypot(p_final[0], p_final[1]), 0.50, places=6)
 
     # ------------------------------------------------------------------
-    # 9. Smooth Velocity-Limited Monotonic Safe Landing Quintic
+    # 9. Smooth Velocity-Limited Monotonic Safe Landing (Trough & Crest, Both Amplitudes)
     # ------------------------------------------------------------------
     def test_safe_landing_monotonic_velocity_limited_quintic(self) -> None:
         z_touchdown = 0.05
-        for z0 in (0.40, 1.00, 1.30, 1.60):
+        # Test across circular (A=0.25m -> trough 1.05m, crest 1.55m) and wide line (A=0.35m -> trough 1.15m, crest 1.85m)
+        # including climbing trough drones (vz0 > 0, which must clamp to 0 with ZERO upward bounce)
+        # and descending drones (vz0 < 0, which must preserve C1 downward velocity seamlessly)
+        cases = [
+            (0.40, 0.0),
+            (1.05, +0.27),   # Circular wave climbing from trough -> zero upward jump
+            (1.30, +0.26),   # Mid-crossing upward -> zero upward jump
+            (1.55, 0.0),     # Circular wave crest
+            (1.30, -0.24),   # Active downward wave velocity -> C1 Hermite descent
+            (1.15, +0.37),   # Wide Line Wave (A=0.35m) climbing -> zero upward jump
+            (1.85, -0.28),   # Wide Line Wave (A=0.35m, z_base=1.50m) crest/descending
+        ]
+        for z0, vz0 in cases:
             dur = compute_safe_land_duration(z0, z_touchdown=z_touchdown)
             self.assertGreaterEqual(dur, max(2.5, z0 / 0.30) - 1e-9)
 
-            z_start, vz_start = eval_safe_land_z_vz(z0, z_touchdown, 0.0, dur)
+            z_start, vz_start = eval_safe_land_z_vz(
+                z0, z_touchdown, 0.0, dur, vz0=vz0, max_peak_speed=0.32
+            )
             self.assertAlmostEqual(z_start, z0, places=9)
-            self.assertAlmostEqual(vz_start, 0.0, places=9)
+            if vz0 >= 0.0:
+                self.assertAlmostEqual(vz_start, 0.0, places=9)
+            else:
+                self.assertAlmostEqual(vz_start, vz0, places=6)
 
             prev_z = z_start
             peak_down_speed = 0.0
-            steps = 200
+            steps = 240
             for k in range(1, steps + 1):
                 t = (dur * k) / float(steps)
-                z_cur, vz_cur = eval_safe_land_z_vz(z0, z_touchdown, t, dur)
+                z_cur, vz_cur = eval_safe_land_z_vz(
+                    z0, z_touchdown, t, dur, vz0=vz0, max_peak_speed=0.32
+                )
+                # Strict monotonicity: NEVER rebounds upward by even 1e-12 m
                 self.assertLessEqual(z_cur, prev_z + 1e-12)
                 self.assertLessEqual(vz_cur, 1e-12)
                 peak_down_speed = max(peak_down_speed, abs(vz_cur))
                 prev_z = z_cur
 
-            self.assertLessEqual(peak_down_speed, 0.35 + 1e-9)
-            z_end, vz_end = eval_safe_land_z_vz(z0, z_touchdown, dur, dur)
+            self.assertLessEqual(peak_down_speed, 0.32 + 1e-6)
+            z_end, vz_end = eval_safe_land_z_vz(
+                z0, z_touchdown, dur, dur, vz0=vz0, max_peak_speed=0.32
+            )
             self.assertAlmostEqual(z_end, z_touchdown, places=9)
             self.assertAlmostEqual(vz_end, 0.0, places=9)
+
+        # Verify LAND fault-monitor exemption pattern: when formation_airborne=False
+        # (or fault_monitor.step skipped during LAND), floor touch at z < 0.25m across all 4 drones
+        # NEVER triggers correlated_infra_fault!
+        mon = SwarmFaultMonitor(drone_ids=['X3_1', 'X3_2', 'X3_3', 'X3_4'])
+        for step_i in range(30):
+            now = float(step_i) * 0.02
+            for ns in ('X3_1', 'X3_2', 'X3_3', 'X3_4'):
+                mon.update_odometry(ns, 0.5, 0.0, 0.08, now=now, vz=-0.05)
+            mon.step(now=now, dt=0.02, formation_airborne=False, z_base=0.05)
+        self.assertFalse(mon.correlated_infra_fault)
+
+    # ------------------------------------------------------------------
+    # 10. Task 1 Line Wave Contraction (4 -> 3 -> 2 -> 1), <= 0.5d Shift & Spacing >= d
+    # ------------------------------------------------------------------
+    def test_line_wave_contraction_outer_and_inner_kills_and_fov(self) -> None:
+        d = compute_line_spacing(0.70, d_safe=0.40)
+        self.assertAlmostEqual(d, 0.70, places=6)
+        # Unsafe small spacing must clamp >= max(0.46, 1.15 * d_safe)
+        self.assertGreaterEqual(compute_line_spacing(0.20, d_safe=0.40), 0.46 - 1e-9)
+
+        # Total line length L(N) = (N - 1) * d: 3d -> 2d -> 1d -> 0
+        self.assertAlmostEqual(compute_target_line_length(4, d, 0.40), 3.0 * d, places=6)
+        self.assertAlmostEqual(compute_target_line_length(3, d, 0.40), 2.0 * d, places=6)
+        self.assertAlmostEqual(compute_target_line_length(2, d, 0.40), 1.0 * d, places=6)
+        self.assertAlmostEqual(compute_target_line_length(1, d, 0.40), 0.0, places=6)
+
+        # Centered slot offsets for N=4: [-1.5d, -0.5d, +0.5d, +1.5d]
+        slots_4 = compute_line_slot_offsets(4, d, 0.40)
+        self.assertEqual(len(slots_4), 4)
+        for got, exp in zip(slots_4, [-1.5 * d, -0.5 * d, +0.5 * d, +1.5 * d]):
+            self.assertAlmostEqual(got, exp, places=7)
+
+        # 10 ft (3.05 m) single-camera FOV check: PASS for d=0.70, z=1.30, A=0.25, HFOV=80 deg
+        fits_nom, half_nom, max_half_nom = check_line_camera_fov(
+            n_active=4,
+            line_spacing=0.70,
+            ceiling_height=3.05,
+            z_base=1.30,
+            amplitude=0.25,
+            camera_hfov_deg=80.0,
+        )
+        self.assertTrue(fits_nom)
+        self.assertLessEqual(half_nom, max_half_nom)
+
+        # Wide Gazebo override (d=1.00, z=1.50, A=0.35) flags single-camera advisory cleanly
+        fits_wide, _, _ = check_line_camera_fov(
+            n_active=4,
+            line_spacing=1.00,
+            ceiling_height=3.05,
+            z_base=1.50,
+            amplitude=0.35,
+            camera_hfov_deg=80.0,
+        )
+        self.assertFalse(fits_wide)
+
+        cx, cy = 0.20, -0.15  # Permanently locked non-zero formation centroid
+        settled_4: Dict[str, Tuple[float, float]] = {
+            'X3_1': (cx - 1.5 * d, cy),
+            'X3_2': (cx - 0.5 * d, cy),
+            'X3_3': (cx + 0.5 * d, cy),
+            'X3_4': (cx + 1.5 * d, cy),
+        }
+
+        # Verify BOTH outer kill (X3_1, X3_4) AND inner kill (X3_2, X3_3) from settled N=4:
+        #   - Ascending order strictly preserved
+        #   - Max shift per drone <= 0.5 * d (0.35 m)
+        #   - Pairwise spacing >= d (0.70 m) at EVERY instant tau in [0, 1]
+        #   - Wave phase step transitions 90 deg -> 120 deg
+        for killed_ns in ('X3_1', 'X3_2', 'X3_3', 'X3_4'):
+            surv_3 = {k: v for k, v in settled_4.items() if k != killed_ns}
+            ids_3, tgt_3, off_3, phi_3 = solve_line_contraction_slots(
+                surv_3, cx=cx, cy=cy, line_spacing=d, line_axis_deg=0.0, d_safe=0.40
+            )
+            self.assertEqual(len(ids_3), 3)
+            # Ascending order preserved
+            expected_order = [ns for ns in ('X3_1', 'X3_2', 'X3_3', 'X3_4') if ns != killed_ns]
+            self.assertEqual(ids_3, expected_order)
+            for exp_off, ns in zip([-1.0 * d, 0.0, +1.0 * d], ids_3):
+                self.assertAlmostEqual(off_3[ns], exp_off, places=7)
+                shift = math.hypot(tgt_3[ns][0] - surv_3[ns][0], tgt_3[ns][1] - surv_3[ns][1])
+                self.assertLessEqual(shift, 0.5 * d + 1e-9)
+
+            # 120 deg phase spacing: 0, -120, -240 deg
+            self.assertAlmostEqual(math.degrees(phi_3[ids_3[0]]), 0.0, places=6)
+            self.assertAlmostEqual(math.degrees(phi_3[ids_3[1]]), -120.0, places=6)
+            self.assertAlmostEqual(math.degrees(phi_3[ids_3[2]]), -240.0, places=6)
+
+            splines_3 = {
+                ns: LineReconfigSpline(
+                    cx=cx,
+                    cy=cy,
+                    z_base=1.30,
+                    x0=surv_3[ns][0],
+                    y0=surv_3[ns][1],
+                    vx0=0.0,
+                    vy0=0.0,
+                    x_target=tgt_3[ns][0],
+                    y_target=tgt_3[ns][1],
+                    duration=2.80,
+                )
+                for ns in ids_3
+            }
+            for step_i in range(0, 101):
+                t_eval = 2.80 * (float(step_i) / 100.0)
+                pts = [splines_3[ns].evaluate(t_eval)[0] for ns in ids_3]
+                # Strictly ascending X (zero crossings) and >= d spacing throughout!
+                self.assertLess(pts[0][0], pts[1][0])
+                self.assertLess(pts[1][0], pts[2][0])
+                self.assertGreaterEqual(pts[1][0] - pts[0][0], d - 1e-9)
+                self.assertGreaterEqual(pts[2][0] - pts[1][0], d - 1e-9)
+
+        # Continue contraction 3 -> 2 -> 1 (from settled 3-drone line, kill middle X3_3 -> N=2, then kill X3_4 -> N=1)
+        settled_3 = {
+            'X3_1': (cx - 1.0 * d, cy),
+            'X3_3': (cx, cy),
+            'X3_4': (cx + 1.0 * d, cy),
+        }
+        surv_2 = {'X3_1': settled_3['X3_1'], 'X3_4': settled_3['X3_4']}
+        ids_2, tgt_2, off_2, phi_2 = solve_line_contraction_slots(
+            surv_2, cx=cx, cy=cy, line_spacing=d, line_axis_deg=0.0, d_safe=0.40
+        )
+        self.assertEqual(ids_2, ['X3_1', 'X3_4'])
+        self.assertAlmostEqual(off_2['X3_1'], -0.5 * d, places=7)
+        self.assertAlmostEqual(off_2['X3_4'], +0.5 * d, places=7)
+        self.assertAlmostEqual(math.degrees(phi_2['X3_1']), 0.0, places=6)
+        self.assertAlmostEqual(math.degrees(phi_2['X3_4']), -180.0, places=6)
+        for ns in ids_2:
+            shift = abs(tgt_2[ns][0] - surv_2[ns][0])
+            self.assertLessEqual(shift, 0.5 * d + 1e-9)
+
+        # 2 -> 1: single survivor converges to permanent centroid (cx, cy)
+        ids_1, tgt_1, off_1, phi_1 = solve_line_contraction_slots(
+            {'X3_4': tgt_2['X3_4']}, cx=cx, cy=cy, line_spacing=d
+        )
+        self.assertEqual(ids_1, ['X3_4'])
+        self.assertAlmostEqual(tgt_1['X3_4'][0], cx, places=7)
+        self.assertAlmostEqual(tgt_1['X3_4'][1], cy, places=7)
+        self.assertAlmostEqual(off_1['X3_4'], 0.0, places=7)
+        self.assertAlmostEqual(phi_1['X3_4'], 0.0, places=7)
+
+    # ------------------------------------------------------------------
+    # 11. Line Wave 2x2 Square Spawn Non-Crossing Alignment, Feedforward & Mid-Reconfig Hermite
+    # ------------------------------------------------------------------
+    def test_line_wave_square_spawn_feedforward_and_hermite_reseed(self) -> None:
+        d = 0.70
+        # 2x2 square spawn where two pairs share identical X coordinates (-0.50 and +0.50)
+        square_spawn: Dict[str, Tuple[float, float]] = {
+            'X3_1': (-0.50, -0.50),
+            'X3_2': (0.50, -0.50),
+            'X3_3': (0.50, 0.50),
+            'X3_4': (-0.50, 0.50),
+        }
+        ordered_ids, target_xy, _, _ = solve_initial_line_assignment(
+            square_spawn, cx=0.0, cy=0.0, line_spacing=d, line_axis_deg=0.0, d_safe=0.40
+        )
+        self.assertEqual(len(set(ordered_ids)), 4)
+
+        align_splines = {
+            ns: LineReconfigSpline(
+                cx=0.0,
+                cy=0.0,
+                z_base=1.30,
+                x0=square_spawn[ns][0],
+                y0=square_spawn[ns][1],
+                vx0=0.0,
+                vy0=0.0,
+                x_target=target_xy[ns][0],
+                y_target=target_xy[ns][1],
+                duration=2.80,
+            )
+            for ns in ordered_ids
+        }
+
+        eps = 1e-5
+        min_pair_dist = float('inf')
+        for step_i in range(1, 56):
+            t_val = float(step_i) * 0.05
+            pts_now: List[Tuple[float, float, float]] = []
+            for ns in ordered_ids:
+                pos, vel, _ = align_splines[ns].evaluate(t_val)
+                pts_now.append(pos)
+                # Central finite difference check (< 1e-4 m/s)
+                p_m, _, _ = align_splines[ns].evaluate(t_val - eps)
+                p_p, _, _ = align_splines[ns].evaluate(t_val + eps)
+                for ax in range(3):
+                    fd_v = (p_p[ax] - p_m[ax]) / (2.0 * eps)
+                    self.assertLess(abs(vel[ax] - fd_v), 1e-4)
+            for i in range(len(pts_now)):
+                for j in range(i + 1, len(pts_now)):
+                    dist = math.hypot(
+                        pts_now[i][0] - pts_now[j][0],
+                        pts_now[i][1] - pts_now[j][1],
+                    )
+                    min_pair_dist = min(min_pair_dist, dist)
+
+        # Explicitly assert zero 2D segment crossings across all 6 drone pairs
+        for i in range(len(ordered_ids)):
+            ns_i = ordered_ids[i]
+            for j in range(i + 1, len(ordered_ids)):
+                ns_j = ordered_ids[j]
+                self.assertFalse(
+                    _segments_cross_2d(
+                        square_spawn[ns_i],
+                        target_xy[ns_i],
+                        square_spawn[ns_j],
+                        target_xy[ns_j],
+                    )
+                )
+
+        # Analytical minimum 2D separation from 1.0x1.0m square to d=0.70m line is
+        # 0.70 / sqrt(0.70^2 + 1.0^2) = 0.5735 m (>> d_safe = 0.40 m)
+        self.assertGreater(min_pair_dist, 0.55)
+        # At t = duration, all 4 drones have converged strictly onto y = 0.0
+        for ns in ordered_ids:
+            pos_end, vel_end, _ = align_splines[ns].evaluate(2.80)
+            self.assertAlmostEqual(pos_end[1], 0.0, places=7)
+            self.assertLess(math.hypot(vel_end[0], vel_end[1]), 1e-7)
+
+        # Mid-RECONFIG_XY second kill (e.g., killed mid-ALIGN_LINE with non-zero lateral y & velocity!)
+        mid_t = 1.20
+        mid_pos_vel = {
+            ns: align_splines[ns].evaluate(mid_t)[:2]
+            for ns in ordered_ids
+            if ns != ordered_ids[1]
+        }
+        surv_xy = {ns: (pv[0][0], pv[0][1]) for ns, pv in mid_pos_vel.items()}
+        ids_reseed, tgt_reseed, _, _ = solve_line_contraction_slots(
+            surv_xy, cx=0.0, cy=0.0, line_spacing=d, line_axis_deg=0.0, d_safe=0.40
+        )
+        for ns in ids_reseed:
+            p0, v0 = mid_pos_vel[ns]
+            sp_h = LineReconfigSpline(
+                cx=0.0,
+                cy=0.0,
+                z_base=1.30,
+                x0=p0[0],
+                y0=p0[1],
+                vx0=v0[0],
+                vy0=v0[1],
+                x_target=tgt_reseed[ns][0],
+                y_target=tgt_reseed[ns][1],
+                duration=2.80,
+            )
+            self.assertTrue(sp_h.use_hermite)
+            p_start, v_start, _ = sp_h.evaluate(0.0)
+            self.assertLess(math.hypot(p_start[0] - p0[0], p_start[1] - p0[1]), 1e-7)
+            self.assertLess(math.hypot(v_start[0] - v0[0], v_start[1] - v0[1]), 1e-7)
+            p_final, v_final, _ = sp_h.evaluate(2.80)
+            self.assertAlmostEqual(p_final[0], tgt_reseed[ns][0], places=7)
+            self.assertAlmostEqual(p_final[1], 0.0, places=7)
+            self.assertLess(math.hypot(v_final[0], v_final[1]), 1e-7)
+
+        # Line Wave lateral drift proximity early-hold guard (< 0.45 m)
+        mon_line = SwarmFaultMonitor(drone_ids=['X3_1', 'X3_2', 'X3_3', 'X3_4'])
+        mon_line.update_target_pose('X3_1', -1.05, 0.0, 1.30)
+        mon_line.update_target_pose('X3_2', -0.35, 0.0, 1.30)
+        mon_line.update_odometry('X3_1', -1.05, 0.0, 1.30, now=1.0, vz=0.0)
+        # X3_2 drifts sideways/toward X3_1 (>0.40m error AND within 0.35m of X3_1)
+        mon_line.update_odometry('X3_2', -0.75, 0.10, 1.30, now=1.0, vz=0.0)
+        suspects_line = mon_line.step(now=1.0, dt=0.02, formation_airborne=True, z_base=1.30)
+        self.assertIn('X3_2', suspects_line)
+        self.assertTrue(
+            mon_line.check_early_proximity_hold(
+                'X3_2', ['X3_1', 'X3_2', 'X3_3', 'X3_4'], 0.45, now=1.0
+            )
+        )
 
 
 if __name__ == '__main__':

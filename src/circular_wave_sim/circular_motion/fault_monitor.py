@@ -421,3 +421,5 @@ class SwarmFaultMonitor:
                 return True
 
         return False
+
+    check_early_proximity_hold = check_rear_end_proximity

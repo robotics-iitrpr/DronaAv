@@ -17,10 +17,10 @@ setup(
     ],
     install_requires=['setuptools'],
     zip_safe=True,
-    maintainer='malay',
-    maintainer_email='malayp003@gmail.com',
-    description='TODO: Package description',
-    license='TODO: License declaration',
+    maintainer='Swarm Maintainer',
+    maintainer_email='noreply@example.org',
+    description='ROS 2 MSP driver for Pluto 1.2 (MagisV2) nano-quadrotors',
+    license='MIT',
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [

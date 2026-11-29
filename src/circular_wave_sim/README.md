@@ -1,61 +1,47 @@
-# Resilient Circular Wave Gazebo Simulation & Live GCS Integration (`circular_wave_sim`)
+# Unified Self-Healing Line & Circular Wave Simulation (`circular_wave_sim`)
 
-Standalone ROS 2 `ament_cmake` package providing the **fault-tolerant, self-healing Circular Rotating Wave** (`4 -> 3 -> 2 -> 1`, generalizable to any initial $N \ge 2$) trajectory stack, Gazebo Harmonic multi-quadrotor simulation, single/dual-camera overhead ArUco localization, cascaded hardware RC/PX4 bridges, and unified Ground Control launcher.
+ROS 2 `ament_cmake` package providing the **Unified Fault-Tolerant Self-Healing Swarm Trajectory Engine** (`4 -> 3 -> 2 -> 1`, scalable to any initial $N \ge 2$) across **Task 1: Collinear Line Wave** and **Task 2: Circular Rotating Wave**, Gazebo Harmonic multi-quadrotor simulation, single/dual-camera `10 ft` overhead ArUco localization, cascaded MagisV2 hardware RC & PX4 attitude bridges, and live Ground Control Station launch files.
 
-For deep mathematical derivations, state-machine proofs, and wire schemas, see [`circular_motion/OVERVIEW_FOR_REVIEW.md`](circular_motion/OVERVIEW_FOR_REVIEW.md).
-
----
-
-## Prerequisites & Installation (`apt` + `requirements.txt`)
-
-```bash
-# 1. System & ROS 2 Gazebo packages:
-sudo apt update
-sudo apt install -y \
-  python3-pip python3-venv python3-colcon-common-extensions \
-  ros-${ROS_DISTRO:-jazzy}-ros-gz ros-${ROS_DISTRO:-jazzy}-ros-gz-sim \
-  ros-${ROS_DISTRO:-jazzy}-ros-gz-bridge ros-${ROS_DISTRO:-jazzy}-cv-bridge
-
-# 2. Python dependencies via root requirements.txt (NumPy <2.0, Matplotlib, OpenCV-ArUco, WebSockets, Pytest):
-python3 -m venv --system-site-packages .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
+For full mathematical derivations, spline proofs, and state-machine invariants, see [`circular_motion/OVERVIEW_FOR_REVIEW.md`](circular_motion/OVERVIEW_FOR_REVIEW.md) and [`circular_motion/README.md`](circular_motion/README.md).
 
 ---
 
-## Included Components
+## Included Launch Files, Nodes & Preserved Baselines
 
-| Path | Executable / Module | Description |
+| Path | Executable / Launch Target | Responsibility |
 |---|---|---|
-| `launch/circular_wave_live.launch.py` | `ros2 launch circular_wave_sim circular_wave_live.launch.py` | **Unified Live Launcher:** Starts Gazebo Harmonic (`swarm_four.sdf`), `ros_gz_bridge`, `x3_swarm_gazebo_controller`, `pluto_cascaded_rc_controller`, `px4_rpyt_bridge`, `circular_wave_generator`, and `ground_control` (`websocket_server` `:8765` + `video_server` `:8080`). |
-| `launch/x3_sim.launch.py` | `ros2 launch circular_wave_sim x3_sim.launch.py` | Launches Gazebo Harmonic world, ROS-Gazebo bridges, optional ArUco HUD, and hardware attitude/RC bridges standalone. |
-| `circular_motion/ring_geometry.py` | Pure-Python module | Dynamic ring scaling (`0.80 -> 0.65 -> 0.50 -> 0.00 m`), `wrap_angle_pi`, circular-mean CCW slot solver, quintic & C1 Hermite splines, and exact polar/wave feedforward kinematics (`0` `rclpy` imports). |
-| `circular_motion/fault_monitor.py` | Pure-Python module | 50 Hz `SwarmFaultMonitor` (`0.25 s` odom watchdog, `0.40 m` drift trigger, `0.30 s` floor-drop persistence filter, `0.50 s` recovery hysteresis, `0.45 m` rear-end guard, and `1.50 s` correlated-drop failsafe). |
-| `circular_motion/circular_structure_generator.py` | `ros2 run circular_wave_sim circular_wave_generator` | 50 Hz self-healing FSM (`3s` fly-grace + `3s` hover-wait -> `KILL_AND_CLEAR` -> `LEVEL_Z` -> `RECONFIG_XY` -> `CIRCULAR_WAVE` / `DEGRADED_HOVER` / `GLOBAL_FAILSAFE`) + `/swarm/command` & `/swarm/state` JSON contract + Task 1 `LINE_WAVE` support. |
-| `circular_motion/circular_structure_generator_baseline.py` | `ros2 run circular_wave_sim circular_wave_generator_baseline` | Verbatim preserved baseline backup. |
-| `scripts/x3_swarm_gazebo_controller.py` | `ros2 run circular_wave_sim x3_swarm_gazebo_controller.py` | 50 Hz 3D PID + feedforward + active-only APF controller with true Gazebo eviction/kill (`/X3_i/enable = False` rotor cut, or `-1.5 m/s` rapid descent if unbridged). |
-| `circular_motion/aruco_odometry_bridge.py` | `ros2 run circular_wave_sim aruco_odometry_bridge` | Centered `10 ft` (`80°` HFOV) camera ArUco localizer (`use_gazebo_vision:=true`) and standalone closed-loop mock responder with `/swarm/mock_fault` (`drop_odom`, `freeze_pose`, `recover`). |
-| `circular_motion/preflight_circular_wave_validator.py` | `ros2 run circular_wave_sim preflight_circular_wave_validator` | Validates `N = 4, 3, 2` self-healing rings, polar shrink transitions, and 10 ft camera FOV clearance. |
-| `circular_motion/test_self_healing_circular_swarm.py` | `pytest ... -v` | 8-part offline unit test suite verifying every mathematical and fault invariant. |
+| `launch/unified_swarm_live.launch.py` | `ros2 launch circular_wave_sim unified_swarm_live.launch.py` | **Canonical Live Launcher:** Starts Gazebo Harmonic (`swarm_four.sdf`), `ros_gz_bridge`, `x3_swarm_gazebo_controller`, `pluto_cascaded_rc_controller`, `px4_rpyt_bridge`, `unified_healing_swarm` (`task:=line_wave \| circular_wave`), and `ground_control` (`:8765` WS + `:8080` MJPEG). |
+| `launch/line_wave_live.launch.py` | `ros2 launch circular_wave_sim line_wave_live.launch.py` | Convenience live launcher defaulting to **Task 1 (`task:=line_wave`)**. |
+| `launch/circular_wave_live.launch.py` | `ros2 launch circular_wave_sim circular_wave_live.launch.py` | Convenience live launcher defaulting to **Task 2 (`task:=circular_wave`)**. |
+| `launch/x3_sim.launch.py` | `ros2 launch circular_wave_sim x3_sim.launch.py` | Launches Gazebo Harmonic world, ROS-Gazebo bridges, ArUco vision/HUD, and hardware RC/PX4 bridges standalone. |
+| `circular_motion/unified_healing_swarm.py` | `ros2 run circular_wave_sim unified_healing_swarm` | 50 Hz unified self-healing trajectory planner (`task:=line_wave \| circular_wave`), `3s+3s` fault isolation, non-crossing contraction (`L=(N-1)d` & `R(N)`), zero-bounce `/swarm/land`, and latched `/swarm/emergency_stop`. |
+| `circular_motion/line_wave_generator.py` | `ros2 run circular_wave_sim line_wave_generator` | Backward-compatible Task 1 entry point delegating to `UnifiedHealingSwarmNode` (`default_task='line_wave'`). |
+| `circular_motion/circular_structure_generator.py` | `ros2 run circular_wave_sim circular_wave_generator` | Backward-compatible Task 2 entry point delegating to `UnifiedHealingSwarmNode` (`default_task='circular_wave'`). |
+| `scripts/x3_swarm_gazebo_controller.py` | `ros2 run circular_wave_sim x3_swarm_gazebo_controller` | Canonical 50 Hz Gazebo 3D PID + feedforward + active-only APF controller with `/X3_i/enable = False` kill, latched fleet E-Stop, and zero-bounce `LANDED` touchdown latch. |
+| `circular_motion/pluto_cascaded_rc_controller.py` | `ros2 run circular_wave_sim pluto_cascaded_rc_controller` | 50 Hz cascaded thrust-vectoring MagisV2 RC hardware controller (strictly disarms to `1500/1500/1000/1500` + `AUX4=disarm` on E-Stop/eviction; zero negative dive commands). |
+| `circular_motion/aruco_odometry_bridge.py` | `ros2 run circular_wave_sim aruco_odometry_bridge` | `10 ft` (`80°` HFOV) overhead ArUco PnP localizer (`use_gazebo_vision:=true`) and 50 Hz closed-loop mock responder (`use_mock:=true`) with `/swarm/mock_fault`. |
+| `circular_motion/preflight_circular_wave_validator.py` | `ros2 run circular_wave_sim preflight_validator` | Offline validator verifying BOTH Line Wave (`3d -> 2d -> 1d`) and Circular Wave (`0.80 -> 0.65 -> 0.50 m`) across `N=4, 3, 2` + Safe Land + 10 ft camera FOV. |
+| `circular_motion/*_baseline.py` | `circular_wave_generator_baseline`, `circular_self_healing_baseline`, `line_wave_generator_baseline`, `virtual_structure_generator_baseline` | Verbatim preserved baseline scripts from prior circular and line-wave milestones. |
 
 ---
 
-## Build, Verify & Run
+## Verified Build, Test & Run Commands
 
 ```bash
-# 1. Build & run automated checks from workspace root
+# 1. Build & run unit + offline pre-flight checks from workspace root
 source /opt/ros/jazzy/setup.bash
-[ -f .venv/bin/activate ] && source .venv/bin/activate
-colcon build --symlink-install --packages-select circular_wave_sim ground_control
+PYTHONNOUSERSITE=1 colcon build --symlink-install --packages-select custom_msgs circular_wave_sim ground_control
 source install/setup.bash
 
-pytest src/circular_wave_sim/circular_motion/test_self_healing_circular_swarm.py -v
-ros2 run circular_wave_sim preflight_circular_wave_validator
+python3 -m pytest src/circular_wave_sim/circular_motion/test_self_healing_circular_swarm.py -v
+PYTHONNOUSERSITE=1 ros2 run circular_wave_sim preflight_validator --task both
 
-# 2. Launch Gazebo + Self-Healing Circular Swarm + Ground Control Bridges
-ros2 launch circular_wave_sim circular_wave_live.launch.py headless:=false
+# 2A. Launch Gazebo + Self-Healing Line Wave + Ground Control Bridges
+PYTHONNOUSERSITE=1 ros2 launch circular_wave_sim line_wave_live.launch.py headless:=false
 
-# 3. Launch Web Portal in a second terminal (opens http://127.0.0.1:5173/)
+# 2B. Launch Gazebo + Self-Healing Circular Wave + Ground Control Bridges
+PYTHONNOUSERSITE=1 ros2 launch circular_wave_sim circular_wave_live.launch.py headless:=false
+
+# 3. Launch Offline Web Portal in a second terminal (http://127.0.0.1:5173/)
 cd src/ground_control/web_portal && npm install && npm run dev
 ```

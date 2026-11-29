@@ -97,7 +97,7 @@ class ArucoOdometryBridge(Node):
 
         self.declare_parameter('num_drones', 4)
         self.declare_parameter('drone_prefix', 'X3_')
-        self.declare_parameter('publish_rate_hz', 30.0)
+        self.declare_parameter('publish_rate_hz', 50.0)
         self.declare_parameter('use_mock', True)
         self.declare_parameter('simulate_motion', True)
         self.declare_parameter('use_gazebo_vision', False)
@@ -219,7 +219,12 @@ class ArucoOdometryBridge(Node):
             )
 
         self.fsm_state_str: str = 'WAITING_ODOM'
+        self.estop_active: bool = False
         self.create_subscription(String, '/swarm/state', self._state_callback, 10)
+        self.create_subscription(String, '/swarm/command', self._command_callback, 10)
+        self.create_subscription(
+            Empty, '/swarm/emergency_stop', self._estop_sub_callback, 10
+        )
         self.create_subscription(
             String, '/swarm/mock_fault', self._mock_fault_callback, 10
         )
@@ -390,6 +395,13 @@ class ArucoOdometryBridge(Node):
                     self.fsm_state_str = str(
                         payload.get('fsm_state', 'WAITING_ODOM')
                     )
+                    if payload.get('estop_active') is True:
+                        self.estop_active = True
+                    elif (
+                        self.fsm_state_str == 'WAITING_ODOM'
+                        and payload.get('estop_active') is False
+                    ):
+                        self.estop_active = False
                     evicted = payload.get('evicted_drones', [])
                     if isinstance(evicted, list):
                         self.evicted_drones = {
@@ -401,6 +413,31 @@ class ArucoOdometryBridge(Node):
             except (TypeError, ValueError):
                 pass
         self.fsm_state_str = raw
+
+    def _estop_sub_callback(self, _msg: Empty) -> None:
+        self.estop_active = True
+        self.target_setpoints.clear()
+
+    def _command_callback(self, msg: String) -> None:
+        raw = msg.data.strip()
+        if not raw.startswith('{'):
+            return
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(payload, dict):
+            return
+        action = str(payload.get('action', '')).strip().upper()
+        if action == 'ESTOP':
+            self._estop_sub_callback(Empty())
+        elif action == 'KILL_DRONE':
+            did = str(payload.get('drone_id', '')).strip()
+            if did in self.mock_states:
+                self.evicted_drones.add(did)
+                self.target_setpoints.pop(did, None)
+        elif action == 'RESET_SESSION':
+            self._reset_sub_callback(Empty())
 
     def _mock_fault_callback(self, msg: String) -> None:
         """Inject or clear offline mock faults: drop_odom | freeze_pose | recover."""
@@ -425,6 +462,18 @@ class ArucoOdometryBridge(Node):
             )
         elif mode in ('drop_odom', 'freeze_pose'):
             self.mock_fault_modes[drone_id] = mode
+            if mode == 'freeze_pose':
+                offset_xyz = payload.get('offset_xyz')
+                if isinstance(offset_xyz, (list, tuple)) and len(offset_xyz) == 3:
+                    self.mock_states[drone_id]['pos'] = (
+                        self.mock_states[drone_id]['pos']
+                        + np.array([float(offset_xyz[0]), float(offset_xyz[1]), float(offset_xyz[2])], dtype=float)
+                    )
+                elif 'LINE' in self.fsm_state_str.upper():
+                    # In stationary-XY Line Wave (A=0.25m < 0.40m tracking threshold),
+                    # displace frozen pose +0.52m laterally so tracking_error > 0.40m
+                    # persists continuously across the full 3s+3s wave cycle.
+                    self.mock_states[drone_id]['pos'][1] += 0.52
             self.get_logger().warn(
                 f'[Mock Fault] Injected mode="{mode}" on {drone_id}.'
             )
@@ -435,6 +484,7 @@ class ArucoOdometryBridge(Node):
 
     def _reset_sub_callback(self, _msg: Empty) -> None:
         """Reset mock fault states and restore initial floor ring positions."""
+        self.estop_active = False
         self.mock_fault_modes.clear()
         self.evicted_drones.clear()
         self.target_setpoints.clear()
@@ -453,6 +503,8 @@ class ArucoOdometryBridge(Node):
             }
 
     def _target_pose_callback(self, msg: PoseStamped, drone_ns: str) -> None:
+        if self.estop_active or drone_ns in self.evicted_drones:
+            return
         p = msg.pose.position
         if math.isfinite(p.x) and math.isfinite(p.y) and math.isfinite(p.z):
             self.target_setpoints[drone_ns] = np.array([p.x, p.y, p.z], dtype=float)
@@ -1208,7 +1260,7 @@ class ArucoOdometryBridge(Node):
 
     def _publish_mock_step(self, stamp_msg) -> None:
         """Publish synthetic ground, fault-injected, or closed-loop responder odometry."""
-        tau_resp = 0.12
+        tau_resp = 0.06
         alpha = min(1.0, self.dt / tau_resp)
 
         for ns, state in self.mock_states.items():
@@ -1217,7 +1269,7 @@ class ArucoOdometryBridge(Node):
                 continue
 
             prev_pos = state['pos'].copy()
-            if ns in self.evicted_drones:
+            if self.estop_active or ns in self.evicted_drones:
                 new_z = max(0.05, float(prev_pos[2]) - 1.5 * self.dt)
                 vz = (new_z - float(prev_pos[2])) / self.dt
                 state['pos'][2] = new_z

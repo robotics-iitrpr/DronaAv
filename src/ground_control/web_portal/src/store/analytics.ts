@@ -63,20 +63,17 @@ export function detectReportedModeFromFsm(
   if (swarmState?.task_mode) {
     return swarmState.task_mode;
   }
+  if (swarmState?.formation?.formation_type === 'LINE_WAVE') {
+    return 'line_wave';
+  }
+  if (swarmState?.formation?.formation_type === 'CIRCULAR_WAVE') {
+    return 'circle_wave';
+  }
   if (!rawFsmState) return null;
   const upper = rawFsmState.trim().toUpperCase();
   if (!upper) return null;
   if (upper.includes('LINE')) return 'line_wave';
-  if (
-    upper.includes('CIRC') ||
-    upper.includes('ORBIT') ||
-    upper.includes('FAULT_FLY_GRACE') ||
-    upper.includes('FAULT_HOVER_WAIT') ||
-    upper.includes('KILL_AND_CLEAR') ||
-    upper.includes('LEVEL_Z') ||
-    upper.includes('RECONFIG_XY') ||
-    upper.includes('DEGRADED_HOVER')
-  ) {
+  if (upper.includes('CIRC') || upper.includes('ORBIT')) {
     return 'circle_wave';
   }
   return null;
@@ -332,6 +329,7 @@ export function evaluateSwarmTelemetry(
         ? (evictedReasons.get(raw.namespace) ?? raw.evictedReason ?? 'evicted')
         : null,
       slotAngleDeg: droneReport?.slot_angle_deg ?? null,
+      slotLineOffsetM: droneReport?.slot_line_offset_m ?? null,
       wavePhaseDeg: droneReport?.wave_phase_deg ?? null,
     });
   }
@@ -459,11 +457,13 @@ export function evaluateSwarmTelemetry(
   }
 
   const lineMetrics: LineAccuracyMetrics = modeAvailable
-    ? computeLineAccuracy(snapshots, params)
+    ? computeLineAccuracy(snapshots, params, swarmSnap)
     : {
         collinearityErrorM: null,
         spacingErrorM: null,
         targetSpacingM: params.lineSpacing,
+        currentLineLengthM: null,
+        targetLineLengthM: null,
         perDroneDeltaZ: snapshots.map((d) => ({
           droneId: d.id,
           label: d.namespace,
@@ -523,29 +523,45 @@ export function evaluateSwarmTelemetry(
 
 function computeLineAccuracy(
   drones: DroneLiveSnapshot[],
-  params: FormationParams
+  params: FormationParams,
+  swarmSnap: SwarmSelfHealingSnapshot | null = null
 ): LineAccuracyMetrics {
   const perDroneDeltaZ = drones.map((d) => ({
     droneId: d.id,
     label: d.namespace,
     color: d.color,
-    dzM: d.driftDelta ? d.driftDelta.z : null,
+    dzM: d.selfHealingStatus === 'EVICTED' ? null : d.driftDelta ? d.driftDelta.z : null,
   }));
 
   const withBoth = drones.filter(
     (
       d
     ): d is DroneLiveSnapshot & { position: Vec3; targetPosition: Vec3 } =>
-      d.hasOdom && d.hasTarget && d.position !== null && d.targetPosition !== null
+      d.selfHealingStatus !== 'EVICTED' &&
+      d.hasOdom &&
+      d.hasTarget &&
+      d.position !== null &&
+      d.targetPosition !== null
   );
   const withOdom = drones.filter(
     (d): d is DroneLiveSnapshot & { position: Vec3 } =>
-      d.hasOdom && d.position !== null
+      d.selfHealingStatus !== 'EVICTED' && d.hasOdom && d.position !== null
   );
 
-  // Auto-detect active line axis from received ROS target poses if available
+  // Auto-detect active line axis from /swarm/state.formation or received ROS target poses
   let effectiveAxis: 'X' | 'Y' = params.lineAxis;
-  let effectiveSpacing = params.lineSpacing;
+  if (typeof swarmSnap?.formation?.line_axis_deg === 'number') {
+    const rad = (swarmSnap.formation.line_axis_deg * Math.PI) / 180;
+    effectiveAxis = Math.abs(Math.sin(rad)) > Math.abs(Math.cos(rad)) ? 'Y' : 'X';
+  }
+
+  let effectiveSpacing =
+    typeof swarmSnap?.formation?.line_spacing_m === 'number' &&
+    swarmSnap.formation.line_spacing_m > 0.1
+      ? swarmSnap.formation.line_spacing_m
+      : params.lineSpacing;
+
+  let fallbackLineLengthM: number | null = null;
   if (withBoth.length >= 2) {
     const xs = withBoth.map((d) => d.targetPosition.x);
     const ys = withBoth.map((d) => d.targetPosition.y);
@@ -558,14 +574,29 @@ function computeLineAccuracy(
           effectiveAxis === 'Y' ? d.targetPosition.y : d.targetPosition.x
         )
         .sort((a, b) => a - b);
+      fallbackLineLengthM =
+        sortedTargets[sortedTargets.length - 1] - sortedTargets[0];
       const avgTargetGap =
-        (sortedTargets[sortedTargets.length - 1] - sortedTargets[0]) /
-        Math.max(1, sortedTargets.length - 1);
-      if (avgTargetGap > 0.15) {
+        fallbackLineLengthM / Math.max(1, sortedTargets.length - 1);
+      if (
+        typeof swarmSnap?.formation?.line_spacing_m !== 'number' &&
+        avgTargetGap > 0.15
+      ) {
         effectiveSpacing = avgTargetGap;
       }
     }
+  } else if (withBoth.length === 1) {
+    fallbackLineLengthM = 0;
   }
+
+  const currentLineLengthM =
+    typeof swarmSnap?.formation?.current_line_length_m === 'number'
+      ? swarmSnap.formation.current_line_length_m
+      : fallbackLineLengthM;
+  const targetLineLengthM =
+    typeof swarmSnap?.formation?.target_line_length_m === 'number'
+      ? swarmSnap.formation.target_line_length_m
+      : currentLineLengthM;
 
   let collinearityErrorM: number | null = null;
   if (withBoth.length > 0) {
@@ -603,6 +634,8 @@ function computeLineAccuracy(
     collinearityErrorM,
     spacingErrorM,
     targetSpacingM: effectiveSpacing,
+    currentLineLengthM,
+    targetLineLengthM,
     perDroneDeltaZ,
   };
 }
@@ -971,20 +1004,23 @@ export function buildRosLaunchCommandString(
   mode: SwarmTaskMode,
   params: FormationParams
 ): string {
-  const waveFreq = params.tWave > 0 ? (1 / params.tWave).toFixed(3) : '0.167';
   if (mode === 'line_wave') {
+    const axisDeg = params.lineAxis === 'Y' ? '90.0' : '0.0';
     return [
-      'ros2 run drone_sim virtual_structure_generator.py --ros-args',
-      `-p task_mode:=line_wave`,
+      'ros2 run circular_wave_sim unified_healing_swarm --ros-args',
+      `-p task:=line_wave`,
       `-p num_drones:=${params.numDrones}`,
-      `-p spacing:=${params.lineSpacing.toFixed(2)}`,
-      `-p z_hover:=${params.zBase.toFixed(2)}`,
-      `-p wave_amplitude:=${params.amplitude.toFixed(2)}`,
-      `-p wave_freq:=${waveFreq}`,
+      `-p line_spacing:=${params.lineSpacing.toFixed(2)}`,
+      `-p line_axis_deg:=${axisDeg}`,
+      `-p z_base:=${params.zBase.toFixed(2)}`,
+      `-p amplitude:=${params.amplitude.toFixed(2)}`,
+      `-p t_wave:=${params.tWave.toFixed(1)}`,
+      `-p d_safe:=${params.dSafe.toFixed(2)}`,
     ].join(' ');
   }
   return [
-    'ros2 run circular_wave_sim circular_wave_generator --ros-args',
+    'ros2 run circular_wave_sim unified_healing_swarm --ros-args',
+    `-p task:=circular_wave`,
     `-p num_drones:=${params.numDrones}`,
     `-p radius:=${params.circleRadius.toFixed(2)}`,
     `-p z_base:=${params.zBase.toFixed(2)}`,

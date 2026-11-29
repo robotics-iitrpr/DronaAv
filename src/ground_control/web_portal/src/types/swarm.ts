@@ -34,11 +34,16 @@ export interface EvictedDroneRecord {
 }
 
 export interface SwarmFormationSnapshot {
+  formation_type?: 'LINE_WAVE' | 'CIRCULAR_WAVE';
   center_xy: [number, number];
   z_base: number;
   amplitude: number;
   current_radius: number;
   target_radius: number;
+  line_spacing_m?: number;
+  current_line_length_m?: number;
+  target_line_length_m?: number;
+  line_axis_deg?: number;
   angular_spacing_deg: number;
   wave_envelope: number;
   orbit_envelope: number;
@@ -58,6 +63,7 @@ export interface SwarmFaultSnapshot {
 export interface SwarmDroneReportItem {
   status: DroneSelfHealingStatus;
   slot_angle_deg: number | null;
+  slot_line_offset_m?: number | null;
   wave_phase_deg: number | null;
   tracking_error_m: number | null;
   odom_age_ms: number | null;
@@ -80,6 +86,7 @@ export interface SwarmRecentEvent {
 export interface SwarmSelfHealingSnapshot {
   timestamp: number;
   fsm_state: string;
+  estop_active?: boolean;
   task_mode?: SwarmTaskMode;
   hover_frozen?: boolean;
   enable_self_healing: boolean;
@@ -301,6 +308,7 @@ export interface DroneLiveSnapshot {
   selfHealingStatus: DroneSelfHealingStatus;
   evictedReason: string | null;
   slotAngleDeg: number | null;
+  slotLineOffsetM: number | null;
   wavePhaseDeg: number | null;
 }
 
@@ -319,6 +327,8 @@ export interface LineAccuracyMetrics {
   collinearityErrorM: number | null;
   spacingErrorM: number | null;
   targetSpacingM: number;
+  currentLineLengthM: number | null;
+  targetLineLengthM: number | null;
   perDroneDeltaZ: {
     droneId: string;
     label: string;
@@ -435,6 +445,7 @@ export interface FlightSampleRow {
   droneId: string;
   droneStatus: DroneSelfHealingStatus;
   targetRadiusM: number | null;
+  targetLineLengthM: number | null;
   x: number | null;
   y: number | null;
   z: number | null;

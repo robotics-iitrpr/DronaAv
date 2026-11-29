@@ -61,7 +61,7 @@ export const FSM_STAGE_ORDER: readonly FsmStage[] = [
 export const DEFAULT_FORMATION_PARAMS: FormationParams = {
   numDrones: 4,
   zBase: 1.30,
-  amplitude: 0.30,
+  amplitude: 0.25,
   tWave: 6.0,
   dSafe: SAFETY_THRESHOLDS.defaultSafeSeparationM,
   ceilingHeight: SAFETY_THRESHOLDS.ceilingHeightM,
@@ -71,8 +71,8 @@ export const DEFAULT_FORMATION_PARAMS: FormationParams = {
   geofenceMaxZ: 2.5,
   minFloorZ: SAFETY_THRESHOLDS.minFloorClearanceM,
   totalCycles: 5,
-  lineSpacing: 0.50,
-  lineAxis: 'Y',
+  lineSpacing: 0.70,
+  lineAxis: 'X',
   circleRadius: 0.80,
   tRot: 12.0,
 };
