@@ -36,10 +36,11 @@ from std_msgs.msg import Bool
 # ==========================================
 ARUCO_DICT = cv2.aruco.DICT_4X4_50
 
-FILTER_LEN = 3                 # median window (frames; keep small to avoid phase lag)
-EMA_ALPHA = 0.75               # extra smoothing (smaller = smoother, larger = less lag)
+FILTER_LEN = 5                 # raw samples retained solely for HUD hold-still jitter readout
 SAMPLE_FRAMES = 30             # frames averaged for each floor calibration point
-SPEED_WINDOW_S = 0.35          # speed = straight-line fit over this many seconds
+KF_ACCEL_STD_CMS = 450.0       # constant-velocity KF process accel noise std (cm/s^2)
+KF_MEAS_XY_CM = 0.5            # XY solvePnP measurement noise std (cm)
+KF_MEAS_Z_CM = 2.0             # Z (depth) solvePnP measurement noise std (cm; larger than XY)
 SPEED_DEADBAND_CMS = 3.0       # on-screen speed readout only; NOT applied to the published velocity
 JUMP_RESET_CM = 30.0           # step-to-step jump bigger than this = real discontinuity, restart filter
 MAX_JUMP_CM = 45.0             # a single-frame jump this big is treated as a bad pose and skipped ...
@@ -145,12 +146,15 @@ class LatestFrameCamera:
 
 
 # ==========================================
-# Per-marker track (filters tvec = x, y, z in cm, camera frame)
+# Per-marker track (constant-velocity Kalman filter on tvec = x, y, z in cm, camera frame)
 # ==========================================
 class Track:
     def __init__(self):
         self.hist = deque(maxlen=FILTER_LEN)
-        self.pt = deque(maxlen=90)       # (timestamp, raw tvec) for speed
+        self.x = None                    # state [px, py, pz, vx, vy, vz] (cm, cm/s)
+        self.P = None                    # 6x6 covariance
+        self.last_raw = None
+        self.last_ts = None
         self.t = None
         self.v = None                    # velocity in camera frame, cm/s
         self.R = None
@@ -161,43 +165,72 @@ class Track:
 
     def reset(self):
         self.hist.clear()
-        self.pt.clear()
+        self.x = None
+        self.P = None
+        self.last_raw = None
+        self.last_ts = None
         self.t = None
         self.v = None
 
-    def _velocity(self):
-        """Least-squares straight-line slope of position over the last SPEED_WINDOW_S seconds."""
-        if len(self.pt) < 4:
+    def predict_pos(self, ts):
+        """Extrapolate marker camera-frame position (cm) to timestamp ts for ROI cropping."""
+        if self.x is None or self.last_ts is None:
             return None
-        ts = np.array([q[0] for q in self.pt])
-        P = np.array([q[1] for q in self.pt])
-        m = ts >= ts[-1] - SPEED_WINDOW_S
-        if m.sum() < 4:
-            return None
-        tt = ts[m] - ts[m].mean()
-        den = float(np.sum(tt ** 2))
-        if den < 1e-9:
-            return None
-        return np.sum(tt[:, None] * (P[m] - P[m].mean(axis=0)), axis=0) / den
+        dt = min(max(float(ts - self.last_ts), 0.0), 0.25)
+        return self.x[:3] + self.x[3:6] * dt
 
     def update(self, t_cm, R, reproj, ts):
-        # Only reset after a tracking gap or a real step-to-step discontinuity (comparing against the
-        # latest raw sample avoids false resets caused by filter lag during fast flight).
-        if self.pt and (
-            (ts - self.pt[-1][0]) > LOST_TIMEOUT_S
-            or np.linalg.norm(t_cm - self.pt[-1][1]) > JUMP_RESET_CM
+        # Reset after a tracking gap or real step-to-step discontinuity (comparing against raw sample
+        # avoids false resets during fast flight).
+        if self.last_ts is not None and (
+            (ts - self.last_ts) > LOST_TIMEOUT_S
+            or np.linalg.norm(t_cm - self.last_raw) > JUMP_RESET_CM
         ):
             self.reset()
-        self.hist.append(t_cm)
-        self.pt.append((ts, t_cm.copy()))
-        med = np.median(np.array(self.hist), axis=0)
-        self.t = med if self.t is None else EMA_ALPHA * med + (1 - EMA_ALPHA) * self.t
+
+        t_cm = np.asarray(t_cm, dtype=np.float64)
+        self.hist.append(t_cm.copy())
         self.jitter = np.std(np.array(self.hist), axis=0) if len(self.hist) > 2 else np.zeros(3)
 
-        v_new = self._velocity()
-        if v_new is not None:
-            self.v = v_new if self.v is None else 0.5 * v_new + 0.5 * self.v
+        if self.x is None:
+            self.x = np.array([t_cm[0], t_cm[1], t_cm[2], 0.0, 0.0, 0.0], dtype=np.float64)
+            self.P = np.diag([1.0, 1.0, 4.0, 1e4, 1e4, 1e4])
+            self.t = self.x[:3].copy()
+            self.v = self.x[3:6].copy()
+        else:
+            dt = max(1e-3, min(float(ts - self.last_ts), 0.5))
+            F = np.eye(6, dtype=np.float64)
+            F[0:3, 3:6] = dt * np.eye(3, dtype=np.float64)
 
+            q = KF_ACCEL_STD_CMS ** 2
+            Q = np.zeros((6, 6), dtype=np.float64)
+            q_pp = 0.25 * (dt ** 4) * q
+            q_pv = 0.5 * (dt ** 3) * q
+            q_vv = (dt ** 2) * q
+            for ax in range(3):
+                Q[ax, ax] = q_pp
+                Q[ax, ax + 3] = q_pv
+                Q[ax + 3, ax] = q_pv
+                Q[ax + 3, ax + 3] = q_vv
+
+            x_pred = F @ self.x
+            P_pred = F @ self.P @ F.T + Q
+
+            R_meas = np.diag([KF_MEAS_XY_CM ** 2, KF_MEAS_XY_CM ** 2, KF_MEAS_Z_CM ** 2])
+            y = t_cm - x_pred[:3]
+            S = P_pred[:3, :3] + R_meas
+            K = P_pred[:, :3] @ np.linalg.inv(S)
+
+            I_KH = np.eye(6, dtype=np.float64)
+            I_KH[:, :3] -= K
+            self.x = x_pred + K @ y
+            # Joseph form keeps covariance symmetric and positive semi-definite
+            self.P = I_KH @ P_pred @ I_KH.T + K @ R_meas @ K.T
+            self.t = self.x[:3].copy()
+            self.v = self.x[3:6].copy()
+
+        self.last_raw = t_cm.copy()
+        self.last_ts = float(ts)
         self.R = R
         self.reproj = reproj
         self.last_seen = time.time()
@@ -279,6 +312,7 @@ class ArucoLocalization(Node):
         self.declare_parameter('use_calibration_resolution', True)
         self.declare_parameter('north_angle_deg', 0.0)      # Magnetic North, measured from floor +X, CCW from above
         self.declare_parameter('detect_scale', 1.0)         # lower (0.75 / 0.5) only if too slow
+        self.declare_parameter('roi_size_px', 360)          # crop around KF-predicted tag (<=0 disables ROI)
         self.declare_parameter('display_scale', 0.5)
         self.declare_parameter('corner_refine', 'apriltag')  # 'apriltag' (line-fit, least z noise) or 'subpix'
 
@@ -296,6 +330,7 @@ class ArucoLocalization(Node):
         self.use_calibration_resolution = bool(
             self.get_parameter('use_calibration_resolution').value)
         self.detect_scale = float(self.get_parameter('detect_scale').value)
+        self.roi_size_px = int(self.get_parameter('roi_size_px').value)
         self.display_scale = float(self.get_parameter('display_scale').value)
         phi = math.radians(float(self.get_parameter('north_angle_deg').value))
         self.cphi, self.sphi = math.cos(phi), math.sin(phi)
@@ -331,22 +366,13 @@ class ArucoLocalization(Node):
             [-half, -half, 0],   # Bottom-Left
         ], dtype=np.float32)
 
-        params = cv2.aruco.DetectorParameters()
         # Corner refinement drives z noise (depth comes from the tag's apparent size). AprilTag-style
         # line fitting is more stable than cornerSubPix; it needs full-res detection (detect_scale 1.0).
         self.builtin_refine = (str(self.get_parameter('corner_refine').value).lower() == 'apriltag'
                                and self.detect_scale == 1.0)
-        params.cornerRefinementMethod = (cv2.aruco.CORNER_REFINE_APRILTAG if self.builtin_refine
-                                         else cv2.aruco.CORNER_REFINE_NONE)
-        params.adaptiveThreshWinSizeMin = 3
-        params.adaptiveThreshWinSizeMax = 43
-        params.adaptiveThreshWinSizeStep = 4
-        params.adaptiveThreshConstant = 5
-        params.minMarkerPerimeterRate = 0.02
-        params.perspectiveRemovePixelPerCell = 8
-        params.perspectiveRemoveIgnoredMarginPerCell = 0.2
-        params.minOtsuStdDev = 3.0
-        self.detector = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(ARUCO_DICT), params)
+        self.detector = self._make_detector(min_perim_rate=0.02)
+        roi_perim = 0.02 * max(self.frame_w, self.frame_h) / max(self.roi_size_px, 1) if self.roi_size_px > 0 else 0.05
+        self.roi_detector = self._make_detector(min_perim_rate=min(roi_perim, 0.2)) if self.roi_size_px > 0 else None
         self.subpix_criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.001)
 
         # --- state ---
@@ -546,15 +572,91 @@ class ArucoLocalization(Node):
         self.pub_arm.publish(Bool(data=bool(arm)))
         self.get_logger().info(f'Sent {"ARM" if arm else "DISARM"} on /d{self.drone_id}_arm')
 
+    def _make_detector(self, min_perim_rate):
+        params = cv2.aruco.DetectorParameters()
+        params.cornerRefinementMethod = (
+            cv2.aruco.CORNER_REFINE_APRILTAG if self.builtin_refine else cv2.aruco.CORNER_REFINE_NONE
+        )
+        params.adaptiveThreshWinSizeMin = 3
+        params.adaptiveThreshWinSizeMax = 43
+        params.adaptiveThreshWinSizeStep = 8
+        params.adaptiveThreshConstant = 5
+        params.minMarkerPerimeterRate = float(min_perim_rate)
+        params.perspectiveRemovePixelPerCell = 8
+        params.perspectiveRemoveIgnoredMarginPerCell = 0.2
+        params.minOtsuStdDev = 3.0
+        return cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(ARUCO_DICT), params)
+
+    def _roi_box(self, t_frame, fw, fh):
+        """Return Kalman-predicted ROI (x0, y0, x1, y1) around the tracked tag, or None for full-frame."""
+        if self.roi_detector is None or self.roi_size_px <= 0:
+            return None
+        tr = self.tracks.get(self.marker_id) if self.marker_id >= 0 else (
+            next(iter(self.tracks.values())) if len(self.tracks) == 1 else None
+        )
+        if tr is None or tr.last_ts is None or (t_frame - tr.last_ts) > 0.25:
+            return None
+        p_pred = tr.predict_pos(t_frame)
+        if p_pred is None or p_pred[2] <= 1.0:
+            return None
+        pr, _ = cv2.projectPoints(
+            p_pred.reshape(1, 1, 3), np.zeros(3), np.zeros(3), self.camera_matrix, self.dist_coeffs
+        )
+        cx, cy = float(pr[0, 0, 0]), float(pr[0, 0, 1])
+        if not (math.isfinite(cx) and math.isfinite(cy)):
+            return None
+        if cx < -0.25 * fw or cx > 1.25 * fw or cy < -0.25 * fh or cy > 1.25 * fh:
+            return None
+        half_w = self.roi_size_px // 2
+        x0 = max(0, min(fw - self.roi_size_px, int(round(cx)) - half_w))
+        y0 = max(0, min(fh - self.roi_size_px, int(round(cy)) - half_w))
+        x1 = min(fw, x0 + self.roi_size_px)
+        y1 = min(fh, y0 + self.roi_size_px)
+        if (x1 - x0) < 64 or (y1 - y0) < 64:
+            return None
+        return (x0, y0, x1, y1)
+
+    def _detect_markers(self, gray, t_frame):
+        """Detect markers inside KF-predicted ROI first, falling back to full frame on miss."""
+        fh, fw = gray.shape[:2]
+        roi = self._roi_box(t_frame, fw, fh)
+        if roi is not None:
+            x0, y0, x1, y1 = roi
+            patch = gray[y0:y1, x0:x1]
+            if self.detect_scale != 1.0:
+                patch = cv2.resize(patch, None, fx=self.detect_scale, fy=self.detect_scale,
+                                   interpolation=cv2.INTER_AREA)
+            corners, ids, _ = self.roi_detector.detectMarkers(patch)
+            if ids is not None:
+                want = [
+                    i for i, mid in enumerate(ids.flatten())
+                    if self.marker_id < 0 or int(mid) == self.marker_id
+                ]
+                if want:
+                    scaled = []
+                    for c in corners:
+                        pts = c / self.detect_scale
+                        pts[..., 0] += x0
+                        pts[..., 1] += y0
+                        scaled.append(pts)
+                    return scaled, ids, roi
+
+        small = (
+            cv2.resize(gray, None, fx=self.detect_scale, fy=self.detect_scale, interpolation=cv2.INTER_AREA)
+            if self.detect_scale != 1.0 else gray
+        )
+        corners, ids, _ = self.detector.detectMarkers(small)
+        if corners:
+            corners = [c / self.detect_scale for c in corners]
+        return corners, ids, None
+
     # ------------------------------------------------------------------ per-frame processing
     def _process_frame(self, frame, t_frame):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        if self.detect_scale != 1.0:
-            small = cv2.resize(gray, None, fx=self.detect_scale, fy=self.detect_scale,
-                               interpolation=cv2.INTER_AREA)
-        else:
-            small = gray
-        corners, ids, _ = self.detector.detectMarkers(small)
+        corners, ids, active_roi = self._detect_markers(gray, t_frame)
+        if active_roi is not None:
+            cv2.rectangle(frame, (active_roi[0], active_roi[1]), (active_roi[2], active_roi[3]),
+                          (180, 140, 0), 1)
 
         now = time.time()
         fresh = {}      # marker id -> Track updated by THIS frame
@@ -568,7 +670,7 @@ class ArucoLocalization(Node):
                     continue
                 track = self.tracks.setdefault(mid, Track())
 
-                pts = (corners[i].reshape(4, 1, 2) / self.detect_scale).astype(np.float32)
+                pts = corners[i].reshape(4, 1, 2).astype(np.float32)
                 if not self.builtin_refine:
                     cv2.cornerSubPix(gray, pts, (5, 5), (-1, -1), self.subpix_criteria)
                 img_pts = pts.reshape(4, 2)
