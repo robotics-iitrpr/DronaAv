@@ -36,13 +36,13 @@ from std_msgs.msg import Bool
 # ==========================================
 ARUCO_DICT = cv2.aruco.DICT_4X4_50
 
-FILTER_LEN = 7                 # median window (frames)
-EMA_ALPHA = 0.5                # extra smoothing (smaller = smoother)
+FILTER_LEN = 3                 # median window (frames; keep small to avoid phase lag)
+EMA_ALPHA = 0.75               # extra smoothing (smaller = smoother, larger = less lag)
 SAMPLE_FRAMES = 30             # frames averaged for each floor calibration point
-SPEED_WINDOW_S = 0.30          # speed = straight-line fit over this many seconds
+SPEED_WINDOW_S = 0.35          # speed = straight-line fit over this many seconds
 SPEED_DEADBAND_CMS = 3.0       # on-screen speed readout only; NOT applied to the published velocity
-JUMP_RESET_CM = 15.0           # bigger sudden jump = real movement, restart filter
-MAX_JUMP_CM = 40.0             # a single-frame jump this big is treated as a bad pose and skipped ...
+JUMP_RESET_CM = 30.0           # step-to-step jump bigger than this = real discontinuity, restart filter
+MAX_JUMP_CM = 45.0             # a single-frame jump this big is treated as a bad pose and skipped ...
 MAX_CONSEC_REJECTS = 5         # ... for at most this many frames in a row, then accepted as real
 MAX_REPROJ_PX = 3.0            # reject frames whose pose fits the corners badly
 MAX_PUB_SPEED_MS = 3.0         # published velocity is clipped to +/- this per axis (m/s)
@@ -64,9 +64,9 @@ class LatestFrameCamera:
     def __init__(self, index, w, h):
         backend = cv2.CAP_V4L2 if sys.platform.startswith('linux') else cv2.CAP_DSHOW
         self.cap = cv2.VideoCapture(index, backend)
+        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
-        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
         self.lock = threading.Lock()
         self.frame = None
         self.new = False
@@ -130,12 +130,12 @@ class Track:
 
     def _velocity(self):
         """Least-squares straight-line slope of position over the last SPEED_WINDOW_S seconds."""
-        if len(self.pt) < 4:
+        if len(self.pt) < 3:
             return None
         ts = np.array([q[0] for q in self.pt])
         P = np.array([q[1] for q in self.pt])
         m = ts >= ts[-1] - SPEED_WINDOW_S
-        if m.sum() < 4:
+        if m.sum() < 3:
             return None
         tt = ts[m] - ts[m].mean()
         den = float(np.sum(tt ** 2))
@@ -144,7 +144,12 @@ class Track:
         return np.sum(tt[:, None] * (P[m] - P[m].mean(axis=0)), axis=0) / den
 
     def update(self, t_cm, R, reproj, ts):
-        if self.t is not None and np.linalg.norm(t_cm - self.t) > JUMP_RESET_CM:
+        # Only reset after a tracking gap or a real step-to-step discontinuity (comparing against the
+        # latest raw sample avoids false resets caused by filter lag during fast flight).
+        if self.pt and (
+            (ts - self.pt[-1][0]) > LOST_TIMEOUT_S
+            or np.linalg.norm(t_cm - self.pt[-1][1]) > JUMP_RESET_CM
+        ):
             self.reset()
         self.hist.append(t_cm)
         self.pt.append((ts, t_cm.copy()))
