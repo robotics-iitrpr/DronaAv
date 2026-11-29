@@ -629,16 +629,6 @@ class ArucoLocalization(Node):
         return canvas
 
     # ------------------------------------------------------------------ drawing
-    @staticmethod
-    def _safe_px(pt, limit=10000):
-        """Convert a projected 2D point to bounded int tuple, or None if invalid/extreme."""
-        x, y = float(pt[0]), float(pt[1])
-        if not (math.isfinite(x) and math.isfinite(y)):
-            return None
-        if abs(x) > limit or abs(y) > limit:
-            return None
-        return (int(round(x)), int(round(y)))
-
     def _world_axes_px(self, t_cm):
         """Pixel positions of the tag centre and of the tips of the world X, Y, Z axes drawn from it."""
         pl = self.plane
@@ -648,8 +638,6 @@ class ArucoLocalization(Node):
             f = self._world_to_floor(unit)
             dirs.append(f[0] * pl['ex'] + f[1] * pl['ey'] + f[2] * pl['n'])
         pts = np.array([t_cm] + [np.asarray(t_cm) + length * d for d in dirs], dtype=np.float64).reshape(-1, 1, 3)
-        if np.any(pts[:, 0, 2] <= 1.0):
-            return None, None
         pr, _ = cv2.projectPoints(pts, np.zeros(3), np.zeros(3), self.camera_matrix, self.dist_coeffs)
         pr = pr.reshape(-1, 2)
         return pr[0], pr[1:]
@@ -659,15 +647,9 @@ class ArucoLocalization(Node):
         if self.plane is None or t_cm[2] <= 1.0:
             return
         o_f, tips = self._world_axes_px(t_cm)
-        if o_f is None:
-            return
-        o = self._safe_px(o_f)
-        if o is None:
-            return
+        o = (int(round(o_f[0])), int(round(o_f[1])))
         for name, tip, col in zip('XYZ', tips, ((0, 0, 255), (0, 255, 0), (255, 80, 0))):
-            p = self._safe_px(tip)
-            if p is None:
-                continue
+            p = (int(round(tip[0])), int(round(tip[1])))
             if math.hypot(p[0] - o[0], p[1] - o[1]) < 12:
                 # axis points (almost) straight at the camera: draw the usual 'out of the screen' symbol
                 cv2.circle(frame, o, 10, col, 3, cv2.LINE_AA)
@@ -678,11 +660,7 @@ class ArucoLocalization(Node):
                 cv2.putText(frame, name, (p[0] + 8, p[1] + 8), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col, 2, cv2.LINE_AA)
 
     def _annotate_marker(self, frame, mid, track, img_pts, rvec, tvec):
-        if float(np.asarray(tvec).ravel()[2]) > 1.0:
-            try:
-                cv2.drawFrameAxes(frame, self.camera_matrix, self.dist_coeffs, rvec, tvec, self.half * 1.5, 2)
-            except cv2.error:
-                pass
+        cv2.drawFrameAxes(frame, self.camera_matrix, self.dist_coeffs, rvec, tvec, self.half * 1.5, 2)
         self._draw_world_axes(frame, track.t)
 
         x, y, z = track.t
@@ -704,15 +682,12 @@ class ArucoLocalization(Node):
             spd = vinfo[0]
             cv2.putText(frame, f'v:{spd:.0f} cm/s', (int(br[0]), int(br[1]) + 60),
                         cv2.FONT_HERSHEY_PLAIN, 1.8, (255, 0, 255), 2, cv2.LINE_AA)
-            if spd > 0 and track.t[2] > 1.0:   # arrow = where the marker will be in 0.5 s at this velocity
-                tip = track.t + track.v * 0.5
-                if tip[2] > 1.0:
-                    ahead = np.array([track.t, tip], dtype=np.float64)
-                    pr, _ = cv2.projectPoints(ahead, np.zeros(3), np.zeros(3), self.camera_matrix, self.dist_coeffs)
-                    p0 = self._safe_px(pr[0, 0])
-                    p1 = self._safe_px(pr[1, 0])
-                    if p0 is not None and p1 is not None:
-                        cv2.arrowedLine(frame, p0, p1, (255, 0, 255), 3, tipLength=0.25)
+            if spd > 0:   # arrow = where the marker will be in 0.5 s at this velocity
+                ahead = np.array([track.t, track.t + track.v * 0.5], dtype=np.float64)
+                pr, _ = cv2.projectPoints(ahead, np.zeros(3), np.zeros(3), self.camera_matrix, self.dist_coeffs)
+                p0 = tuple(int(c) for c in pr[0, 0])
+                p1 = tuple(int(c) for c in pr[1, 0])
+                cv2.arrowedLine(frame, p0, p1, (255, 0, 255), 3, tipLength=0.25)
 
     def _project_world_polyline(self, pts_world_cm):
         if self.plane is None or pts_world_cm is None or len(pts_world_cm) < 2:
@@ -726,11 +701,7 @@ class ArucoLocalization(Node):
             pts_cam.reshape(-1, 1, 3), np.zeros(3), np.zeros(3),
             self.camera_matrix, self.dist_coeffs,
         )
-        pts_2d = pr.reshape(-1, 2)
-        finite = np.all(np.isfinite(pts_2d), axis=1) & (np.abs(pts_2d[:, 0]) <= 10000) & (np.abs(pts_2d[:, 1]) <= 10000)
-        if np.sum(finite) < 2:
-            return None
-        return np.round(pts_2d[finite]).astype(np.int32)
+        return pr.reshape(-1, 2).astype(np.int32)
 
     def _draw_setpoint(self, frame):
         """Overlay the planned trajectory, trails, and next target on the camera image."""
