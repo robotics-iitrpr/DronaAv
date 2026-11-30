@@ -178,7 +178,8 @@ source install/setup.bash
 3. **Terminal 3 — Localization:**
    ```bash
    ros2 launch pluto_localization aruco_localization.launch.py \
-     drone_id:=1 marker_id:=0 camera_index:=2 camera_device:=/dev/video2 north_angle_deg:=0.0
+     drone_id:=1 marker_id:=0 camera_topic:=/camera/image_raw \
+     camera_device:=/dev/video2 north_angle_deg:=0.0
    ```
    - Place the drone flat at home `(0, 0, 0)`, press `P`, then move to 4–6 spots across the floor pressing `P` at each until `Floor OK` appears and `/d1_odom` publishes steadily (`~20–30 Hz`).
 4. **Terminal 4 — Controller + Planner:**

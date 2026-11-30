@@ -11,7 +11,7 @@ Differences from a basic calibration script:
   * saves image size + RMS next to the matrices
 
 Usage (example for an A3-printed 9x6 board with 45 mm squares / 33 mm markers):
-    python calibrate_charuco.py --camera-index 2 --squares-x 9 --squares-y 6 \
+    python 'calibrate_charuco(1).py' --camera-topic /camera/image_raw --squares-x 9 --squares-y 6 \
         --square-len 0.045 --marker-len 0.033
 
 MEASURE the printed square and marker with a ruler/caliper and pass the real
@@ -19,11 +19,16 @@ values; printers often scale. Keep the board flat (glue it to foam board).
 """
 
 import argparse
-import sys
+import threading
 import time
 
 import cv2
 import numpy as np
+import rclpy
+from cv_bridge import CvBridge
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Image
 
 GRID_X, GRID_Y = 4, 3          # coverage map cells
 MIN_CORNERS = 12               # corners needed to accept a capture
@@ -94,25 +99,41 @@ def sanity_report(res, image_size, coverage):
     return warns
 
 
-def open_camera(index, width, height, backend_name):
-    if backend_name == 'auto':
-        backend = cv2.CAP_DSHOW if sys.platform.startswith('win') else cv2.CAP_V4L2
-    else:
-        backend = {'dshow': cv2.CAP_DSHOW, 'v4l2': cv2.CAP_V4L2, 'any': cv2.CAP_ANY}[backend_name]
-    cap = cv2.VideoCapture(index, backend)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
-    cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)          # ignored by fixed-focus cameras
-    return cap
+class CameraSubscriber(Node):
+    def __init__(self, topic):
+        super().__init__('charuco_camera_subscriber')
+        self.bridge = CvBridge()
+        self.frame_lock = threading.Lock()
+        self.latest_frame = None
+        self.new_frame = False
+        self.subscription = self.create_subscription(
+            Image, topic, self.image_callback, qos_profile_sensor_data)
+        self.get_logger().info(f'Waiting for camera frames on {topic}')
+
+    def image_callback(self, msg):
+        try:
+            frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+        except Exception as exc:
+            self.get_logger().error(f'Camera image conversion failed: {exc}')
+            return
+
+        with self.frame_lock:
+            self.latest_frame = frame
+            self.new_frame = True
+
+    def read(self):
+        with self.frame_lock:
+            if not self.new_frame:
+                return None
+            self.new_frame = False
+            return self.latest_frame.copy()
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--camera-index', type=int, default=2)
-    ap.add_argument('--backend', default='auto', choices=['auto', 'dshow', 'v4l2', 'any'])
-    ap.add_argument('--width', type=int, default=1280)
-    ap.add_argument('--height', type=int, default=720)
+    ap.add_argument('--camera-topic', default='/camera/image_raw')
+    ap.add_argument('--width', type=int, default=1280, help='Expected image width')
+    ap.add_argument('--height', type=int, default=720, help='Expected image height')
     ap.add_argument('--squares-x', type=int, default=7)
     ap.add_argument('--squares-y', type=int, default=5)
     ap.add_argument('--square-len', type=float, default=0.025, help='printed square side, metres')
@@ -136,19 +157,23 @@ def main():
 
     detector = cv2.aruco.CharucoDetector(board)
 
-    cap = open_camera(a.camera_index, a.width, a.height, a.backend)
-    if not cap.isOpened():
-        sys.exit(f'Could not open camera {a.camera_index}')
+    rclpy.init()
+    camera = CameraSubscriber(a.camera_topic)
+    print(f'Waiting for camera frames on {a.camera_topic}...')
     frame = None
-    for _ in range(30):
-        ok, f = cap.read()
-        if ok and f is not None:
-            frame = f
-            break
-        time.sleep(0.1)
+    deadline = time.monotonic() + 30.0
+    while rclpy.ok() and frame is None and time.monotonic() < deadline:
+        rclpy.spin_once(camera, timeout_sec=0.1)
+        frame = camera.read()
     if frame is None:
-        sys.exit('No frames from the camera.')
+        print(f'No frames received on {a.camera_topic} within 30 seconds.')
+        camera.destroy_node()
+        rclpy.try_shutdown()
+        return
     image_size = (frame.shape[1], frame.shape[0])
+    if image_size != (a.width, a.height):
+        print(f'WARNING: Expected {a.width}x{a.height}, received '
+              f'{image_size[0]}x{image_size[1]}. Using the received size.')
     print(f'Calibrating at {image_size[0]}x{image_size[1]}. This MUST equal the resolution the '
           'localization node runs at.')
     print("Keys: c = capture | u = undo | q = finish & calibrate | ESC = abort")
@@ -168,9 +193,15 @@ def main():
                               min(GRID_X - 1, int(x / image_size[0] * GRID_X))] = True
                 cv2.circle(dots, (int(x), int(y)), 3, (0, 160, 0), -1)
 
-    while True:
-        ok, frame = cap.read()
-        if not ok or frame is None:
+    aborted = False
+    while rclpy.ok():
+        rclpy.spin_once(camera, timeout_sec=0.01)
+        frame = camera.read()
+        if frame is None:
+            key = cv2.waitKey(1) & 0xFF
+            if key in (ord('q'), 27):
+                aborted = True
+                break
             continue
         disp = cv2.addWeighted(frame, 1.0, dots, 0.8, 0)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -220,15 +251,21 @@ def main():
         elif key == ord('q'):
             break
         elif key == 27:
-            cap.release()
-            cv2.destroyAllWindows()
-            sys.exit('Aborted.')
+            aborted = True
+            break
 
-    cap.release()
     cv2.destroyAllWindows()
+    camera.destroy_node()
+    rclpy.try_shutdown()
+
+    if aborted:
+        print('Aborted.')
+        return
 
     if len(captures) < 10:
-        sys.exit(f'Only {len(captures)} views: need at least 10 (25+ recommended). Nothing saved.')
+        print(f'Only {len(captures)} views: need at least 10 '
+              '(25+ recommended). Nothing saved.')
+        return
 
     obj_points, img_points = [], []
     for c, i in captures:

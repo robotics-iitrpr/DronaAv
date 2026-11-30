@@ -20,7 +20,8 @@ configured for your setup:
 
 ```bash
 ros2 launch bringup bringup.launch.py \
-  drone_id:=1 ip_address:=192.168.1.143 marker_id:=7 camera_index:=2 \
+  drone_id:=1 ip_address:=192.168.1.143 marker_id:=7 \
+  camera_topic:=/camera/image_raw \
   calibration_file:=camera_calibration.npz north_angle_deg:=0.0 z_hover:=0.80
 ```
 

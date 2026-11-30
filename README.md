@@ -78,8 +78,9 @@ configured in `src/pluto_ros2_package/plutodrone/plutodrone/Common.py`.
 
 ## Calibrate the camera
 
-Run this from the directory containing the calibration output. The default
-camera is `/dev/video1` with OpenCV index `1`.
+Run this from the directory containing the calibration output. The calibration
+node receives images from `/camera/image_raw`; a camera publisher must be
+running on that topic.
 
 ```bash
 ros2 launch camera_calibration camera_calibration.launch.py
@@ -89,8 +90,8 @@ Useful overrides:
 
 ```bash
 ros2 launch camera_calibration camera_calibration.launch.py \
-  camera_index:=1 camera_device:=/dev/video1 \
-  width:=1280 height:=720 fps:=30 image_format:=MJPG
+  camera_topic:=/camera/image_raw camera_device:=/dev/video1 \
+  width:=1280 height:=720
 ```
 
 The result is `camera_calibration.npz`, along with `camera_settings.yaml`.
@@ -106,7 +107,7 @@ ros2 launch bringup bringup.launch.py \
   drone_id:=1 \
   ip_address:=<PLUTO_IP> \
   marker_id:=<ARUCO_MARKER_ID> \
-  camera_index:=1 \
+  camera_topic:=/camera/image_raw \
   calibration_file:=camera_calibration.npz \
   north_angle_deg:=0.0 \
   z_hover:=0.80
@@ -121,7 +122,7 @@ access. For a physical overhead camera, use the standalone localization launch:
 
 ```bash
 ros2 launch pluto_localization aruco_localization.launch.py \
-  drone_id:=1 marker_id:=<ARUCO_MARKER_ID> camera_index:=1
+  drone_id:=1 marker_id:=<ARUCO_MARKER_ID> camera_topic:=/camera/image_raw
 ```
 
 The localization window shows a floor-calibration procedure. Calibrate it before

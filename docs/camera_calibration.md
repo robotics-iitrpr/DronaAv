@@ -1,7 +1,7 @@
 # Camera calibration and real xyz error check
 
-This document describes the working ChArUco calibration flow for the
-ceiling-mounted `/dev/video1` camera and how to verify it with real drone
+This document describes the working ChArUco calibration flow for camera images
+published on `/camera/image_raw` and how to verify it with real drone
 trajectories.
 
 ## Source of truth
@@ -26,8 +26,8 @@ Key properties preserved:
 
 | Setting | Value |
 |---|---|
-| Camera | `/dev/video1`, OpenCV index `1`, V4L2 backend |
-| Stream | MJPG, 1280×720, 30 fps |
+| Image source | ROS 2 topic `/camera/image_raw` |
+| Expected image size | 1280×720 (actual received size is used) |
 | Board | 5×7 squares, `DICT_4X4_50`, legacy pattern |
 | Printed sizes | 40 mm checker squares, 30 mm ArUco markers |
 | Output | `camera_calibration.npz` |
@@ -61,8 +61,9 @@ qv4l2 -d /dev/video1
 ```
 
 **Important:** qv4l2 is opened only for its control panel. Do **not** press
-Start capture (`Ctrl+V`) in qv4l2; the calibration node already owns the video
-stream. Closing qv4l2 does not stop calibration.
+Start capture (`Ctrl+V`) in qv4l2; the camera publisher owns the video stream
+and calibration subscribes to `/camera/image_raw`. Closing qv4l2 does not stop
+calibration.
 
 Without the GUI:
 
@@ -73,15 +74,16 @@ ros2 launch camera_calibration camera_calibration.launch.py enable_camera_gui:=f
 Direct node launch:
 
 ```bash
-ros2 run camera_calibration calibrate_charuco --ros-args -p camera_index:=1
+ros2 run camera_calibration calibrate_charuco --ros-args \
+  -p camera_topic:=/camera/image_raw
 ```
 
 Useful overrides:
 
 ```bash
 ros2 launch camera_calibration camera_calibration.launch.py \
-  camera_index:=1 camera_device:=/dev/video1 backend:=v4l2 \
-  width:=1280 height:=720 fps:=30 image_format:=MJPG \
+  camera_topic:=/camera/image_raw camera_device:=/dev/video1 \
+  width:=1280 height:=720 \
   squares_x:=5 squares_y:=7 square_len:=0.040 marker_len:=0.030 \
   min_views:=25 output:=camera_calibration.npz \
   camera_settings_file:=camera_settings.yaml

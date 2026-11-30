@@ -9,7 +9,8 @@ diversity analysis and warn-only sanity checks.
 
 Run with::
 
-    ros2 run camera_calibration calibrate_charuco --ros-args -p camera_index:=1
+    ros2 run camera_calibration calibrate_charuco --ros-args \
+        -p camera_topic:=/camera/image_raw
 
 or with the launch file (also opens qv4l2 for live hardware tuning)::
 
@@ -23,12 +24,16 @@ import csv
 import os
 import signal
 import sys
+import threading
 import time
 
 import cv2
 import numpy as np
 import rclpy
+from cv_bridge import CvBridge
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Image
 
 from camera_calibration.v4l2_settings import restore_settings, save_settings
 
@@ -156,14 +161,22 @@ class CalibrateCharucoNode(Node):
             v = self.get_parameter(name).value
             return dtype(v) if dtype is not None else v
 
-        # Camera defaults: /dev/video1, V4L2, MJPG, 1280x720 @ 30 fps.
-        self.camera_index = p('camera_index', 1, int)
+        # Camera frames are received from the ROS image publisher.  The device
+        # path is used only for the optional V4L2 hardware-control helpers.
+        self.camera_topic = p('camera_topic', '/camera/image_raw', str)
         self.camera_device = p('camera_device', '/dev/video1', str)
-        self.backend = p('backend', 'v4l2', str)
-        self.image_format = p('image_format', 'MJPG', str).upper()
         self.width = p('width', 1280, int)
         self.height = p('height', 720, int)
-        self.target_fps = p('fps', 30, int)
+
+        self.bridge = CvBridge()
+        self._frame_lock = threading.Lock()
+        self._frame = None
+        self._new_frame = False
+        self.image_subscription = self.create_subscription(
+            Image,
+            self.camera_topic,
+            self._image_callback,
+            qos_profile_sensor_data)
 
         # Board defaults: 5x7 squares, 40 mm checker squares / 30 mm markers.
         self.squares_x = p('squares_x', 5, int)
@@ -196,8 +209,6 @@ class CalibrateCharucoNode(Node):
                 ('power_line_frequency', -1)):
             self.declare_parameter(name, default)
 
-        self.image_format = self.image_format if self.image_format in ('MJPG', 'YUYV') else 'MJPG'
-
         # --- ChArUco board / detector (OpenCV 4.11 source-of-truth API) ---
         self.aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
         self.board = make_charuco_board(
@@ -211,29 +222,26 @@ class CalibrateCharucoNode(Node):
         if self.restore_camera_settings:
             self._restore_camera_settings()
 
-        # --- Camera ---
-        self.cap = self._open_camera()
-
-        # Warm up (first MJPG frame is often stale/black).
+        # Wait for the publisher before sizing the calibration buffers.
+        self.get_logger().info(f'Waiting for camera frames on {self.camera_topic}...')
         frame = None
-        for _ in range(30):
-            ok, f = self.cap.read()
-            if ok and f is not None:
-                frame = f
-                break
-            time.sleep(0.05)
+        deadline = time.monotonic() + 30.0
+        while rclpy.ok() and frame is None and time.monotonic() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.1)
+            frame = self._read_frame()
         if frame is None:
-            raise RuntimeError(f'No frames from camera {self.camera_index}')
+            raise RuntimeError(
+                f'No frames received on {self.camera_topic} within 30 seconds.')
 
         self.image_size = (frame.shape[1], frame.shape[0])
         if self.image_size != (self.width, self.height):
             self.get_logger().warning(
-                f'Requested {self.width}x{self.height}, camera delivers '
+                f'Expected {self.width}x{self.height}, publisher sends '
                 f'{self.image_size[0]}x{self.image_size[1]}. Calibration uses the actual size.')
 
         self.get_logger().info(
-            f'Calibrating at {self.image_size[0]}x{self.image_size[1]} '
-            f'({self.image_format}). This MUST equal the localization node resolution.')
+            f'Calibrating at {self.image_size[0]}x{self.image_size[1]} from '
+            f'{self.camera_topic}. This MUST equal the localization node resolution.')
         self.get_logger().info(
             f'Board: {self.squares_x}x{self.squares_y}, DICT_4X4_50, '
             f'square {self.square_len * 1000:.0f} mm, marker {self.marker_len * 1000:.0f} mm.')
@@ -283,27 +291,23 @@ class CalibrateCharucoNode(Node):
             f'-> {self.camera_settings_file}')
 
     # ---------------------------- camera ------------------------------------ #
-    def _open_camera(self):
-        if self.backend == 'v4l2':
-            backend = cv2.CAP_V4L2
-        elif self.backend == 'dshow':
-            backend = cv2.CAP_DSHOW
-        elif self.backend == 'any':
-            backend = cv2.CAP_ANY
-        else:  # auto
-            backend = cv2.CAP_V4L2 if sys.platform.startswith('linux') else cv2.CAP_DSHOW
-        cap = cv2.VideoCapture(self.camera_index, backend)
-        if not cap.isOpened():
-            raise RuntimeError(f'Could not open camera index {self.camera_index}')
+    def _image_callback(self, msg):
+        try:
+            frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+        except Exception as exc:
+            self.get_logger().error(f'Camera image conversion failed: {exc}')
+            return
 
-        # ORDER MATTERS: fourcc first, then resolution.  Setting the resolution
-        # first locks some UVC cameras into YUYV and caps 720p at 10 fps.
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*self.image_format))
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-        cap.set(cv2.CAP_PROP_FPS, float(self.target_fps))
-        # Do NOT set CAP_PROP_BUFFERSIZE=1: it halves the rate on the C270.
-        return cap
+        with self._frame_lock:
+            self._frame = frame
+            self._new_frame = True
+
+    def _read_frame(self):
+        with self._frame_lock:
+            if not self._new_frame:
+                return None
+            self._new_frame = False
+            return self._frame.copy()
 
     # ---------------------------- detection --------------------------------- #
     def _preprocess(self, gray):
@@ -402,8 +406,9 @@ class CalibrateCharucoNode(Node):
         fps_acc, fps_n, last_t = 0.0, 0, time.perf_counter()
         try:
             while rclpy.ok() and not self._interrupt_requested:
-                ok, frame = self.cap.read()
-                if not ok or frame is None:
+                rclpy.spin_once(self, timeout_sec=0.01)
+                frame = self._read_frame()
+                if frame is None:
                     continue
                 t = time.perf_counter()
                 dt = t - last_t
@@ -446,7 +451,6 @@ class CalibrateCharucoNode(Node):
                     aborted = True
                     break
         finally:
-            self.cap.release()
             cv2.destroyAllWindows()
 
         # On SIGTERM rclpy's context is already shut down, so logging here

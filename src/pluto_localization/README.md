@@ -49,9 +49,8 @@ src/pluto_localization/
 | `drone_id` | `1` | Namespaces `/d<ID>_*` topics. |
 | `marker_id` | `-1` | ArUco ID on the drone (`-1` = accept only if a single marker is in view). |
 | `marker_size_cm` | `8.5` | Outer black square side length in **cm**. |
-| `camera_index` | `2` | OpenCV camera index (`/dev/video<N>`). |
-| `frame_width`, `frame_height` | `1280`, `720` | Fallback resolution if the calibration `.npz` has no `image_size`. |
-| `fps`, `image_format` | `30`, `MJPG` | `MJPG` is configured before `width`/`height` so Linux V4L2 keeps 30 FPS. |
+| `camera_topic` | `/camera/image_raw` | ROS 2 `sensor_msgs/Image` topic carrying camera frames. |
+| `frame_width`, `frame_height` | `1280`, `720` | Expected image size if the calibration `.npz` has no `image_size`. |
 | `use_calibration_resolution` | `true` | Override `frame_width`/`frame_height` with `image_size` stored in the NPZ. |
 | `calibration_file` | `camera_calibration.npz` | Calibration NPZ (`camera_matrix`, `dist_coeffs`, optional `image_size`). Relative paths resolve from the working directory (`cd ~/DronaAv`). |
 | `camera_device` | `/dev/video1` | V4L2 device node whose saved hardware controls are restored. |
@@ -133,7 +132,8 @@ Running localization, bridge, and controller on the **same PC** is recommended (
 - **Terminal 3 — Overhead ArUco localization:**
   ```bash
   ros2 launch pluto_localization aruco_localization.launch.py \
-    drone_id:=1 marker_id:=0 camera_index:=2 camera_device:=/dev/video2 north_angle_deg:=0.0
+    drone_id:=1 marker_id:=0 camera_topic:=/camera/image_raw \
+    camera_device:=/dev/video2 north_angle_deg:=0.0
   ```
   - Calibrate the floor: place the drone flat at your home origin and press `P`, then move it to 4–6 points spanning the flight area and press `P` at each spot. Verify `Floor OK (fit RMS < 0.5 cm)`, `/d1_odom: PUB ~20-30 Hz`, and `Reproj < 2.0 px`.
   - Confirm axes: point the drone nose toward Magnetic North (`yaw ≈ 0°` in `ros2 topic echo /d1_sensor_data --field yaw`) and verify on the tag overlay that **red (`+X`)** points North and moving forward/left/up makes `/d1_odom` `x`/`y`/`z` increase.

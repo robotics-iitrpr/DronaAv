@@ -3,11 +3,12 @@
 
 This lets the same code be launched either with
 
-    ros2 run camera_calibration calibrate_charuco --ros-args -p camera_index:=1
+    ros2 run camera_calibration calibrate_charuco --ros-args \
+        -p camera_topic:=/camera/image_raw
 
 or directly, without sourcing the ROS2 package:
 
-    python3 src/camera_calibration/calibrate_charuco.py --camera-index 1
+    python3 src/camera_calibration/calibrate_charuco.py --camera-topic /camera/image_raw
 
 CLI options are translated to ROS2 parameters, so behaviour is identical.
 """
@@ -23,13 +24,10 @@ from camera_calibration.calibrate_charuco import main  # noqa: E402
 
 # CLI flag -> ROS2 parameter name
 _PARAM_MAP = {
-    '--camera-index': 'camera_index',
+    '--camera-topic': 'camera_topic',
     '--camera-device': 'camera_device',
-    '--backend': 'backend',
-    '--image-format': 'image_format',
     '--width': 'width',
     '--height': 'height',
-    '--fps': 'fps',
     '--detect-scale': 'detect_scale',
     '--gamma': 'gamma',
     '--adaptive-thresh-constant': 'adaptive_thresh_constant',

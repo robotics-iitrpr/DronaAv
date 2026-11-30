@@ -16,9 +16,8 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 def generate_launch_description():
     string_args = {
-        'camera_device': ('/dev/video1', 'V4L2 device used for streaming and controls'),
-        'backend': ('v4l2', 'OpenCV capture backend (v4l2, dshow, any, auto)'),
-        'image_format': ('MJPG', 'Pixel format requested from the camera'),
+        'camera_topic': ('/camera/image_raw', 'ROS 2 topic carrying camera images'),
+        'camera_device': ('/dev/video1', 'V4L2 device used only for hardware controls'),
         'camera_settings_file': (
             'camera_settings.yaml',
             'YAML file holding the real V4L2 controls'),
@@ -26,10 +25,8 @@ def generate_launch_description():
         'log_file': ('camera_calibration_log.csv', 'Per-view calibration log'),
     }
     int_args = {
-        'camera_index': ('1', 'OpenCV camera index (/dev/video1)'),
-        'width': ('1280', 'Capture width; must match localization'),
-        'height': ('720', 'Capture height; must match localization'),
-        'fps': ('30', 'Requested capture frame rate'),
+        'width': ('1280', 'Expected image width; must match localization'),
+        'height': ('720', 'Expected image height; must match localization'),
         'squares_x': ('5', 'ChArUco squares across'),
         'squares_y': ('7', 'ChArUco squares down'),
         'min_views': ('25', 'Recommended number of captures'),
@@ -67,13 +64,10 @@ def generate_launch_description():
         name='calibrate_charuco',
         output='screen',
         parameters=[{
-            'camera_index': param('camera_index', int),
+            'camera_topic': param('camera_topic', str),
             'camera_device': param('camera_device', str),
-            'backend': param('backend', str),
-            'image_format': param('image_format', str),
             'width': param('width', int),
             'height': param('height', int),
-            'fps': param('fps', int),
             'squares_x': param('squares_x', int),
             'squares_y': param('squares_y', int),
             'square_len': param('square_len', float),
@@ -90,8 +84,8 @@ def generate_launch_description():
         }],
     )
 
-    # Start qv4l2 after the node has restored settings and opened the stream.
-    # No on_exit=Shutdown(): closing the GUI must not kill calibration.
+    # Start qv4l2 after the node has restored settings.  It is for controls
+    # only; the camera publisher owns the image stream.
     qv4l2 = TimerAction(
         period=2.0,
         actions=[
@@ -105,9 +99,10 @@ def generate_launch_description():
 
     notice = LogInfo(
         msg=[
-            'qv4l2 opens ', LaunchConfiguration('camera_device'),
+            'Calibration subscribes to ', LaunchConfiguration('camera_topic'),
+            '. qv4l2 opens ', LaunchConfiguration('camera_device'),
             ' for controls only. Do NOT press Start capture (Ctrl+V); '
-            'that would compete with the calibration stream.',
+            'that would compete with the camera publisher.',
         ])
 
     return LaunchDescription(args + [notice, node, qv4l2])

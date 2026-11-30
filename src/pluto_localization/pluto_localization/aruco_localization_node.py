@@ -338,8 +338,6 @@ class ArucoLocalization(Node):
         self.declare_parameter('camera_topic', '/camera/image_raw')
         self.declare_parameter('frame_width', 1280)         # MUST match the calibration resolution
         self.declare_parameter('frame_height', 720)
-        self.declare_parameter('fps', 30)
-        self.declare_parameter('image_format', 'MJPG')
         self.declare_parameter('calibration_file', 'camera_calibration.npz')
         self.declare_parameter('camera_device', '/dev/video1')
         self.declare_parameter('camera_settings_file', 'camera_settings.yaml')
@@ -358,8 +356,6 @@ class ArucoLocalization(Node):
         )
         self.frame_w = int(self.get_parameter('frame_width').value)
         self.frame_h = int(self.get_parameter('frame_height').value)
-        self.fps = int(self.get_parameter('fps').value)
-        self.image_format = str(self.get_parameter('image_format').value).upper()
         self.camera_device = str(self.get_parameter('camera_device').value)
         self.camera_settings_file = str(self.get_parameter('camera_settings_file').value)
         self.restore_camera_settings = bool(
