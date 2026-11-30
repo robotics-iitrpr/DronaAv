@@ -62,31 +62,33 @@ src/pluto_trajectory_controller/
 | `drone_id` | `1` | Integer ID (`1..4`) namespacing `/dN_*` topics and services. |
 | `control_rate_hz` | `50.0` | Control loop frequency (`dt = 0.02 s`). |
 | `mass_kg` | `0.058` | Pluto 1.2 + ArUco marker mass (`kg`). |
-| `kp_pos` | `[1.0, 1.0, 1.8]` | Outer position P gains `[x, y, z]`. |
-| `ki_pos` | `[0.04, 0.04, 0.10]` | Outer position I gains `[x, y, z]` (`int_pos` clamped to `±0.6`). |
+| `kp_pos` | `[1.2, 1.2, 2.2]` | Outer position P gains `[x, y, z]`. |
+| `ki_pos` | `[0.05, 0.05, 0.12]` | Outer position I gains `[x, y, z]` (`int_pos` clamped to `±0.6`). |
 | `kp_vel` | `[2.0, 2.0, 4.0]` | Inner velocity P gains `[x, y, z]`. |
-| `ki_vel` | `[0.15, 0.15, 0.35]` | Inner velocity I gains `[x, y, z]` (`int_vel` clamped to `±1.2`). |
+| `ki_vel` | `[0.22, 0.22, 0.50]` | Inner velocity I gains `[x, y, z]` (`int_vel` clamped to `±1.2`). |
 | `kd_vel` | `[0.0, 0.0, 0.0]` | Inner velocity D gains `[x, y, z]` (`0` avoids amplifying vision velocity noise). |
 | `magis_rc_rate`, `magis_rc_expo` | `90`, `65` | MagisV2 `lookupPitchRollRC` parameters (`rc_curves.cpp`) inverted by `_angle_deg_to_rc_delta()`. Set `magis_rc_rate <= 0` to fall back to linear `rc_per_deg`. |
 | `rc_per_deg` | `5.0` | Linear fallback scaling when `magis_rc_rate <= 0`. |
 | `max_angle_deg` | `12.0` | Commanded roll/pitch tilt clamp (`deg`). |
-| `roll_trim_deg`, `pitch_trim_deg` | `0.0`, `-0.85` | Static physical trim (`deg`) added before RC expo inversion (`-0.85° ≈ -13 µs` at `1500` to cancel forward takeoff drift). |
-| `rc_hover` | `1760` | Direct-thrust hover baseline (`µs`) with `BARO_MODE` OFF. |
+| `roll_trim_deg`, `pitch_trim_deg` | `0.0`, `-0.50` | Static physical trim (`deg`) added before RC expo inversion. |
+| `rc_hover` | `1690` | Baseline direct-thrust hover PWM (`µs`) at `v_bat_ref` (`4.00 V`). |
+| `v_bat_ref`, `k_bat_hover` | `4.00`, `400.0` | Battery compensation (`µs/V`): `rc_hover_eff = clip(rc_hover - k_bat_hover * (bat_filt - v_bat_ref), rc_hover_min, rc_hover_max)`. |
+| `rc_hover_min`, `rc_hover_max`, `bat_lpf_alpha` | `1560`, `1850`, `0.05` | Safe clamp (`µs`) and LPF smoothing factor on `SensorMsg.battery`. |
 | `k_thrust` | `800.0` | Thrust-to-PWM slope (`µs/N`) around `m * g`. |
-| `max_throttle_delta` | `150` | Clamps `rc_throttle` to `rc_hover ± 150 µs`. |
+| `max_throttle_delta` | `150` | Clamps `rc_throttle` to `rc_hover_eff ± 150 µs`. |
 | `kp_yaw` | `4.0` | Yaw P gain (`µs/deg`). |
 | `hold_yaw_at_arm` | `true` | Holds heading measured at arming (ignores setpoint orientation). |
 | `yaw_deadband_deg`, `max_yaw_rc_delta` | `2.0`, `250` | Yaw deadband (`deg`) and RC clamp (`1500 ± 250 µs`). |
 | `roll_sign`, `yaw_rc_sign`, `yaw_sign` | `1.0`, `1.0`, `-1.0` | Matches MagisV2 conventions (`SensorMsg.yaw` increases clockwise, standard RC roll right `> 1500`). |
-| `max_vel_xy`, `max_vel_z` | `0.5`, `0.35` | Outer velocity setpoint limits (`m/s`). |
+| `max_vel_xy`, `max_vel_z` | `0.5`, `0.50` | Outer velocity setpoint limits (`m/s`). |
 | `rc_aux1`, `rc_aux2`, `rc_aux3` | `2000`, `1500`, `1000` | `AUX1=2000` disables `HEADFREE` & `MAG` (body-frame RPY), `AUX2=1500` keeps `DevMode`, `AUX3=1000` disables `BARO_MODE` (direct thrust). |
 | `rc_aux4_arm`, `rc_aux4_disarm` | `1500`, `1200` | Arm/disarm switch channel (`RxConfig.cpp`: `Mode_ARM = 1300..2100`, `Mode_ANGLE = 900..2100`). |
 | `require_sensors_to_arm` | `true` | Refuses arming unless both `/dN_odom` and `/dN_sensor_data` are fresh. |
 | `arm_warmup_sec` | `0.50` | Holds `rc_throttle = 1000` with `rc_aux4 = 1500` so MagisV2 satisfies `mincheck` and arms cleanly. |
 | `odom_timeout_sec`, `imu_timeout_sec` | `0.30`, `0.50` | Sensor staleness thresholds while armed. |
 | `setpoint_timeout_sec` | `1.00` | Zeroes `vel_d` while holding last `pos_d` if planner stops. |
-| `lost_throttle_offset` | `-20` | Blind hold throttle `rc_hover + lost_throttle_offset` on sensor loss. |
-| `enable_failsafe` | `false` | When `true`, sensor loss longer than `failsafe_land_delay_sec` (`1.00 s`) triggers firmware `LAND` (`command_type=2`, `rc_aux3=1500`) and disarms after `failsafe_land_timeout_sec` (`6.0 s`). When `false`, holds level at `rc_hover + lost_throttle_offset` and resumes automatically when data returns. |
+| `lost_throttle_offset` | `-60` | Blind hold throttle `rc_hover_eff + lost_throttle_offset` on sensor loss (strictly below hover so it eases down gently). |
+| `enable_failsafe` | `false` | When `true`, sensor loss longer than `failsafe_land_delay_sec` (`1.00 s`) triggers firmware `LAND` (`command_type=2`, `rc_aux3=1500`) and disarms after `failsafe_land_timeout_sec` (`6.0 s`). When `false`, holds level at `rc_hover_eff + lost_throttle_offset` and resumes automatically when data returns. |
 
 ---
 
@@ -98,7 +100,7 @@ src/pluto_trajectory_controller/
    - On arming, captures current position as initial `pos_d` and current heading as `yaw_d` (if `hold_yaw_at_arm=True`), then outputs `rc_throttle = 1000` for `arm_warmup_sec` (`0.50 s`) so MagisV2 enters `ARMED`.
 2. **Sensor-Loss Guard:**
    - Resets PID integrators immediately if odom (`> 0.30 s`) or IMU (`> 0.50 s`) drops out.
-   - Holds level `R=1500, P=1500, Y=1500` at `rc_hover + lost_throttle_offset` (`1740 µs`), or engages MagisV2 firmware `LAND` (`command_type=2`, `rc_aux3=1500`) if `enable_failsafe=True`.
+   - Holds level `R=1500, P=1500, Y=1500` at `rc_hover_eff + lost_throttle_offset` (`rc_hover_eff - 60 µs`), or engages MagisV2 firmware `LAND` (`command_type=2`, `rc_aux3=1500`) if `enable_failsafe=True`.
 3. **Cascaded Control + Thrust-Vectoring (`_compute_attitude_thrust`):**
    - World Position PI (`kp_pos`, `ki_pos`, capped by `max_vel_xy`/`max_vel_z`) + feedforward `vel_d` $\rightarrow$ World Velocity PI (`kp_vel`, `ki_vel`) $\rightarrow$ rotated by `yaw_world = yaw_sign * yaw_meas` into body yaw frame `(a_fwd, a_left)` $\rightarrow$ desired tilt `(\phi_d, \theta_d)` and thrust `T_d`.
 4. **MagisV2 RC Expo Inversion (`_angle_deg_to_rc_delta` & `_to_magis_rc`):**
