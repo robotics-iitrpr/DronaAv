@@ -1,8 +1,8 @@
 # `pluto_trajectory_controller`
 
-Offboard cascaded position–velocity trajectory controller ROS 2 package for **Pluto 1.2** quadcopters running **MagisV2** firmware (`ANGLE` mode with `BARO_MODE` **OFF**).
+Offboard cascaded position–velocity trajectory controller ROS 2 package for **Pluto 1.2** quadcopters running **MagisV2** firmware (`ANGLE` mode with `BARO_MODE` **OFF** and `HEADFREE_MODE` **OFF**).
 
-This node takes external localization (`Odometry`), raw onboard IMU yaw (`SensorMsg`), and trajectory setpoints (`Odometry`), computes 3D thrust-vectoring attitude and thrust commands, converts them to `1000–2000 µs` RC PWM values using MagisV2's firmware scaling, and publishes `custom_msgs/msg/PlutoMsg` to the official Pluto ROS 2 interface (`plutodrone`).
+This node takes external localization (`Odometry`), raw onboard IMU yaw (`SensorMsg`), and trajectory setpoints (`Odometry`), computes 3D thrust-vectoring attitude and thrust commands, compensates MagisV2's `lookupPitchRollRC` RC expo curve into `1000–2000 µs` PWM, and publishes `custom_msgs/msg/PlutoMsg` to `plutodrone`.
 
 ---
 
@@ -12,11 +12,15 @@ This node takes external localization (`Odometry`), raw onboard IMU yaw (`Sensor
 src/pluto_trajectory_controller/
 ├── launch/
 │   ├── controller.launch.py              # Launches trajectory_controller for a given drone_id
+│   ├── hover.launch.py                   # Launches trajectory_controller + hover_planner
+│   ├── move_x.launch.py                  # Launches trajectory_controller + move_x_planner
 │   └── circular_wave.launch.py           # Launches trajectory_controller + circular_wave_planner
 ├── pluto_trajectory_controller/
 │   ├── __init__.py
-│   ├── circular_wave_planner.py          # 3D circular sine-wave setpoint publisher
-│   └── trajectory_controller_node.py     # Main 50 Hz offboard controller node
+│   ├── trajectory_controller_node.py     # Main 50 Hz offboard cascaded controller node
+│   ├── hover_planner.py                  # Vertical climb & hover setpoint publisher
+│   ├── move_x_planner.py                 # Climb, hold, step +delta_x, and hold planner
+│   └── circular_wave_planner.py          # 3D circular sine-wave setpoint publisher
 ├── resource/
 │   └── pluto_trajectory_controller
 ├── package.xml
@@ -32,236 +36,172 @@ src/pluto_trajectory_controller/
 ### Subscribed Topics
 | Topic | Type | Description |
 |---|---|---|
-| `/dN_odom` | `nav_msgs/msg/Odometry` | Drone position `[x, y, z]` (`m`) and linear velocity `[vx, vy, vz]` (`m/s`) from external localization. Velocity is used directly from this topic. |
-| `/dN_sensor_data` | `custom_msgs/msg/SensorMsg` | Onboard telemetry from `PlutoServer`. Reads raw `yaw` (`0..359°`, relative to Magnetic North) and converts it to radians wrapped to $[-\pi, \pi]$. |
-| `/dN_trajectory_setpoint` | `nav_msgs/msg/Odometry` | Desired trajectory setpoint: target position `pose.pose.position` (`m`), feedforward velocity `twist.twist.linear` (`m/s`), and target yaw from `pose.pose.orientation`. |
+| `/dN_odom` | `nav_msgs/msg/Odometry` | Drone position `[x, y, z]` (`m`) and world linear velocity `[vx, vy, vz]` (`m/s`). Velocity is used directly from this topic. |
+| `/dN_sensor_data` | `custom_msgs/msg/SensorMsg` | Onboard telemetry from `PlutoServer`. Reads raw `yaw` (`0..359°`, clockwise from Magnetic North) and converts using `yaw_sign`. |
+| `/dN_trajectory_setpoint` | `nav_msgs/msg/Odometry` | Desired setpoint: position `pose.pose.position` (`m`), feedforward velocity `twist.twist.linear` (`m/s`), optional yaw (when `hold_yaw_at_arm:=false`). |
 | `/dN_arm` | `std_msgs/msg/Bool` | Topic interface to arm (`true`) or disarm (`false`) the controller. |
 
 ### Published Topics
 | Topic | Type | Description |
 |---|---|---|
-| `/dN_drone_command` | `custom_msgs/msg/PlutoMsg` | `50 Hz` RC PWM commands (`rc_roll`, `rc_pitch`, `rc_throttle`, `rc_yaw`, `rc_aux1..rc_aux4`, `pluto_index`) sent to `PlutoNode`. |
+| `/dN_drone_command` | `custom_msgs/msg/PlutoMsg` | `50 Hz` RC PWM (`rc_roll`, `rc_pitch`, `rc_throttle`, `rc_yaw`, `rc_aux1..rc_aux4`, `command_type`, `pluto_index`) sent to `PlutoNode`. |
+| `/dN_armed` | `std_msgs/msg/Bool` | Current controller armed state (`True`/`False`). |
+| `/dN_trajectory_path` | `nav_msgs/msg/Path` | Full planned trajectory preview published by planners for visualization. |
 
 ### Services
 | Service | Type | Description |
 |---|---|---|
-| `/dN_arm` | `std_srvs/srv/SetBool` | Service interface to arm (`data: true`) or disarm (`data: false`) the controller. |
+| `/dN_arm` | `std_srvs/srv/SetBool` | Service interface to arm (`data: true`) or disarm (`data: false`) the controller (`response.success` reflects actual armed state). |
 
 ---
 
-## 3. Parameters
+## 3. Parameters (`trajectory_controller`)
 
-| Parameter | Default | Units / Notes |
+| Parameter | Default | Notes |
 |---|---|---|
-| `drone_id` | `1` | Integer ID (`1..4`) used to namespace all `/dN_*` topics and services. |
-| `control_rate_hz` | `50.0` | Outer control loop frequency (`dt = 0.02 s`). |
-| `mass_kg` | `0.058` | Pluto 1.2 + marker mass (`kg`). |
-| `kp_pos` | `[2.0, 2.0, 3.2]` | Outer position P gains `[x, y, z]`. |
-| `ki_pos` | `[0.08, 0.08, 0.15]` | Outer position I gains `[x, y, z]` (integrator clamped to `±0.6`). |
-| `kp_vel` | `[3.2, 3.2, 4.5]` | Inner velocity P gains `[x, y, z]`. |
-| `ki_vel` | `[0.30, 0.30, 0.60]` | Inner velocity I gains `[x, y, z]` (integrator clamped to `±1.2`). |
-| `kd_vel` | `[0.02, 0.02, 0.04]` | Inner velocity D gains `[x, y, z]`. |
-| `rc_per_deg` | `5.0` | MagisV2 `ANGLE` mode scaling (`desiredAngle = 2 * rcCommand` deci-deg $\Rightarrow$ `0.2°/µs` $\Rightarrow$ `5.0 µs/deg`). |
-| `max_angle_deg` | `20.0` | Max tilt clamp matching MagisV2 `max_angle_inclination = 200` (`1400..1600 µs`). |
-| `rc_hover` | `1500` | Baseline hover throttle PWM (`µs`) when `BARO_MODE` is OFF. |
-| `k_thrust` | `550.0` | Thrust-to-PWM slope (`µs/N`) around hover `m * g`. |
-| `kp_yaw` | `4.0` | Proportional yaw gain (`µs/deg`) on heading error. |
-| `rc_aux1`, `rc_aux2`, `rc_aux3` | `1500` | Auxiliary channel values passed in `PlutoMsg`. |
-| `rc_aux4_arm`, `rc_aux4_disarm` | `1500`, `1200` | `rc_aux4` values used for armed vs. disarmed states. |
-| `odom_timeout_sec` | `0.30` | Max age of `/dN_odom` before sensor-loss failsafe triggers. |
-| `imu_timeout_sec` | `0.50` | Max age of `/dN_sensor_data` before sensor-loss failsafe triggers. |
-| `setpoint_timeout_sec` | `1.00` | Max age of `/dN_trajectory_setpoint` before zeroing `vel_d` to hold position. |
+| `drone_id` | `1` | Integer ID (`1..4`) namespacing `/dN_*` topics and services. |
+| `control_rate_hz` | `50.0` | Control loop frequency (`dt = 0.02 s`). |
+| `mass_kg` | `0.058` | Pluto 1.2 + ArUco marker mass (`kg`). |
+| `kp_pos` | `[1.2, 1.2, 2.2]` | Outer position P gains `[x, y, z]`. |
+| `ki_pos` | `[0.05, 0.05, 0.12]` | Outer position I gains `[x, y, z]` (`int_pos` clamped to `±0.6`). |
+| `kp_vel` | `[2.0, 2.0, 4.0]` | Inner velocity P gains `[x, y, z]`. |
+| `ki_vel` | `[0.22, 0.22, 0.50]` | Inner velocity I gains `[x, y, z]` (`int_vel` clamped to `±1.2`). |
+| `kd_vel` | `[0.0, 0.0, 0.0]` | Inner velocity D gains `[x, y, z]` (`0` avoids amplifying vision velocity noise). |
+| `magis_rc_rate`, `magis_rc_expo` | `90`, `65` | MagisV2 `lookupPitchRollRC` parameters (`rc_curves.cpp`) inverted by `_angle_deg_to_rc_delta()`. Set `magis_rc_rate <= 0` to fall back to linear `rc_per_deg`. |
+| `rc_per_deg` | `5.0` | Linear fallback scaling when `magis_rc_rate <= 0`. |
+| `max_angle_deg` | `12.0` | Commanded roll/pitch tilt clamp (`deg`). |
+| `roll_trim_deg`, `pitch_trim_deg` | `0.0`, `-0.50` | Static physical trim (`deg`) added before RC expo inversion. |
+| `rc_hover` | `1690` | Baseline direct-thrust hover PWM (`µs`) at `v_bat_ref` (`4.00 V`). |
+| `v_bat_ref`, `k_bat_hover` | `4.00`, `400.0` | Battery compensation (`µs/V`): `rc_hover_eff = clip(rc_hover - k_bat_hover * (bat_filt - v_bat_ref), rc_hover_min, rc_hover_max)`. |
+| `rc_hover_min`, `rc_hover_max`, `bat_lpf_alpha` | `1560`, `1850`, `0.05` | Safe clamp (`µs`) and LPF smoothing factor on `SensorMsg.battery`. |
+| `k_thrust` | `800.0` | Thrust-to-PWM slope (`µs/N`) around `m * g`. |
+| `max_throttle_delta` | `150` | Clamps `rc_throttle` to `rc_hover_eff ± 150 µs`. |
+| `kp_yaw` | `4.0` | Yaw P gain (`µs/deg`). |
+| `hold_yaw_at_arm` | `true` | Holds heading measured at arming (ignores setpoint orientation). |
+| `yaw_deadband_deg`, `max_yaw_rc_delta` | `2.0`, `250` | Yaw deadband (`deg`) and RC clamp (`1500 ± 250 µs`). |
+| `roll_sign`, `yaw_rc_sign`, `yaw_sign` | `1.0`, `1.0`, `-1.0` | Matches MagisV2 conventions (`SensorMsg.yaw` increases clockwise, standard RC roll right `> 1500`). |
+| `max_vel_xy`, `max_vel_z` | `0.5`, `0.50` | Outer velocity setpoint limits (`m/s`). |
+| `rc_aux1`, `rc_aux2`, `rc_aux3` | `2000`, `1500`, `1000` | `AUX1=2000` disables `HEADFREE` & `MAG` (body-frame RPY), `AUX2=1500` keeps `DevMode`, `AUX3=1000` disables `BARO_MODE` (direct thrust). |
+| `rc_aux4_arm`, `rc_aux4_disarm` | `1500`, `1200` | Arm/disarm switch channel (`RxConfig.cpp`: `Mode_ARM = 1300..2100`, `Mode_ANGLE = 900..2100`). |
+| `require_sensors_to_arm` | `true` | Refuses arming unless both `/dN_odom` and `/dN_sensor_data` are fresh. |
+| `arm_warmup_sec` | `0.50` | Holds `rc_throttle = 1000` with `rc_aux4 = 1500` so MagisV2 satisfies `mincheck` and arms cleanly. |
+| `odom_timeout_sec`, `imu_timeout_sec` | `0.30`, `0.50` | Sensor staleness thresholds while armed. |
+| `setpoint_timeout_sec` | `1.00` | Zeroes `vel_d` while holding last `pos_d` if planner stops. |
+| `lost_throttle_offset` | `-60` | Blind hold throttle `rc_hover_eff + lost_throttle_offset` on sensor loss (strictly below hover so it eases down gently). |
+| `enable_failsafe` | `false` | When `true`, sensor loss longer than `failsafe_land_delay_sec` (`1.00 s`) triggers firmware `LAND` (`command_type=2`, `rc_aux3=1500`) and disarms after `failsafe_land_timeout_sec` (`6.0 s`). When `false`, holds level at `rc_hover_eff + lost_throttle_offset` and resumes automatically when data returns. |
 
 ---
 
-## 4. How the Control Logic Works
+## 4. Control Logic & Firmware Mapping
 
-### A. State Machine (`_control_loop` at 50 Hz)
-1. **Disarmed Idle (`is_armed == False`)**:
-   * The node starts disarmed and publishes safe idle `PlutoMsg` commands every `20 ms`:
-     `rc_roll = 1500`, `rc_pitch = 1500`, `rc_throttle = 1000`, `rc_yaw = 1500`, `rc_aux4 = 1200`.
-2. **Arming (`/dN_arm` $\rightarrow$ `True`)**:
-   * Resets all PID integrators (`int_pos`, `int_vel`, `prev_err_vel`).
-   * If `/dN_odom` has already been received, captures the current position as the initial `pos_d` (with `vel_d = [0, 0, 0]`) so the drone holds position until setpoints arrive.
-   * Sets `is_armed = True` (`rc_aux4 = 1500`).
-3. **Sensor Loss Guard (while armed)**:
-   * If `/dN_odom` (`> 0.30 s`) or `/dN_sensor_data` (`> 0.50 s`) is missing or stale:
-     * Resets PID integrators to prevent windup.
-     * Commands level hover (`1500, 1500, rc_hover, 1500`) for the first `0.5 s` of loss, then steps throttle down to `rc_hover - 60` for a gentle descent.
-4. **Setpoint Timeout Guard (while armed)**:
-   * If `/dN_trajectory_setpoint` is older than `1.00 s`, `vel_d` is zeroed while keeping the last `pos_d`.
-5. **Clean Shutdown / Disarm**:
-   * On disarm or `Ctrl+C` (while `rclpy.ok()`), publishes `rc_throttle = 1000, rc_aux4 = 1200` to disarm the drone.
-
-### B. Cascaded Math & 3D Thrust-Vectoring Inversion (`_compute_attitude_thrust`)
-1. **Outer Position PI + Feedforward Velocity (World Frame)**:
-   $$\mathbf{e}_p = \mathbf{p}_d - \mathbf{p}_{\text{meas}}, \qquad \mathbf{I}_p = \mathrm{clip}(\mathbf{I}_p + \mathbf{e}_p \Delta t,\, -0.6,\, 0.6)$$
-   $$\mathbf{v}_{\text{cmd}} = \mathbf{v}_d + \mathbf{K}_{p,\text{pos}} \odot \mathbf{e}_p + \mathbf{K}_{i,\text{pos}} \odot \mathbf{I}_p$$
-2. **Inner Velocity PID $\rightarrow$ Global Acceleration**:
-   $$\mathbf{e}_v = \mathbf{v}_{\text{cmd}} - \mathbf{v}_{\text{meas}}, \qquad \mathbf{I}_v = \mathrm{clip}(\mathbf{I}_v + \mathbf{e}_v \Delta t,\, -1.2,\, 1.2)$$
-   $$\mathbf{a} = \mathbf{K}_{p,\text{vel}} \odot \mathbf{e}_v + \mathbf{K}_{i,\text{vel}} \odot \mathbf{I}_v + \mathbf{K}_{d,\text{vel}} \odot \frac{\mathbf{e}_v - \mathbf{e}_{v,\text{prev}}}{\Delta t}$$
-3. **Yaw Rotation (World $\rightarrow$ Yaw-Aligned Frame)**:
-   Using raw Magnetic-North yaw $\psi$ from `/dN_sensor_data` and singularity guard $a_{z,\text{eff}} = \max(a_z, -0.8g)$:
-   $$a_{\text{fwd}} = a_x \cos\psi + a_y \sin\psi, \qquad a_{\text{left}} = -a_x \sin\psi + a_y \cos\psi$$
-4. **Nonlinear 3D Thrust-Vectoring Inversion**:
-   $$D = \sqrt{a_{\text{fwd}}^2 + a_{\text{left}}^2 + (a_{z,\text{eff}} + g)^2}$$
-   $$\theta_d = \arcsin\!\left(\mathrm{clip}\!\left(\frac{a_{\text{fwd}}}{D}, -1, 1\right)\right), \qquad \phi_d = \arctan2(-a_{\text{left}},\, a_{z,\text{eff}} + g), \qquad T_d = m D$$
-
-### C. MagisV2 RC PWM Conversion (`_to_magis_rc`)
-* Clamps $\phi_d, \theta_d$ to `±max_angle_deg` (`±20.0°`) and converts to `1000–2000 µs`:
-  * `rc_roll = 1500 - phi_deg * 5.0`
-  * `rc_pitch = 1500 + theta_deg * 5.0`
-  * `rc_throttle = rc_hover + k_thrust * (thrust_d - m * g)`
-  * `rc_yaw = 1500 - kp_yaw * wrap_deg(yaw_d - yaw_meas)`
+1. **Idle & Safe Arming (`_set_armed`, `_control_loop`):**
+   - Starts disarmed (`1500, 1500, 1000, 1500, aux4=1200`).
+   - Refuses to arm if `require_sensors_to_arm` is `true` and either `/dN_odom` or `/dN_sensor_data` is stale/missing.
+   - On arming, captures current position as initial `pos_d` and current heading as `yaw_d` (if `hold_yaw_at_arm=True`), then outputs `rc_throttle = 1000` for `arm_warmup_sec` (`0.50 s`) so MagisV2 enters `ARMED`.
+2. **Sensor-Loss Guard:**
+   - Resets PID integrators immediately if odom (`> 0.30 s`) or IMU (`> 0.50 s`) drops out.
+   - Holds level `R=1500, P=1500, Y=1500` at `rc_hover_eff + lost_throttle_offset` (`rc_hover_eff - 60 µs`), or engages MagisV2 firmware `LAND` (`command_type=2`, `rc_aux3=1500`) if `enable_failsafe=True`.
+3. **Cascaded Control + Thrust-Vectoring (`_compute_attitude_thrust`):**
+   - World Position PI (`kp_pos`, `ki_pos`, capped by `max_vel_xy`/`max_vel_z`) + feedforward `vel_d` $\rightarrow$ World Velocity PI (`kp_vel`, `ki_vel`) $\rightarrow$ rotated by `yaw_world = yaw_sign * yaw_meas` into body yaw frame `(a_fwd, a_left)` $\rightarrow$ desired tilt `(\phi_d, \theta_d)` and thrust `T_d`.
+4. **MagisV2 RC Expo Inversion (`_angle_deg_to_rc_delta` & `_to_magis_rc`):**
+   - Adds static trim (`roll_trim_deg`, `pitch_trim_deg`), clamps to `±max_angle_deg` (`±12°`), and piecewise-linearly inverts MagisV2's `lookupPitchRollRC` curve (`rcRate8=90`, `rcExpo8=65` by default) so commanded degrees match MagisV2's `desiredAngle = 2 * rcCommand`.
 
 ---
 
-## 5. How to Build and Use
+## 5. Planners & Launch Files
 
-### 1. Build the Workspace
-```bash
-cd <path-to-DronaAv>
-source /opt/ros/<ros_distro>/setup.bash
-colcon build --packages-up-to plutodrone plutoserver pluto_trajectory_controller
-source install/setup.bash
-```
+- **Hover test (`hover.launch.py`):** climbs smoothly to `z_hover` (default `0.80 m`) and holds current XY.
+  ```bash
+  ros2 launch pluto_trajectory_controller hover.launch.py drone_id:=1 z_hover:=0.40
+  ```
+- **`+X` step test (`move_x.launch.py`):** climbs to `z_hover`, hovers, steps `delta_x` (`0.40 m` default) along `+X`, and holds.
+  ```bash
+  ros2 launch pluto_trajectory_controller move_x.launch.py drone_id:=1 delta_x:=0.40 z_hover:=0.40
+  ```
+- **3D Circular wave (`circular_wave.launch.py`):** climbs to `z_center`, transits to orbit radius, and flies a 3D circular sine wave (`wave_amp:=0.0` for flat circle).
+  ```bash
+  ros2 launch pluto_trajectory_controller circular_wave.launch.py \
+    drone_id:=1 radius:=0.45 z_center:=0.80 wave_amp:=0.15 omega:=0.65
+  ```
+- **Controller only (`controller.launch.py`):** runs just `trajectory_controller` if using an external planner on `/dN_trajectory_setpoint`.
 
-### 2. Start the Pluto Hardware Bridge & Telemetry Server
-Make sure your drone is connected on Wi-Fi (with `BARO_MODE` OFF and `ANGLE` mode enabled in MagisV2), and do **not** run `keyHandling` at the same time (to avoid conflicting publishers on `/dN_drone_command`):
-```bash
-# Terminal 1: Drone bridge
-cd <path-to-DronaAv> && source install/setup.bash
-ros2 run plutodrone plutonode --ros-args -p drone_id:=1 -p ip_address:=192.168.1.143
-
-# Terminal 2: Telemetry server (publishes /d1_sensor_data)
-cd <path-to-DronaAv> && source install/setup.bash
-ros2 run plutoserver plutoserver --ros-args -p drone_id:=1
-```
-
-### 3. Launch the Trajectory Controller
-```bash
-# Terminal 3: Trajectory controller for drone 1
-cd <path-to-DronaAv> && source install/setup.bash
-ros2 launch pluto_trajectory_controller controller.launch.py drone_id:=1
-```
-*(You can override parameters such as hover throttle at launch, e.g., `ros2 run pluto_trajectory_controller trajectory_controller --ros-args -p drone_id:=1 -p rc_hover:=1520`.)*
-
-### 4. Circular Wave Trajectory Planner (`circular_wave_planner`)
-`circular_wave_planner` publishes `nav_msgs/msg/Odometry` setpoints to `/dN_trajectory_setpoint` at `50 Hz`:
-* **Stage 1 (`0..t_lift`)**: Smooth cosine vertical climb from spawn height to `z_center`.
-* **Stage 2 (`t_lift..t_lift+t_transit`)**: Smooth cosine horizontal transit to orbit entry `(center_x + radius, center_y, z_center)`.
-* **Stage 3 (`> t_lift+t_transit`)**: Cosine-ramped 3D circular sine-wave orbit (`radius`, `omega`, `wave_amp`, `waves_per_lap`). Set `wave_amp:=0.0` for a flat circle.
-* By default (`wait_for_arm:=True`, `start_at_current_pos:=True`), it locks the drone's initial `/dN_odom` position and waits until `/dN_arm` (or `/dN_armed`) becomes `True` before starting `t = 0`.
-
-Launch both controller + planner together:
-```bash
-ros2 launch pluto_trajectory_controller circular_wave.launch.py \
-  drone_id:=1 radius:=0.45 z_center:=1.0 wave_amp:=0.15 omega:=0.65
-```
+*(All planners lock the starting `/dN_odom` position and wait until `/dN_arm` / `/dN_armed` becomes `True`.)*
 
 ---
 
-## 7. Localization Node Setup Requirements (for `/dN_odom`)
+## 6. Full Procedure to Run Tests on Other PCs
 
-For `pluto_trajectory_controller` and `circular_wave_planner` to track cleanly, configure your localization node (e.g., overhead ArUco tracker) as follows:
-
-1. **Topic, ID Mapping & Rate**:
-   * Publish `nav_msgs/msg/Odometry` on `/d{drone_id}_odom` (e.g. `/d1_odom`) at **`30–50 Hz`**.
-   * Map your ArUco marker IDs (often `0..3`) explicitly to `drone_id` (`1..4`).
-   * Populate `header.stamp = self.get_clock().now().to_msg()` and `header.frame_id = 'world'`.
-2. **Fields & Velocity Low-Pass Filter (LPF)**:
-   * `pose.pose.position.{x, y, z}` in **meters** (world ENU frame, `+Z` up, `z = 0` at floor).
-   * `twist.twist.linear.{x, y, z}` in **m/s** in the **world frame**. Because `trajectory_controller` uses this velocity directly (no internal differentiation/filter), differentiate using actual frame `dt`, clip spikes (e.g. `±3.0 m/s`), and apply an exponential LPF (`alpha ≈ 0.15–0.25`):
-     `vel_filt = alpha * vel_raw + (1.0 - alpha) * vel_filt`
-     to prevent camera pixel jitter from shaking the motors via `kp_vel`/`kd_vel`.
-3. **Coordinate Frame Alignment (Critical)**:
-   * `trajectory_controller` rotates world acceleration `[ax, ay]` using raw Magnetic-North `yaw` from `/dN_sensor_data`.
-   * Align your camera/world **`+X` axis with Magnetic North** (`+Y` pointing West, `+Z` up, right-handed ENU).
-   * **Bench check**: Hold the drone facing Magnetic North (`SensorMsg.yaw ≈ 0°`) and move it forward (`+X`), left (`+Y`), and up (`+Z`); verify with `ros2 topic echo /d1_odom` that both `position` and `linear` velocity are positive in those directions.
-4. **PnP Flip Rejection & Tag-Loss Failsafe**:
-   * With `SOLVEPNP_IPPE_SQUARE`, use `cv2.solvePnPGeneric` and pick the upright solution (`R_cam[2, 2] < 0`, marker normal facing the overhead camera), rejecting wild single-frame jumps (`> 0.4 m`/frame).
-   * If a marker is lost for `> 0.15–0.20 s`, **stop publishing `/dN_odom`** instead of republishing a frozen pose, so `trajectory_controller`'s `0.30 s` watchdog triggers safe hover/descent.
-5. **Networking**:
-   * Running localization and the controller on the **same laptop** is recommended (zero Wi-Fi DDS overhead). If run on separate laptops, keep both on the same LAN/Wi-Fi with the same `ROS_DOMAIN_ID`.
-
----
-
-## 8. Fresh Device Setup & Testing from GitHub
-
-If you are on a brand-new Ubuntu + ROS 2 machine with only GitHub access:
-
+### 1. First-time workspace setup on the new PC
 ```bash
-# 1. Clone repo and checkout controller_node
 git clone https://github.com/robotics-iitrpr/DronaAv.git ~/DronaAv
 cd ~/DronaAv
 git checkout controller_node
 
-# 2. Install Python dependencies (if not already present)
-pip install numpy  # or sudo apt install python3-numpy
+# Python dependencies (OpenCV >= 4.7 with aruco is needed by pluto_localization)
+pip install "opencv-contrib-python>=4.7" numpy pyyaml
 
-# 3. Build custom_msgs, plutodrone, plutoserver, and pluto_trajectory_controller
+# Build all required packages
 source /opt/ros/<ros_distro>/setup.bash
-colcon build --packages-up-to plutodrone plutoserver pluto_trajectory_controller
+colcon build --packages-up-to plutodrone plutoserver pluto_localization pluto_trajectory_controller
 source install/setup.bash
 ```
 
-Then connect to the drone's Wi-Fi (`192.168.4.1` for AP mode, or its router IP) and run in 4 terminals (all sourced with `cd ~/DronaAv && source install/setup.bash`):
-1. **Localization**: Start your localization node publishing `/d1_odom`.
-2. **Pluto Server & Bridge**:
+*(If already cloned, pull updates and rebuild:)*
+```bash
+cd ~/DronaAv
+git pull
+colcon build --packages-up-to plutodrone plutoserver pluto_localization pluto_trajectory_controller
+source install/setup.bash
+```
+
+### 2. Multi-PC networking & camera check
+- **Recommended:** run all nodes on a **single PC** connected to the overhead camera and the drone's Wi-Fi (`192.168.4.1` in AP mode or its LAN IP).
+- **If splitting localization and control across 2 PCs:**
+  - Connect both PCs to the same network, export the exact same `ROS_DOMAIN_ID` (e.g. `export ROS_DOMAIN_ID=42`) in every terminal, and sync system clocks (`chrony`/NTP).
+- Ensure [`camera_calibration.npz`](../../camera_calibration.npz) and [`camera_settings.yaml`](../../camera_settings.yaml) are calibrated for the attached camera (keep your local NPZ untouched by Git with `git update-index --skip-worktree camera_calibration.npz`).
+- Do **not** run `keyHandling` concurrently with `pluto_trajectory_controller` (only one node may publish to `/dN_drone_command`).
+
+### 3. Pre-flight check
+1. Use a freshly charged 1S battery (`~4.15–4.20 V`; avoid flying below `3.75 V`, which causes Z sag).
+2. Connect the laptop to Pluto Wi-Fi and verify ping to the drone IP.
+3. Verify Magnetic North alignment (`north_angle_deg` in `aruco_localization.launch.py`) so world `+X` matches `SensorMsg.yaw = 0°`.
+
+### 4. Launch sequence (5 terminals, each inside `cd ~/DronaAv && source install/setup.bash`)
+1. **Terminal 1 — Bridge:**
    ```bash
-   ros2 run plutoserver plutoserver --ros-args -p drone_id:=1
-   # In another terminal:
    ros2 run plutodrone plutonode --ros-args -p drone_id:=1 -p ip_address:=192.168.4.1
    ```
-3. **Controller + Circular Wave Planner**:
+2. **Terminal 2 — Telemetry:**
    ```bash
-   ros2 launch pluto_trajectory_controller circular_wave.launch.py drone_id:=1
+   ros2 run plutoserver plutoserver --ros-args -p drone_id:=1
    ```
-4. **Verify & Arm**:
+3. **Terminal 3 — Localization:**
    ```bash
-   ros2 topic info /d1_drone_command -v   # Confirm 1 pub, 1 sub
-   ros2 service call /d1_arm std_srvs/srv/SetBool "{data: true}"
-   # Disarm / emergency stop:
-   ros2 service call /d1_arm std_srvs/srv/SetBool "{data: false}"
+   ros2 launch pluto_localization aruco_localization.launch.py \
+     drone_id:=1 marker_id:=0 camera_index:=2 camera_device:=/dev/video2 north_angle_deg:=0.0
+   ```
+   - Place the drone flat at home `(0, 0, 0)`, press `P`, then move to 4–6 spots across the floor pressing `P` at each until `Floor OK` appears and `/d1_odom` publishes steadily (`~20–30 Hz`).
+4. **Terminal 4 — Controller + Planner:**
+   ```bash
+   ros2 launch pluto_trajectory_controller hover.launch.py drone_id:=1 z_hover:=0.40
+   ```
+5. **Terminal 5 — Flight Logger:**
+   ```bash
+   python3 hover_logger.py --drone 1 --out test_run.csv
    ```
 
+### 5. Arm, fly, disarm & analyze
+- **Arm:** press `A` in the `ArUco localization` window (or run `ros2 service call /d1_arm std_srvs/srv/SetBool "{data: true}"`).
+- **Disarm / Emergency Stop:** press `K` or `Space` in the camera window (or `ros2 service call /d1_arm std_srvs/srv/SetBool "{data: false}"`).
+- **Analyze CSV:** press `Ctrl+C` in Terminal 5, then run:
+  ```bash
+  python3 analyze_hover.py test_run.csv --skip-after-arm 2.0
+  ```
+  *(Useful flags: `--no-plot` without GUI, `--start <t0> --end <t1>` for multi-run files.)*
 
 ---
 
-## 6. Modularity & Full GCS Integration
+## 7. Modularity & Full GCS Integration
 
-### Modularity
-* **Per-drone isolation (`drone_id`)**: Every instance is parameterized by `drone_id` (`1..4`), which namespaces all topics and services (`/dN_odom`, `/dN_sensor_data`, `/dN_trajectory_setpoint`, `/dN_arm`, `/dN_drone_command`). Scaling from 1 to $N$ drones requires launching $N$ instances with different `drone_id` values—no code changes are needed.
-* **Swappable localization & planners**: The node only depends on `nav_msgs/msg/Odometry` for `/dN_odom` and `/dN_trajectory_setpoint`, so any localization source (ArUco, WhyCon, Vicon, Gazebo) or trajectory planner (single-drone or swarm) can be plugged in independently.
-* **Hardware abstraction**: Outputs `custom_msgs/msg/PlutoMsg` to `/dN_drone_command`, leaving Wi-Fi/TCP/MSP transport to `PlutoNode`.
-
-### Integrating into the Whole GCS
-This package plugs directly into the existing `plutodrone`, `plutoserver`, and `ground_control` (`TopicWebSocketBridge`) stack:
-
-```text
-  [Overhead Camera / Localizer] ────────> /d{1..4}_odom
-                                                │
-  [Swarm Trajectory Planner] ───────────> /d{1..4}_trajectory_setpoint
-                                                │
-  [PlutoServer] ────────────────────────> /d{1..4}_sensor_data (yaw, battery, alt)
-                                                │
-                                                ▼
-                                  [pluto_trajectory_controller] (x4)
-                                                │
-                                                ▼
-                                         /d{1..4}_drone_command
-                                                │
-                                                ▼
-                                           [PlutoNode] (x4) ──> Wi-Fi TCP:23 ──> Drones 1..4
-
-  [Web / GUI GCS] <══ WebSocket (:8765) ══> [ground_control / TopicWebSocketBridge]
-     (Monitors /dN_odom, /dN_sensor_data, /dN_drone_command; publishes /dN_arm)
-```
-
-1. **Multi-drone launch**: Launch one `trajectory_controller` per drone alongside `plutodrone.launch.py` (with each drone's IP) and `plutoserver.launch.py`.
-2. **Web / UI GCS via `TopicWebSocketBridge`** (`src/ground_control/ground_control/websocket_server.py`):
-   * `TopicWebSocketBridge` automatically discovers `/dN_odom`, `/dN_sensor_data`, `/dN_trajectory_setpoint`, and `/dN_drone_command` and streams them over WebSocket (`port:=8765`).
-   * Because `/dN_arm` is exposed as a `std_msgs/msg/Bool` topic in addition to a service, pass `publish_allowlist:="/d1_arm,/d2_arm,/d3_arm,/d4_arm"` to `TopicWebSocketBridge` so the GCS UI can arm/disarm individual drones or trigger an emergency kill-all over WebSocket.
-3. **Avoid publisher conflicts**: Do not run `keyHandling` concurrently with `pluto_trajectory_controller`, as both publish to `/dN_drone_command`.
-4. **GCS health & safety supervision**: Monitor `battery` and `rssi` from `/dN_sensor_data` and positions from `/dN_odom` in the GCS to command landing setpoints or publish `False` to `/dN_arm` on low battery or safety violations.
-
+- **Per-drone isolation (`drone_id`):** Parameterizing `drone_id` (`1..4`) namespaces all topics and services cleanly for multi-drone swarms (`plutodrone.launch.py`, `plutoserver.launch.py`, plus one localizer/controller pair per drone).
+- **Web / UI GCS via `TopicWebSocketBridge`:** Pass `publish_allowlist:="/d1_arm,/d2_arm,/d3_arm,/d4_arm"` so the GCS UI can monitor telemetry/odom and arm/disarm safely.

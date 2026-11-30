@@ -1,5 +1,9 @@
+import os
+
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -31,9 +35,17 @@ def generate_launch_description():
         }],
     )
 
+    logger_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(os.path.join(
+            get_package_share_directory('pluto_trajectory_controller'),
+            'launch', 'test_logger.launch.py')),
+        launch_arguments={'drone_id': LaunchConfiguration('drone_id')}.items(),
+    )
+
     return LaunchDescription([
         drone_id_arg,
         z_hover_arg,
         controller_node,
         planner_node,
+        logger_launch,
     ])
