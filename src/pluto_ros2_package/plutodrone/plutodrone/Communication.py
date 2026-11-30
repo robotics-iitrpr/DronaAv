@@ -1,6 +1,7 @@
-from plutodrone.Protocol import Protocol
-from plutodrone.Common import *
-import struct
+import socket
+from typing import Any
+
+from plutodrone.Common import readSock
 
 IDLE = 0
 HEADER_START = 1
@@ -10,71 +11,76 @@ HEADER_SIZE = 4
 HEADER_CMD = 5
 HEADER_ERR = 6
 
-pro = Protocol()
 
+class Communication:
+    """Per-instance MultiWii Serial Protocol (MSP v1) byte-stream frame decoder."""
 
-indx = 0
-len = 0
-checksum = 0
-command = 0
-payload_size = 0
-input_buffer = []
-socketSyckLock = 0
-socketOpStarted = 0
-checksumIndex = 0
-recbuf = []
+    def __init__(self, protocol: Any, sock: socket.socket) -> None:
+        self.protocol = protocol
+        self.sock = sock
+        self.c_state = IDLE
+        self.err_rcvd = False
+        self.checksum = 0
+        self.offset = 0
+        self.data_size = 0
+        self.cmd = 0
 
-c_state = IDLE
-err_rcvd = False
-offset = 0
-dataSize = 0
-i = 0
+    def reset_parser(self) -> None:
+        self.c_state = IDLE
+        self.err_rcvd = False
+        self.checksum = 0
+        self.offset = 0
+        self.data_size = 0
+        self.cmd = 0
 
-
-#Reading the decoding the MSP packets received            
-def readFrame():
-    global c_state, recbuf, checksum, offset, dataSize, err_rcvd, cmd
-    c = readSock(1)
-    c = struct.pack('B', c)
-    if c_state == IDLE:
-        c_state = HEADER_START if c == b'$' else IDLE
-    elif c_state == HEADER_START:
-        c_state = HEADER_M if c == b'M' else IDLE
-    elif c_state == HEADER_M:
-        if c == b'>':
-            c_state = HEADER_ARROW
-        elif c == b'!':
-            c_state = HEADER_ERR
-        else:
-            c_state = IDLE
-    elif c_state == HEADER_ARROW or c_state == HEADER_ERR:
-        err_rcvd = (c_state == HEADER_ERR)
-        dataSize = (ord(c) & 0xFF)
-        offset = 0
-        if checksum is None:
-            checksum = 0
-        checksum = 0
-        checksum ^= (ord(c) & 0xFF)
-        c_state = HEADER_SIZE
-    elif c_state == HEADER_SIZE:
-        if checksum is None:
-            checksum=0
-        cmd = (ord(c) & 0xFF)
-        checksum ^= (ord(c) & 0xFF)
-        c_state = HEADER_CMD
-    elif c_state == HEADER_CMD and offset < dataSize:
-        checksum ^= (ord(c) & 0xFF)
-        if offset is None:
-            offset = 0
-        pro.inputBuffer[offset] = (ord(c) & 0xFF)
-        offset+=1
-    elif c_state == HEADER_CMD and offset >= dataSize:
-        if (checksum & 0xFF) == (ord(c) & 0xFF):
-            if err_rcvd:
-                pass
+    def feed_byte(self, byte_val: int) -> bool:
+        """Feed one unsigned byte into the MSP state machine; returns True on valid frame."""
+        c = byte_val & 0xFF
+        if self.c_state == IDLE:
+            self.c_state = HEADER_START if c == ord('$') else IDLE
+        elif self.c_state == HEADER_START:
+            self.c_state = HEADER_M if c == ord('M') else IDLE
+        elif self.c_state == HEADER_M:
+            if c == ord('>'):
+                self.c_state = HEADER_ARROW
+            elif c == ord('!'):
+                self.c_state = HEADER_ERR
             else:
-                pro.bufferIndex = 0
-                pro.evaluateCommand(cmd)
-        else:
-            pass
-        c_state = IDLE
+                self.reset_parser()
+        elif self.c_state in (HEADER_ARROW, HEADER_ERR):
+            self.err_rcvd = (self.c_state == HEADER_ERR)
+            self.data_size = c
+            self.offset = 0
+            self.checksum = c
+            self.c_state = HEADER_SIZE
+        elif self.c_state == HEADER_SIZE:
+            self.cmd = c
+            self.checksum ^= c
+            self.c_state = HEADER_CMD
+        elif self.c_state == HEADER_CMD:
+            if self.offset < self.data_size:
+                self.checksum ^= c
+                if self.offset < len(self.protocol.inputBuffer):
+                    self.protocol.inputBuffer[self.offset] = c
+                self.offset += 1
+            else:
+                valid = (self.checksum & 0xFF) == c and not self.err_rcvd
+                cmd = self.cmd
+                size = self.data_size
+                self.reset_parser()
+                if valid:
+                    self.protocol.bufferIndex = 0
+                    self.protocol.evaluateCommand(cmd, size)
+                    return True
+        return False
+
+    def readFrame(self) -> bool:
+        """Read available bytes from the Pluto TCP socket and decode MSP frames."""
+        data = readSock(self.sock, 64)
+        if not data:
+            return False
+        decoded_any = False
+        for byte_val in data:
+            if self.feed_byte(byte_val):
+                decoded_any = True
+        return decoded_any

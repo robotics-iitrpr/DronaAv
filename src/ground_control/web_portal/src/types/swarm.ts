@@ -290,6 +290,8 @@ export interface DroneLiveSnapshot {
   armed: boolean | null;
   position: Vec3 | null;
   velocity: Vec3 | null;
+  rollDeg?: number | null;
+  pitchDeg?: number | null;
   yawDeg: number | null;
   targetPosition: Vec3 | null;
   targetYawDeg: number | null;
@@ -377,6 +379,7 @@ export interface FormationParams {
   dSafe: number;
   ceilingHeight: number;
   cameraHfovDeg: number;
+  cameraAspectRatio?: number;
   geofenceHalfX: number;
   geofenceHalfY: number;
   geofenceMaxZ: number;
@@ -460,6 +463,7 @@ export interface FlightSampleRow {
   batteryV: number | null;
   minSepM: number | null;
   locOk: number;
+  preflightOverride?: number;
 }
 
 export interface PostFlightSummary {

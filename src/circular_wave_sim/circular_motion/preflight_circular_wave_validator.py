@@ -64,6 +64,11 @@ class UnifiedSwarmPreFlightValidator:
         land_v_max: float = 0.35,
         ceiling_height: float = 3.05,
         camera_hfov_deg: float = 80.0,
+        camera_aspect_ratio: float = 4.0 / 3.0,
+        fov_margin: float = 0.10,
+        geofence_half_x: float = 2.00,
+        geofence_half_y: float = 2.00,
+        geofence_max_z: float = 2.50,
         reconfig_xy_duration: float = 2.80,
     ) -> None:
         self.num_drones = max(2, int(num_drones))
@@ -82,7 +87,24 @@ class UnifiedSwarmPreFlightValidator:
         self.land_v_max = float(land_v_max)
         self.ceiling_height = float(ceiling_height)
         self.camera_hfov_deg = float(camera_hfov_deg)
+        self.camera_aspect_ratio = max(0.5, float(camera_aspect_ratio))
+        self.fov_margin = max(0.0, float(fov_margin))
+        self.geofence_half_x = float(geofence_half_x)
+        self.geofence_half_y = float(geofence_half_y)
+        self.geofence_max_z = float(geofence_max_z)
         self.reconfig_xy_duration = float(reconfig_xy_duration)
+
+    def compute_rectangular_fov_bounds(self, n_active: int) -> Tuple[float, float, float]:
+        """Return (usable_half_x_m, usable_half_y_m, vfov_deg) at wave crest z_base + |A|."""
+        z_crest = self.z_base + self.amplitude
+        clearance = max(0.0, self.ceiling_height - z_crest)
+        tan_h = math.tan(math.radians(self.camera_hfov_deg * 0.5))
+        tan_v = tan_h / self.camera_aspect_ratio
+        vfov_deg = 2.0 * math.degrees(math.atan(tan_v))
+        dual_x_bonus = 0.30 if n_active >= 5 else 0.0
+        usable_x = max(0.0, clearance * tan_h + dual_x_bonus - self.fov_margin)
+        usable_y = max(0.0, clearance * tan_v - self.fov_margin)
+        return usable_x, usable_y, vfov_deg
 
     def radius_for_count(self, n_active: int) -> float:
         return compute_target_radius(
@@ -400,19 +422,15 @@ class UnifiedSwarmPreFlightValidator:
         else:
             counts_to_check = list(range(self.num_drones, 1, -1))
 
-        r_max_fov = compute_max_camera_fov_radius(
-            ceiling_height=self.ceiling_height,
-            z_base=self.z_base,
-            amplitude=self.amplitude,
-            camera_hfov_deg=self.camera_hfov_deg,
-            margin=0.20,
-        )
+        fov_hx, fov_hy, vfov_deg = self.compute_rectangular_fov_bounds(self.num_drones)
+        r_max_fov = min(fov_hx, fov_hy)
 
         print('\n================ UNIFIED SELF-HEALING PRE-FLIGHT VALIDATION ================')
         print(
             f'Envelope : z_base={self.z_base:.2f} m | A={self.amplitude:.2f} m | '
             f'T_rot={self.t_rot:.1f} s | T_wave={self.t_wave:.1f} s | '
-            f'10ft Cam Half-Span={r_max_fov:.3f} m (HFOV={self.camera_hfov_deg:.0f} deg)'
+            f'2D Cam Frustum=+/-{fov_hx:.3f}x{fov_hy:.3f} m '
+            f'(HFOV={self.camera_hfov_deg:.0f} deg, VFOV={vfov_deg:.1f} deg, AR={self.camera_aspect_ratio:.2f})'
         )
 
         # 1. Task 1 — Line Wave Validation (N=4, 3, 2 + length contraction 3d -> 2d -> 1d)
@@ -436,34 +454,34 @@ class UnifiedSwarmPreFlightValidator:
                 max_acc = float(np.max(np.linalg.norm(accelerations, axis=2)))
                 z_min = float(np.min(positions[:, :, 2]))
                 z_max = float(np.max(positions[:, :, 2]))
-                fov_fits, half_len, max_half = check_line_camera_fov(
-                    n_active=n_act,
-                    line_spacing=self.line_spacing,
-                    ceiling_height=self.ceiling_height,
-                    z_base=self.z_base,
-                    amplitude=self.amplitude,
-                    camera_hfov_deg=self.camera_hfov_deg,
-                    margin=0.20,
-                    d_safe=self.d_safe,
+                max_x = float(np.max(np.abs(positions[:, :, 0])))
+                max_y = float(np.max(np.abs(positions[:, :, 1])))
+                act_fov_x, act_fov_y, _ = self.compute_rectangular_fov_bounds(n_act)
+                fov_fits = (max_x <= act_fov_x + 1e-9) and (max_y <= act_fov_y + 1e-9)
+                geo_ok = (
+                    (max_x <= self.geofence_half_x + 1e-9)
+                    and (max_y <= self.geofence_half_y + 1e-9)
+                    and (z_max <= self.geofence_max_z + 1e-9)
                 )
 
                 sep_ok = min_dist >= self.d_safe
                 vel_ok = max_vel <= self.v_max
                 acc_ok = max_acc <= self.a_max
-                fov_ok = (0.30 < z_min) and (z_max < self.ceiling_height) and (
-                    n_act > 4 or fov_fits
-                )
+                fov_ok = (0.30 < z_min) and (z_max < self.ceiling_height) and fov_fits and geo_ok
                 status = 'PASS' if (sep_ok and vel_ok and acc_ok and fov_ok) else 'FAIL'
                 print(
                     f'  [Line N={n_act} | L={line_len:.2f}m ({n_act - 1}d) | {360.0 / n_act:5.1f} deg] '
                     f'min_d={min_dist:.3f}m (>= {self.d_safe:.2f}m), '
                     f'|v|_max={max_vel:.3f}m/s, |a|_max={max_acc:.3f}m/s^2, '
-                    f'FOV(L/2={half_len:.2f}m<={max_half:.2f}m)={"OK" if fov_ok else "CLIP"} -> {status}'
+                    f'2D_FOV(X={max_x:.2f}/{act_fov_x:.2f}m, Y={max_y:.2f}/{act_fov_y:.2f}m)={"OK" if fov_ok else "CLIP"} -> {status}'
                 )
                 assert sep_ok, f'Line N={n_act} separation violation: {min_dist:.3f}m'
                 assert vel_ok, f'Line N={n_act} velocity violation: {max_vel:.3f}m/s'
                 assert acc_ok, f'Line N={n_act} acceleration violation: {max_acc:.3f}m/s^2'
-                assert fov_ok, f'Line N={n_act} 10ft camera FOV violation (L/2={half_len:.2f}m > {max_half:.2f}m)'
+                assert fov_ok, (
+                    f'Line N={n_act} 2D camera frustum / geofence violation '
+                    f'(X={max_x:.2f}/{act_fov_x:.2f}m, Y={max_y:.2f}/{act_fov_y:.2f}m)'
+                )
 
             for idx in range(len(counts_to_check) - 1):
                 n_from = counts_to_check[idx]
@@ -508,24 +526,40 @@ class UnifiedSwarmPreFlightValidator:
                 max_acc = float(np.max(np.linalg.norm(accelerations, axis=2)))
                 z_min = float(np.min(positions[:, :, 2]))
                 z_max = float(np.max(positions[:, :, 2]))
+                act_fov_x, act_fov_y, _ = self.compute_rectangular_fov_bounds(n_act)
+                bank_deg = math.degrees(
+                    math.atan2((self.omega_rot ** 2) * rad, 9.80665)
+                )
+                geo_ok = (
+                    (rad <= self.geofence_half_x + 1e-9)
+                    and (rad <= self.geofence_half_y + 1e-9)
+                    and (z_max <= self.geofence_max_z + 1e-9)
+                )
 
                 sep_ok = min_dist >= self.d_safe
                 vel_ok = max_vel <= self.v_max
-                acc_ok = max_acc <= self.a_max
-                fov_ok = (0.30 < z_min) and (z_max < self.ceiling_height) and (
-                    n_act > 4 or rad <= r_max_fov
+                acc_ok = (max_acc <= self.a_max) and (bank_deg <= 18.0)
+                fov_ok = (
+                    (0.30 < z_min)
+                    and (z_max < self.ceiling_height)
+                    and (rad <= act_fov_x + 1e-9)
+                    and (rad <= act_fov_y + 1e-9)
+                    and geo_ok
                 )
                 status = 'PASS' if (sep_ok and vel_ok and acc_ok and fov_ok) else 'FAIL'
                 print(
                     f'  [Ring N={n_act} | R={rad:.2f}m | {360.0 / n_act:5.1f} deg] '
                     f'min_d={min_dist:.3f}m (>= {self.d_safe:.2f}m), '
-                    f'|v|_max={max_vel:.3f}m/s, |a|_max={max_acc:.3f}m/s^2, '
-                    f'FOV={"OK" if fov_ok else "CLIP"} -> {status}'
+                    f'|v|_max={max_vel:.3f}m/s, |a|_max={max_acc:.3f}m/s^2, bank={bank_deg:.1f}deg, '
+                    f'2D_FOV(R<={min(act_fov_x, act_fov_y):.2f}m)={"OK" if fov_ok else "CLIP"} -> {status}'
                 )
                 assert sep_ok, f'Ring N={n_act} separation violation: {min_dist:.3f}m'
                 assert vel_ok, f'Ring N={n_act} velocity violation: {max_vel:.3f}m/s'
-                assert acc_ok, f'Ring N={n_act} acceleration violation: {max_acc:.3f}m/s^2'
-                assert fov_ok, f'Ring N={n_act} 10ft camera FOV violation (R={rad:.2f}m > {r_max_fov:.2f}m)'
+                assert acc_ok, f'Ring N={n_act} acceleration/bank violation: {max_acc:.3f}m/s^2 ({bank_deg:.1f}deg)'
+                assert fov_ok, (
+                    f'Ring N={n_act} 2D rectangular FOV violation '
+                    f'(R={rad:.2f}m > X_fov={act_fov_x:.2f}m or Y_fov={act_fov_y:.2f}m)'
+                )
 
                 ring_results.append((n_act, rad, t, positions, min_pair_curve))
 
@@ -596,6 +630,8 @@ def main() -> None:
     parser.add_argument('--t-rot', type=float, default=12.0)
     parser.add_argument('--t-wave', type=float, default=6.0)
     parser.add_argument('--camera-hfov-deg', type=float, default=80.0)
+    parser.add_argument('--aspect-ratio', type=float, default=4.0 / 3.0)
+    parser.add_argument('--fov-margin', type=float, default=0.10)
     parser.add_argument('--output', type=Path, default=default_plot)
     args = parser.parse_args()
 
@@ -609,6 +645,8 @@ def main() -> None:
         t_rot=args.t_rot,
         t_wave=args.t_wave,
         camera_hfov_deg=args.camera_hfov_deg,
+        camera_aspect_ratio=args.aspect_ratio,
+        fov_margin=args.fov_margin,
     )
     validator.run_checks(args.output, task_filter=args.task)
 

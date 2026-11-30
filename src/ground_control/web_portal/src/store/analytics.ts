@@ -45,14 +45,21 @@ export function computeVisibleCrestWidth(
 export function computeVisibleFootprintAtHeight(
   ceilingHeight: number,
   zHeight: number,
-  hfovDeg: number
-): { halfWidthX: number; halfWidthY: number } {
+  hfovDeg: number,
+  aspectRatio = 4 / 3
+): { halfWidthX: number; halfWidthY: number; vfovDeg: number } {
   const clearance = Math.max(0.05, ceilingHeight - zHeight);
   const halfRad = (hfovDeg * 0.5 * Math.PI) / 180;
-  const halfHorizontal = clearance * Math.tan(halfRad);
+  const tanH = Math.tan(halfRad);
+  const effAspect = Math.max(0.5, aspectRatio);
+  const tanV = tanH / effAspect;
+  const halfHorizontal = clearance * tanH;
+  const halfVertical = clearance * tanV;
+  const vfovDeg = (2 * Math.atan(tanV) * 180) / Math.PI;
   return {
     halfWidthX: halfHorizontal,
-    halfWidthY: halfHorizontal * 0.82,
+    halfWidthY: halfVertical,
+    vfovDeg,
   };
 }
 
@@ -252,7 +259,8 @@ export function evaluateSwarmTelemetry(
       const fovFootprint = computeVisibleFootprintAtHeight(
         params.ceilingHeight,
         raw.position.z,
-        params.cameraHfovDeg
+        params.cameraHfovDeg,
+        params.cameraAspectRatio ?? 4 / 3
       );
       if (
         Math.abs(raw.position.x) > fovFootprint.halfWidthX ||
@@ -309,6 +317,8 @@ export function evaluateSwarmTelemetry(
       armed: raw.hasArmed ? raw.armed : null,
       position: hasOdom ? { ...raw.position } : null,
       velocity: hasOdom ? { ...raw.velocity } : null,
+      rollDeg: raw.rollDeg,
+      pitchDeg: raw.pitchDeg,
       yawDeg: hasOdom ? raw.yawDeg : null,
       targetPosition: hasTarget ? { ...raw.targetPosition } : null,
       targetYawDeg: hasTarget ? raw.targetYawDeg : null,
@@ -815,33 +825,52 @@ export function runPreFlightValidation(
           : `All ${n} drones maintain >= ${minCycleDist.toFixed(2)} m 3D clearance across full wave cycle.`,
   });
 
-  // 2. 10 ft Overhead Camera FOV Coverage at Crest
+  // 2. 10 ft Overhead Camera 2D Rectangular FOV Coverage at Crest (HFOV + VFOV)
   const crestZ = params.zBase + params.amplitude;
-  const formationSpanM =
+  const aspectRatio = params.cameraAspectRatio ?? 4 / 3;
+  const crestFootprint = computeVisibleFootprintAtHeight(
+    params.ceilingHeight,
+    crestZ,
+    params.cameraHfovDeg,
+    aspectRatio
+  );
+  const dualBonusX = n >= 5 ? 0.30 : 0;
+  const usableHalfX = Math.max(0, crestFootprint.halfWidthX + dualBonusX - 0.10);
+  const usableHalfY = Math.max(0, crestFootprint.halfWidthY - 0.10);
+  const reqFovHalfX =
     mode === 'line_wave'
-      ? Math.max(0, (n - 1) * params.lineSpacing)
-      : 2 * params.circleRadius;
-  const effectiveFovSpanM =
-    mode === 'circle_wave' ? crestVisibleWidthM * 0.82 : crestVisibleWidthM;
+      ? params.lineAxis === 'X'
+        ? Math.max(0, ((n - 1) * params.lineSpacing) / 2)
+        : 0.05
+      : params.circleRadius;
+  const reqFovHalfY =
+    mode === 'line_wave'
+      ? params.lineAxis === 'Y'
+        ? Math.max(0, ((n - 1) * params.lineSpacing) / 2)
+        : 0.05
+      : params.circleRadius;
+  const marginX = usableHalfX - reqFovHalfX;
+  const marginY = usableHalfY - reqFovHalfY;
+  const worstMargin = Math.min(marginX, marginY);
 
   let fovStatus: ValidationSeverity = 'PASS';
-  if (crestZ >= params.ceilingHeight - 0.2 || formationSpanM > effectiveFovSpanM) {
+  if (crestZ >= params.ceilingHeight - 0.2 || worstMargin < 0) {
     fovStatus = 'FAIL';
-  } else if (formationSpanM > effectiveFovSpanM * 0.88) {
+  } else if (worstMargin < 0.10) {
     fovStatus = 'WARN';
   }
   assertions.push({
     key: 'camera_fov_crest',
-    title: '2. Overhead Camera FOV at Crest',
+    title: '2. 2D Rectangular Camera FOV at Crest',
     status: fovStatus,
-    measuredValue: `Span ${formationSpanM.toFixed(2)} m`,
-    limitText: `<= ${effectiveFovSpanM.toFixed(2)} m @ z=${crestZ.toFixed(2)} m`,
+    measuredValue: `X:${reqFovHalfX.toFixed(2)}m, Y:${reqFovHalfY.toFixed(2)}m`,
+    limitText: `X<=${usableHalfX.toFixed(2)}m, Y<=${usableHalfY.toFixed(2)}m (VFOV ${crestFootprint.vfovDeg.toFixed(1)}°)`,
     detail:
       fovStatus === 'FAIL'
-        ? `Outer drones clip lens frustum (${effectiveFovSpanM.toFixed(2)} m visible at crest z=${crestZ.toFixed(2)} m below ${params.ceilingHeight.toFixed(2)} m camera).`
+        ? `Crest footprint clips ${marginY < marginX ? 'vertical VFOV' : 'horizontal HFOV'} (AR ${aspectRatio.toFixed(2)} at z=${crestZ.toFixed(2)} m).`
         : fovStatus === 'WARN'
-          ? `Formation span uses >88% of camera frustum at wave crest; edge distortion risk.`
-          : `Full formation fits comfortably inside ${params.cameraHfovDeg.toFixed(0)} deg overhead camera frustum.`,
+          ? `Crest footprint within 10 cm of ${marginY < marginX ? 'VFOV' : 'HFOV'} frustum edge.`
+          : `Fits 2D rectangular frustum (margins X +${marginX.toFixed(2)}m, Y +${marginY.toFixed(2)}m).`,
   });
 
   // 3. Geofence & Ground-Effect Floor Clearance

@@ -1,62 +1,47 @@
-# Swarm Ground Control Station (`ground_control`)
+# Swarm Ground Control Station & Pre-Flight Validator (`ground_control`)
 
-ROS 2 `ament_python` backend package and 100% offline **Vite + React 18 + TypeScript + Three.js (React Three Fiber) + Zustand** web portal implementing a **Two-Lane Localhost Ground Control Station (GCS)** for $N = 1\text{--}10$ autonomous quadrotors across **Task 1 (Collinear Line Wave)** and **Task 2 (Circular Rotating Wave)**.
+ROS 2 `ament_python` backend package (compatible with **ROS 2 Humble / Python 3.10 Airlink** and **ROS 2 Jazzy**) and **100% offline Vite + React 18 + TypeScript + Three.js + Zustand** web portal implementing:
+1. **Two-Lane Localhost ROS 2 Bridge** (`websocket_server` on `:8765` + `video_server` on `:8080`),
+2. **Pre-Flight Readiness, 4-Layer ROS 2 Pipeline Health & Primus V5 `M5–M8` Motor Test Orchestrator** (`preflight_validator`), and
+3. **Daylight-Studio 3D/2D Operations & Advisory Pre-Flight Override Web UI** (`web_portal/`).
 
-For complete wire protocol schemas, coordinate transforms, and safety interlock specifications, see [`../../docs/swarm_gcs_documentation.md`](../../docs/swarm_gcs_documentation.md).
+For complete mathematical derivations, MSP protocols, and wire contracts, see [`../../docs/TECHNICAL_DOCUMENTATION.md`](../../docs/TECHNICAL_DOCUMENTATION.md).
 
 ---
 
-## 1. Two-Lane Backend & Web Portal Components
+## 1. Package Components
 
-| Component | Path | Endpoint | Responsibility |
+| Component | Path | Endpoint / Topic | Responsibility |
 |---|---|---|---|
-| **Lane 1 — JSON WebSocket Bridge** | `ground_control/websocket_server.py` | `ws://127.0.0.1:8765` | Drains up to `512` ROS callbacks/tick via `SingleThreadedExecutor`, uses drop-oldest `Queue(2048)` backpressure, excludes raw `Image`/`CompressedImage` pixel payloads (`"is_image": true`), validates localhost `Origin`, and dispatches allowlisted `publish` and `call_service` requests with ACKs. |
-| **Lane 2 — MJPEG Video Server** | `ground_control/video_server.py` | `http://127.0.0.1:8080` | Multi-threaded HTTP `multipart/x-mixed-replace` streamer (`5..30 FPS`, default `24 FPS`), $O(1)$ single-slot frame overwrite, shared JPEG cache across tabs, **lazy ROS subscription** (`0%` idle CPU at `0` viewers), and zero-reencode `CompressedImage` passthrough. |
-| **Standalone GCS Launch** | `launch/ground_control.launch.py` | — | Launches `websocket_server` and `video_server` with pre-populated `publish_allowlist` (`/swarm/emergency_stop`, `/swarm/land`, `/swarm/command`, `/swarm/mock_fault`, `/swarm/arm`, `/swarm/takeoff`, `/swarm/align`, `/swarm/start_wave`, `/swarm/hover_freeze`, `/swarm/reset`, `/swarm/set_task`, `/X3_1..10/arm`, `/X3_1..10/enable`, `/drone_0..9/enable`, `/d1..10_arm`) and `service_allowlist` (`/d1..10_arm:std_srvs/srv/SetBool`). |
-| **Unified Live Sim Launch** | `launch/circular_wave_live.launch.py` | — | Launches Gazebo simulation + `unified_healing_swarm` (`task:=circular_wave \| line_wave`) + both GCS bridges. |
-| **Offline Web Portal** | `web_portal/` | `http://127.0.0.1:5173` | Crisp White & Soft Sky-Blue light-studio UI (`0` external CDNs) with full self-healing observability (`3d -> 2d -> 1d` line contraction & `0.80 -> 0.65 -> 0.50 m` ring contraction), `Z(t)` strip charts, `REMOTE E-STOP` (`Alt+Shift+X`), Safe Land, `ArmedDroneGuardModal`, `TransitionOverlay`, Pre-Flight Validator, CSV Recorder, and `30 Hz` `MOCK` simulator. |
+| **Lane 1 — JSON WebSocket Bridge** | `ground_control/websocket_server.py` | `ws://127.0.0.1:8765` | Drains up to `512` ROS callbacks/tick, applies drop-oldest `Queue(2048)` backpressure, filters raw image pixel topics, answers `ping/pong` RTT probes, and dispatches allowlisted `publish` & `call_service` commands. |
+| **Lane 2 — MJPEG Video Server** | `ground_control/video_server.py` | `http://127.0.0.1:8080` | Lazy-subscribed (`0%` idle CPU) multi-threaded HTTP `multipart/x-mixed-replace` MJPEG streamer (`5..30 FPS`) with zero-reencode `CompressedImage` passthrough. |
+| **Pre-Flight Validator Core** | `ground_control/preflight_validator_core.py` | Pure Python + NumPy | Zero-`rclpy` engine: `UnitNormalizationAdapter` (`512 LSB = 1g` MagisV2 vs SI Gazebo), `2.0 s` ring stats, `2.5 s` warmup, hysteresis, arm latch, IMU/Cam/LiPo/Spacing checks, and 2D rectangular `HFOV+VFOV` Line/Circle (`N -> N-1 -> 2`) validator. |
+| **Pre-Flight Validator Node** | `ground_control/preflight_validator_node.py` | `/swarm/preflight_status` (`4 Hz`) | 4-Layer ROS 2 Graph/QoS/Data-Plane auditor, `/swarm/motor_test` $\to$ `/d{id}_motor_test` orchestrator, `/swarm/preflight_ack` handler, and `--mock --scenario <...>` standalone generator. |
+| **SSOT Configuration** | `config/preflight_config.yaml` | Installed in `share/` | Profiles (`sim_circular_x3`, `hardware_pluto`, `sim_aruco_line`), Primus V5 `M5–M8` MSP slot map, and all sensor/optical/kinematic thresholds. |
+| **Offline Web Portal** | `web_portal/` | `http://127.0.0.1:5173` | 60 FPS 3D/2D swarm telemetry, top-bar Pre-Flight status button, `PreFlightValidatorModal`, `PipelineHealthStrip`, `MotorTestWorkbench`, `TagVerificationCard`, and `PreFlightOverrideModal`. |
 
 ---
 
-## 2. Building & Running
-
-### ROS 2 Two-Lane Backend (With Explicit `publish_allowlist` Reference)
+## 2. Verified Build, Test & Launch Commands
 
 ```bash
-# Build from workspace root:
-source /opt/ros/jazzy/setup.bash
+# 1. Build & source from workspace root
+source /opt/ros/${ROS_DISTRO:-jazzy}/setup.bash
 PYTHONNOUSERSITE=1 colcon build --symlink-install --packages-select ground_control
 source install/setup.bash
 
-# Recommended: Launch both bridges (:8765 WebSocket + :8080 MJPEG) with full allowlist:
+# 2. Run Pre-Flight Validator unit test suite
+PYTHONNOUSERSITE=1 python3 -m pytest src/ground_control/test/test_preflight_validator.py -v
+
+# 3. Launch full GCS stack (WebSocket :8765 + MJPEG :8080 + Pre-Flight Validator)
 PYTHONNOUSERSITE=1 ros2 launch ground_control ground_control.launch.py \
-  port:=8765 \
-  video_port:=8080 \
-  default_fps:=24
+  port:=8765 video_port:=8080 profile:=sim_circular_x3 num_drones:=4
 
-# Direct CLI invocation with explicit publish_allowlist for E-Stop, Safe Land & Swarm Commands:
-PYTHONNOUSERSITE=1 ros2 run ground_control websocket_server --ros-args \
-  -p port:=8765 \
-  -p publish_allowlist:="/swarm/emergency_stop:std_msgs/msg/Empty,/swarm/land:std_msgs/msg/Empty,/swarm/command:std_msgs/msg/String,/swarm/mock_fault:std_msgs/msg/String,/swarm/arm:std_msgs/msg/Bool,/swarm/takeoff:std_msgs/msg/Empty,/swarm/align:std_msgs/msg/Empty,/swarm/start_wave:std_msgs/msg/Empty,/swarm/hover_freeze:std_msgs/msg/Bool,/swarm/reset:std_msgs/msg/Empty,/swarm/set_task:std_msgs/msg/String"
+# 4. Run standalone Pre-Flight Validator with synthetic failure scenarios (zero hardware/Gazebo)
+PYTHONNOUSERSITE=1 ros2 run ground_control preflight_validator --mock --scenario all_pass
 
-PYTHONNOUSERSITE=1 ros2 run ground_control video_server --ros-args \
-  -p port:=8080 -p default_fps:=24 -p default_width:=960 -p default_quality:=75
-```
-
-### Offline Web Portal (`web_portal/`)
-
-```bash
+# 5. Type-check & build 100% offline Web Portal bundle
 cd src/ground_control/web_portal
-npm install
-
-# Strict TypeScript check & 100% offline production bundle into dist/:
-npx tsc --noEmit
-npm run build
-
-# Interactive dev server (http://127.0.0.1:5173/) or headless dev server:
+npx tsc --noEmit && npm run build
 npm run dev
-npm run dev:headless
-
-# Static offline hosting (zero Node.js runtime needed after build):
-python3 -m http.server 4173 --bind 127.0.0.1 --directory dist
 ```

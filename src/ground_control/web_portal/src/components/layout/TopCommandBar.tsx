@@ -11,7 +11,6 @@ import {
   RotateCcw,
   Settings2,
   ShieldAlert,
-  SlidersHorizontal,
   Video,
   Waves,
 } from 'lucide-react';
@@ -38,7 +37,7 @@ export const TopCommandBar: React.FC = () => {
   const cycleCurrent = useSwarmStore((s) => s.cycleCurrent);
   const totalCycles = useSwarmStore((s) => s.formationParams.totalCycles);
   const flightElapsedSec = useSwarmStore((s) => s.flightElapsedSec);
-  const preFlightOverall = useSwarmStore((s) => s.preFlightReport.overall);
+  const preflightSnapshot = useSwarmStore((s) => s.preflightSnapshot);
   const isRecordingCsv = useSwarmStore((s) => s.isRecordingCsv);
   const recordingElapsedSec = useSwarmStore((s) => s.recordingElapsedSec);
   const discoveredTopicsCount = useSwarmStore((s) => s.discoveredTopics.length);
@@ -65,12 +64,10 @@ export const TopCommandBar: React.FC = () => {
 
   const currentStageIdx = fsmStage ? FSM_STAGE_ORDER.indexOf(fsmStage) : -1;
 
-  const preFlightBadgeStyle =
-    preFlightOverall === 'PASS'
-      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-      : preFlightOverall === 'WARN'
-        ? 'bg-amber-50 text-amber-700 border-amber-200'
-        : 'bg-rose-50 text-rose-700 border-rose-200';
+  const isPreFlightPassed =
+    preflightSnapshot.swarm_verdict === 'FLIGHT_READY' &&
+    preflightSnapshot.warnings.length === 0;
+  const warningCount = preflightSnapshot.warnings.length;
 
   return (
     <header className="sticky top-0 z-30 border-b border-[#D6E6F7] bg-white/95 backdrop-blur-md shadow-studio">
@@ -255,14 +252,24 @@ export const TopCommandBar: React.FC = () => {
           <button
             type="button"
             onClick={() => setPreFlightOpen(true)}
-            className="flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-[#F1F6FC] transition"
+            title="Open Pre-Flight Hardware, Pipeline & Formation Validator"
+            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-extrabold tracking-wide text-white shadow-sm transition ${
+              isPreFlightPassed
+                ? 'bg-emerald-600 ring-2 ring-emerald-200 hover:bg-emerald-700'
+                : 'bg-[#E11D48] ring-2 ring-rose-200 hover:bg-rose-700'
+            }`}
           >
-            <SlidersHorizontal className="h-3.5 w-3.5 text-[#0284C7]" />
-            <span>Pre-Flight</span>
-            <span
-              className={`rounded border px-1 py-0.2 text-[9px] font-bold ${preFlightBadgeStyle}`}
-            >
-              {preFlightOverall}
+            {isPreFlightPassed ? (
+              <CheckCircle2 className="h-3.5 w-3.5" />
+            ) : (
+              <ShieldAlert className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {isPreFlightPassed
+                ? 'PRE-FLIGHT VALIDATED'
+                : warningCount > 0
+                  ? `PRE-FLIGHT WARNING (${warningCount})`
+                  : 'VALIDATION REQUIRED'}
             </span>
           </button>
 

@@ -29,6 +29,9 @@ export const MissionControlStrip: React.FC = () => {
   const discoveredServices = useSwarmStore((s) => s.discoveredServices);
 
   const executeCommand = useSwarmStore((s) => s.executeCommand);
+  const requestGuardedFlightAction = useSwarmStore(
+    (s) => s.requestGuardedFlightAction
+  );
   const requestSessionRestart = useSwarmStore((s) => s.requestSessionRestart);
   const transitionActive = useSwarmStore((s) => s.transitionState.active);
   const injectMockDriftSpike = useSwarmStore((s) => s.injectMockDriftSpike);
@@ -66,7 +69,11 @@ export const MissionControlStrip: React.FC = () => {
       return;
     }
     setArmConfirmPending(false);
-    void executeCommand(anyArmed ? 'disarm' : 'arm');
+    if (anyArmed) {
+      void executeCommand('disarm');
+    } else {
+      void requestGuardedFlightAction('arm');
+    }
   };
 
   const missionButtons: {
@@ -144,7 +151,11 @@ export const MissionControlStrip: React.FC = () => {
               <button
                 key={btn.key}
                 type="button"
-                onClick={() => void executeCommand(btn.key)}
+                onClick={() =>
+                  btn.key === 'takeoff'
+                    ? void requestGuardedFlightAction('takeoff')
+                    : void executeCommand(btn.key)
+                }
                 title={
                   available
                     ? `Dispatch ${binding.label} (${binding.targetTemplate})`

@@ -66,6 +66,7 @@ export const DEFAULT_FORMATION_PARAMS: FormationParams = {
   dSafe: SAFETY_THRESHOLDS.defaultSafeSeparationM,
   ceilingHeight: SAFETY_THRESHOLDS.ceilingHeightM,
   cameraHfovDeg: 80,
+  cameraAspectRatio: 4 / 3,
   geofenceHalfX: 2.0,
   geofenceHalfY: 2.0,
   geofenceMaxZ: 2.5,

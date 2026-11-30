@@ -10,6 +10,32 @@ import type {
   TopicConfig,
   WsMessageEnvelope,
 } from '../types/swarm';
+import type { PreFlightStatusSnapshot } from '../types/validator';
+
+export function quaternionToEulerDeg(
+  qx: number,
+  qy: number,
+  qz: number,
+  qw: number
+): { rollDeg: number; pitchDeg: number; yawDeg: number } {
+  const sinrCosp = 2 * (qw * qx + qy * qz);
+  const cosrCosp = 1 - 2 * (qx * qx + qy * qy);
+  const roll = Math.atan2(sinrCosp, cosrCosp);
+
+  const sinp = 2 * (qw * qy - qz * qx);
+  const pitch =
+    Math.abs(sinp) >= 1 ? Math.sign(sinp) * (Math.PI * 0.5) : Math.asin(sinp);
+
+  const sinyCosp = 2 * (qw * qz + qx * qy);
+  const cosyCosp = 1 - 2 * (qy * qy + qz * qz);
+  const yaw = Math.atan2(sinyCosp, cosyCosp);
+
+  return {
+    rollDeg: (roll * 180) / Math.PI,
+    pitchDeg: (pitch * 180) / Math.PI,
+    yawDeg: (yaw * 180) / Math.PI,
+  };
+}
 
 export function quaternionToYawDeg(
   qx: number,
@@ -17,9 +43,7 @@ export function quaternionToYawDeg(
   qz: number,
   qw: number
 ): number {
-  const sinyCosp = 2 * (qw * qz + qx * qy);
-  const cosyCosp = 1 - 2 * (qy * qy + qz * qz);
-  return (Math.atan2(sinyCosp, cosyCosp) * 180) / Math.PI;
+  return quaternionToEulerDeg(qx, qy, qz, qw).yawDeg;
 }
 
 export function normalizeFsmStage(rawText: string): FsmStage | null {
@@ -152,20 +176,22 @@ export class ConfigurableTopicAdapter {
           extractNumberByPath(msg, fp.quatW) ??
           extractNumberByPath(msg, 'pose.orientation.w');
 
-        const yawDeg =
+        const euler =
           qx !== undefined &&
           qy !== undefined &&
           qz !== undefined &&
           qw !== undefined
-            ? quaternionToYawDeg(qx, qy, qz, qw)
+            ? quaternionToEulerDeg(qx, qy, qz, qw)
             : null;
 
         telemetryBuffer.updateOdometry(
           slot.id,
           { x: px, y: py, z: pz },
           { x: vx, y: vy, z: vz },
-          yawDeg,
-          nowMs
+          euler ? euler.yawDeg : null,
+          nowMs,
+          euler ? euler.rollDeg : null,
+          euler ? euler.pitchDeg : null
         );
       });
 
@@ -278,6 +304,42 @@ export class ConfigurableTopicAdapter {
           telemetryBuffer.updateArmed(slot.id, raw > 0, nowMs);
         }
       });
+
+      // Route /d{id}_fc_status un-truncated MagisV2 hardware status
+      const fcTopic = `/d${idx + 1}_fc_status`;
+      this.addRoute(fcTopic, (msg, nowMs) => {
+        const rawStr = extractByFieldPath(msg, 'data');
+        if (typeof rawStr !== 'string' || !rawStr.trim().startsWith('{')) return;
+        try {
+          const parsed = JSON.parse(rawStr) as Record<string, unknown>;
+          telemetryBuffer.fcStatusByDroneId.set(slot.id, {
+            payload: parsed,
+            rxMs: nowMs,
+          });
+          const d = telemetryBuffer.drones.get(slot.id);
+          if (d) {
+            if (typeof parsed.roll_deg === 'number') d.rollDeg = parsed.roll_deg;
+            if (typeof parsed.pitch_deg === 'number') d.pitchDeg = parsed.pitch_deg;
+            if (typeof parsed.yaw_deg === 'number') d.yawDeg = parsed.yaw_deg;
+            if (typeof parsed.battery_v === 'number' && parsed.battery_v > 0.5) {
+              telemetryBuffer.updateBattery(slot.id, parsed.battery_v);
+            }
+            if (typeof parsed.armed === 'boolean') {
+              telemetryBuffer.updateArmed(slot.id, parsed.armed, nowMs);
+            }
+            if (Array.isArray(parsed.rc_channels) && parsed.rc_channels.length >= 4) {
+              telemetryBuffer.updateRcPwm(slot.id, {
+                roll: Number(parsed.rc_channels[0]) || 1500,
+                pitch: Number(parsed.rc_channels[1]) || 1500,
+                throttle: Number(parsed.rc_channels[2]) || 1000,
+                yaw: Number(parsed.rc_channels[3]) || 1500,
+              });
+            }
+          }
+        } catch {
+          // Ignore malformed JSON frames
+        }
+      });
     });
 
     const fsmTopic = resolveTopicTemplate(tpl.fsmState);
@@ -317,6 +379,39 @@ export class ConfigurableTopicAdapter {
       const val = extractByFieldPath(msg, 'data');
       if (typeof val === 'boolean') {
         telemetryBuffer.originTagLocked = val;
+      }
+    });
+
+    this.addRoute('/swarm/preflight_status', (msg, nowMs) => {
+      const rawStr = extractByFieldPath(msg, 'data');
+      if (typeof rawStr !== 'string' || !rawStr.trim().startsWith('{')) return;
+      try {
+        const parsed = JSON.parse(rawStr) as PreFlightStatusSnapshot;
+        if (parsed && parsed.schema_version === '2.0') {
+          telemetryBuffer.preflightStatus = {
+            ...parsed,
+            source: 'live_ros',
+            validator_node_online: true,
+          };
+          telemetryBuffer.lastPreflightMs = nowMs;
+        }
+      } catch {
+        // Ignore malformed status packet
+      }
+    });
+
+    this.addRoute('/aruco/diagnostics', (msg, nowMs) => {
+      const rawStr = extractByFieldPath(msg, 'data');
+      if (typeof rawStr !== 'string' || !rawStr.trim().startsWith('{')) return;
+      try {
+        const parsed = JSON.parse(rawStr) as Record<string, unknown>;
+        telemetryBuffer.arucoDiagnostics = parsed;
+        telemetryBuffer.lastArucoDiagMs = nowMs;
+        if (typeof parsed.origin_locked === 'boolean') {
+          telemetryBuffer.originTagLocked = parsed.origin_locked;
+        }
+      } catch {
+        // Ignore malformed diagnostics JSON
       }
     });
   }

@@ -1,215 +1,520 @@
-import rclpy
-from rclpy.node import Node
-from std_msgs.msg import String
-from custom_msgs.srv import PlutoPilot
-from custom_msgs.msg import PlutoMsg
-from custom_msgs.msg import PlutoMsgAP
-from plutodrone.Communication import *
-from plutodrone.Protocol import Protocol
-from plutodrone.Common import *
+import json
+import socket
 import threading
 import time
+from typing import Any, Dict, List, Optional, Tuple
 
-NONE_COMMAND = 0 
-TAKE_OFF = 1 
-LAND = 2 
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from std_msgs.msg import Empty, String
+
+from custom_msgs.msg import PlutoMsg, PlutoMsgAP
+from custom_msgs.srv import PlutoPilot
+from plutodrone.Common import connectSock
+from plutodrone.Communication import Communication
+from plutodrone.Protocol import (
+    ARMED_AUX4_THRESHOLD,
+    DISARMED_AUX4_PWM,
+    HARD_MAX_MOTOR_TEST_DURATION_MS,
+    HARD_MAX_MOTOR_TEST_PWM,
+    MOTOR_IDLE_PWM,
+    MSP_ALTITUDE,
+    MSP_ANALOG,
+    MSP_ATTITUDE,
+    MSP_MOTOR,
+    MSP_RAW_IMU,
+    MSP_RC,
+    MSP_STATUS,
+    Protocol,
+    build_safe_motor_pulse,
+)
+
+NONE_COMMAND = 0
+TAKE_OFF = 1
+LAND = 2
 
 TRIM_MAX = 1000
 TRIM_MIN = -1000
 
-MSP_FC_VERSION = 3
-MSP_RAW_IMU = 102
-MSP_RC = 105
-MSP_ATTITUDE = 108
-MSP_ALTITUDE = 109
-MSP_ANALOG = 110
-MSP_SET_RAW_RC = 200
-MSP_ACC_CALIBRATION = 205
-MSP_MAG_CALIBRATION = 206
-MSP_SET_MOTOR = 214
-MSP_SET_ACC_TRIM = 239
-MSP_ACC_TRIM = 240
-MSP_EEPROM_WRITE = 250
-MSP_SET_POS = 216
-MSP_SET_COMMAND = 217
 
 class PlutoNode(Node):
+    """Per-drone ROS 2 MagisV2 MSP driver with /dN_fc_status & safe motor test."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__('pluto_node')
 
         self.declare_parameter('drone_id', 1)
-        self.drone_id = self.get_parameter('drone_id').value
         self.declare_parameter('ip_address', '192.168.1.143')
-        self.ip_address = self.get_parameter('ip_address').value
+        self.declare_parameter('fc_status_rate_hz', 15.0)
+        self.declare_parameter('motor_msp_slots', [4, 5, 6, 7])
+        self.declare_parameter('motor_test_default_pwm', 1150)
+        self.declare_parameter('motor_test_max_pwm', HARD_MAX_MOTOR_TEST_PWM)
+        self.declare_parameter(
+            'motor_test_max_duration_ms', HARD_MAX_MOTOR_TEST_DURATION_MS
+        )
+        self.declare_parameter('auto_reconnect', True)
+
+        self.drone_id: int = int(self.get_parameter('drone_id').value)
+        self.ip_address: str = str(self.get_parameter('ip_address').value)
+        self.fc_status_rate_hz: float = max(
+            1.0, float(self.get_parameter('fc_status_rate_hz').value)
+        )
+        raw_slots = list(self.get_parameter('motor_msp_slots').value)
+        self.motor_msp_slots: List[int] = (
+            [int(x) for x in raw_slots] if len(raw_slots) == 4 else [4, 5, 6, 7]
+        )
+        self.motor_test_default_pwm: int = int(
+            self.get_parameter('motor_test_default_pwm').value
+        )
+        self.motor_test_max_pwm: int = min(
+            HARD_MAX_MOTOR_TEST_PWM,
+            int(self.get_parameter('motor_test_max_pwm').value),
+        )
+        self.motor_test_max_duration_ms: int = min(
+            HARD_MAX_MOTOR_TEST_DURATION_MS,
+            int(self.get_parameter('motor_test_max_duration_ms').value),
+        )
+        self.auto_reconnect: bool = bool(self.get_parameter('auto_reconnect').value)
+
         command_topic = f'/d{self.drone_id}_drone_command'
         ap_command_topic = f'/d{self.drone_id}_drone_ap_command'
+        fc_status_topic = f'/d{self.drone_id}_fc_status'
+        motor_test_topic = f'/d{self.drone_id}_motor_test'
 
-        self.is_socket_created = False
-        self.is_auto_pilot_on = False
-        self.command_type = NONE_COMMAND
-        self.command_type_ap = NONE_COMMAND
-        self.userRC = [1500, 1500, 1500, 1500, 1000, 1000, 1000, 1000]
-        self.userRCAP = [1500, 1500, 1500, 1500]
-        self.droneRC = [1500, 1500, 1500, 1500, 1000, 1000, 1000, 1000]
+        self.sock: Optional[socket.socket] = None
+        self.is_socket_created: bool = False
+        self.is_auto_pilot_on: bool = False
+        self.command_type: int = NONE_COMMAND
+        self.command_type_ap: int = NONE_COMMAND
+        self.trim_roll: int = 0
+        self.trim_pitch: int = 0
 
-        # Initialize Protocol
-        self.pro = Protocol()
+        self.userRC: List[int] = [1500, 1500, 1000, 1500, 1500, 1500, 1500, DISARMED_AUX4_PWM]
+        self.userRCAP: List[int] = [1500, 1500, 1500, 1500]
+        self.droneRC: List[int] = list(self.userRC)
 
-        # Create ROS 2 service client
-        self.service_client = self.create_client(
-            PlutoPilot,
-            f'/d{self.drone_id}_pluto_service',
-        )
-        # while not self.service_client.wait_for_service(timeout_sec=1.0):
-        #     self.get_logger().info('Service not available, waiting...')
-
-        # Subscribe to topics
-        self.sub = self.create_subscription(PlutoMsg, command_topic, self.read_drone_command, 10)
-        self.sub_auto_pilot = self.create_subscription(PlutoMsgAP, ap_command_topic, self.read_drone_ap_command, 10)
+        self.pro = Protocol(None)
+        self.communication: Optional[Communication] = None
 
         self.lock_user_rc = threading.Lock()
         self.lock_command_type = threading.Lock()
         self.lock_command_type_ap = threading.Lock()
+        self._motor_test_lock = threading.Lock()
+        self._pending_trim: Optional[Tuple[int, int]] = None
 
-        self.threads = []
+        # Motor test state — mutated under _motor_test_lock, transmitted ONLY in write_function
+        self._motor_pulse_pwms_8: List[int] = [MOTOR_IDLE_PWM] * 8
+        self._motor_pulse_deadline: float = 0.0
+        self._motor_zero_flushes_left: int = 0
+        self._last_motor_test_msg: str = 'idle'
 
-    def read_drone_command(self, msg):
+        self.stop_event = threading.Event()
+        self._io_stop_event = threading.Event()
+        self.threads: List[threading.Thread] = []
+
+        self.service_client = self.create_client(
+            PlutoPilot,
+            f'/d{self.drone_id}_pluto_service',
+        )
+
+        self.fc_status_pub = self.create_publisher(String, fc_status_topic, 10)
+        self.sub = self.create_subscription(
+            PlutoMsg, command_topic, self.read_drone_command, 10
+        )
+        self.sub_auto_pilot = self.create_subscription(
+            PlutoMsgAP, ap_command_topic, self.read_drone_ap_command, 10
+        )
+        self.sub_motor_test = self.create_subscription(
+            String, motor_test_topic, self._on_motor_test_command, 10
+        )
+        self.sub_estop = self.create_subscription(
+            Empty, '/swarm/emergency_stop', self._on_emergency_stop, 10
+        )
+
+        self.fc_status_timer = self.create_timer(
+            1.0 / self.fc_status_rate_hz, self._publish_fc_status
+        )
+
+    def _is_currently_armed(self) -> bool:
         with self.lock_user_rc:
-            self.userRC[0] = msg.rc_roll
-            self.userRC[1] = msg.rc_pitch
-            self.userRC[2] = msg.rc_throttle
-            self.userRC[3] = msg.rc_yaw
-            self.userRC[4] = msg.rc_aux1
-            self.userRC[5] = msg.rc_aux2
-            self.userRC[6] = msg.rc_aux3
-            self.userRC[7] = msg.rc_aux4
+            cmd_armed = int(self.userRC[7]) >= ARMED_AUX4_THRESHOLD
+        ext = self.pro.returnExtendedStatus()
+        fc_rc = ext.get('rc_channels', [])
+        fc_armed = len(fc_rc) >= 8 and int(fc_rc[7]) >= ARMED_AUX4_THRESHOLD
+        return bool(cmd_armed or fc_armed)
+
+    def _on_emergency_stop(self, _msg: Empty) -> None:
+        with self.lock_user_rc:
+            self.userRC[2] = MOTOR_IDLE_PWM
+            self.userRC[7] = DISARMED_AUX4_PWM
+        with self._motor_test_lock:
+            self._motor_pulse_pwms_8 = [MOTOR_IDLE_PWM] * 8
+            self._motor_pulse_deadline = 0.0
+            self._motor_zero_flushes_left = 3
+            self._last_motor_test_msg = 'estop_zeroed'
+
+    def _on_motor_test_command(self, msg: String) -> None:
+        raw = msg.data.strip()
+        if not raw:
+            return
+        try:
+            req = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            self.get_logger().warning(f'Invalid JSON on /d{self.drone_id}_motor_test: {exc}')
+            return
+        if not isinstance(req, dict):
+            return
+
+        armed = self._is_currently_armed()
+        ext = self.pro.returnExtendedStatus()
+        airborne = armed and float(ext.get('alt_m', 0.0)) > 0.25
+
+        ok, reason, pwms_8, dur_ms = build_safe_motor_pulse(
+            request=req,
+            is_armed=armed,
+            is_airborne=airborne,
+            motor_msp_slots=self.motor_msp_slots,
+            default_pwm=self.motor_test_default_pwm,
+            max_pwm=self.motor_test_max_pwm,
+            max_duration_ms=self.motor_test_max_duration_ms,
+        )
+
+        if not ok:
+            self.get_logger().warning(f'[Drone {self.drone_id} MotorTest] {reason}')
+            with self._motor_test_lock:
+                self._last_motor_test_msg = reason
+            return
+
+        with self._motor_test_lock:
+            if dur_ms <= 0 or reason == 'STOP':
+                self._motor_pulse_pwms_8 = [MOTOR_IDLE_PWM] * 8
+                self._motor_pulse_deadline = 0.0
+                self._motor_zero_flushes_left = 3
+                self._last_motor_test_msg = 'stopped'
+            else:
+                # Hold AUX4 disarmed (1200) and throttle at idle (1000) during bench motor spin
+                with self.lock_user_rc:
+                    self.userRC[2] = MOTOR_IDLE_PWM
+                    self.userRC[7] = DISARMED_AUX4_PWM
+                self._motor_pulse_pwms_8 = pwms_8
+                self._motor_pulse_deadline = time.monotonic() + (dur_ms / 1000.0)
+                self._motor_zero_flushes_left = 2
+                self._last_motor_test_msg = reason
+
+    def read_drone_command(self, msg: PlutoMsg) -> None:
+        with self.lock_user_rc:
+            self.userRC[0] = int(msg.rc_roll)
+            self.userRC[1] = int(msg.rc_pitch)
+            self.userRC[2] = int(msg.rc_throttle)
+            self.userRC[3] = int(msg.rc_yaw)
+            self.userRC[4] = int(msg.rc_aux1)
+            self.userRC[5] = int(msg.rc_aux2)
+            self.userRC[6] = int(msg.rc_aux3)
+            self.userRC[7] = int(msg.rc_aux4)
+            self.is_auto_pilot_on = bool(msg.is_auto_pilot_on)
+
+            if self.userRC[7] >= ARMED_AUX4_THRESHOLD:
+                # Immediately abort any bench motor test if flight controller is armed
+                with self._motor_test_lock:
+                    if self._motor_pulse_deadline > 0.0:
+                        self._motor_pulse_pwms_8 = [MOTOR_IDLE_PWM] * 8
+                        self._motor_pulse_deadline = 0.0
+                        self._motor_zero_flushes_left = 2
+                        self._last_motor_test_msg = 'aborted_on_arm'
 
             if self.command_type == NONE_COMMAND:
                 with self.lock_command_type:
-                    self.command_type = msg.command_type
+                    self.command_type = int(msg.command_type)
 
-            with self.lock_command_type_ap:
-                if msg.trim_roll != 0 or msg.trim_pitch != 0:
-                    self.trim_roll += msg.trim_roll
-                    self.trim_pitch += msg.trim_pitch
+            if msg.trim_roll != 0 or msg.trim_pitch != 0:
+                self.trim_roll = max(
+                    TRIM_MIN, min(TRIM_MAX, self.trim_roll + int(msg.trim_roll))
+                )
+                self.trim_pitch = max(
+                    TRIM_MIN, min(TRIM_MAX, self.trim_pitch + int(msg.trim_pitch))
+                )
+                self._pending_trim = (self.trim_roll, self.trim_pitch)
 
-                    if self.trim_roll > TRIM_MAX:
-                        self.trim_roll = TRIM_MAX
-                    elif self.trim_roll < TRIM_MIN:
-                        self.trim_roll = TRIM_MIN
-
-                    if self.trim_pitch > TRIM_MAX:
-                        self.trim_pitch = TRIM_MAX
-                    elif self.trim_pitch < TRIM_MIN:
-                        self.trim_pitch = TRIM_MIN
-
-                    self.pro.sendRequestMSP_SET_ACC_TRIM(self.trim_roll, self.trim_pitch)
-                    self.pro.sendRequestMSP_EEPROM_WRITE()
-
-    def read_drone_ap_command(self, msg):
-        self.get_logger().info('Received Drone AP Command')
-        self.get_logger().info('Yaw: %d' % msg.rc_yaw)
-
+    def read_drone_ap_command(self, msg: PlutoMsgAP) -> None:
         with self.lock_user_rc:
-            self.userRCAP[0] = msg.rc_roll
-            self.userRCAP[1] = msg.rc_pitch
-            self.userRCAP[2] = msg.rc_throttle
-            self.userRCAP[3] = msg.rc_yaw
-
+            self.userRCAP[0] = int(msg.rc_roll)
+            self.userRCAP[1] = int(msg.rc_pitch)
+            self.userRCAP[2] = int(msg.rc_throttle)
+            self.userRCAP[3] = int(msg.rc_yaw)
             with self.lock_command_type_ap:
                 if self.command_type_ap == NONE_COMMAND:
-                    self.command_type_ap = msg.command_type
+                    self.command_type_ap = int(msg.command_type)
 
-    def create_socket(self):
-        is_socket_created = connectSock(self.ip_address)
-        self.is_socket_created = is_socket_created
+    def _publish_fc_status(self) -> None:
+        ext = self.pro.returnExtendedStatus()
+        age_ms = float(ext['last_rx_age_ms'])
+        tcp_live = bool(
+            self.is_socket_created and 0.0 <= age_ms <= 1500.0
+        )
+        with self.lock_user_rc:
+            out_rc = list(self.userRC)
+        with self._motor_test_lock:
+            pulse_active = time.monotonic() < self._motor_pulse_deadline
+            motor_note = self._last_motor_test_msg
 
-        if is_socket_created:
-            self.threads.append(self.create_thread(self.write_function, 2))
-            self.threads.append(self.create_thread(self.read_function, 3))
-            self.threads.append(self.create_thread(self.service_function, 4))
+        armed_flag = bool(
+            out_rc[7] >= ARMED_AUX4_THRESHOLD
+            or (
+                len(ext['rc_channels']) >= 8
+                and int(ext['rc_channels'][7]) >= ARMED_AUX4_THRESHOLD
+            )
+        )
 
-    def write_function(self, thread_arg):
-        requests = [MSP_RC, MSP_ATTITUDE, MSP_RAW_IMU, MSP_ALTITUDE, MSP_ANALOG]
-        self.pro.sendRequestMSP_ACC_TRIM()
-        
-        while True:
-            with self.lock_user_rc:
-                self.droneRC[:] = self.userRC  # Copy the userRC values
+        payload = {
+            'drone_id': self.drone_id,
+            'namespace': f'd{self.drone_id}',
+            'timestamp': time.time(),
+            'connected': tcp_live,
+            'tcp_connected': tcp_live,
+            'last_rx_age_ms': age_ms,
+            'tcp_age_ms': age_ms,
+            'armed': armed_flag,
+            'roll_deg': ext['roll_deg'],
+            'pitch_deg': ext['pitch_deg'],
+            'yaw_deg': ext['yaw_deg'],
+            'acc_x': ext['acc_x'],
+            'acc_y': ext['acc_y'],
+            'acc_z': ext['acc_z'],
+            'gyro_x': ext['gyro_x'],
+            'gyro_y': ext['gyro_y'],
+            'gyro_z': ext['gyro_z'],
+            'mag_x': ext['mag_x'],
+            'mag_y': ext['mag_y'],
+            'mag_z': ext['mag_z'],
+            'alt_m': ext['alt_m'],
+            'battery_v': ext['battery_v'],
+            'battery_soc': ext['battery_soc'],
+            'battery_warning': ext['battery_warning'],
+            'current_ma': ext['current_ma'],
+            'msp_motor': ext['msp_motor'],
+            'rc_channels': out_rc,
+            'fc_rc_echo': ext['rc_channels'],
+            'cycle_time_us': ext['cycle_time_us'],
+            'i2c_errors': ext['i2c_errors'],
+            'sensor_mask': ext['sensor_mask'],
+            'motor_test_active': pulse_active,
+            'motor_test_status': motor_note,
+            'motor_msp_slots': list(self.motor_msp_slots),
+        }
+        out = String()
+        out.data = json.dumps(payload)
+        self.fc_status_pub.publish(out)
 
-            if self.is_auto_pilot_on and self.droneRC[7] == 1500:
+    def create_socket(self) -> bool:
+        sock = connectSock(self.ip_address)
+        if sock is None:
+            self.is_socket_created = False
+            if self.auto_reconnect:
+                self.threads.append(
+                    self.create_thread(self._reconnect_supervisor, 1)
+                )
+            return False
+
+        self._attach_connected_socket(sock)
+        if self.auto_reconnect:
+            self.threads.append(self.create_thread(self._reconnect_supervisor, 1))
+        return True
+
+    def _attach_connected_socket(self, sock: socket.socket) -> None:
+        self._io_stop_event.clear()
+        self.sock = sock
+        self.pro.set_socket(sock)
+        self.communication = Communication(self.pro, sock)
+        self.is_socket_created = True
+        self.threads.append(self.create_thread(self.write_function, 2))
+        self.threads.append(self.create_thread(self.read_function, 3))
+        self.threads.append(self.create_thread(self.service_function, 4))
+
+    def _reconnect_supervisor(self, _thread_arg: int) -> None:
+        while not self.stop_event.is_set():
+            if not self.is_socket_created:
+                sock = connectSock(self.ip_address, timeout=2.5)
+                if sock is not None and not self.stop_event.is_set():
+                    self._attach_connected_socket(sock)
+            self.stop_event.wait(2.0)
+
+    def _close_active_socket(self) -> None:
+        self.is_socket_created = False
+        self._io_stop_event.set()
+        sock = self.sock
+        self.sock = None
+        self.pro.set_socket(None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def write_function(self, _thread_arg: int) -> None:
+        """Sole TCP writer thread: RC stream, telemetry polls, and locked motor test pulses."""
+        fast_requests = [MSP_RC, MSP_ATTITUDE, MSP_RAW_IMU, MSP_ALTITUDE, MSP_ANALOG]
+        slow_requests = [MSP_MOTOR, MSP_STATUS]
+        tick = 0
+
+        try:
+            self.pro.sendRequestMSP_ACC_TRIM()
+            while not self.stop_event.is_set() and not self._io_stop_event.is_set():
                 with self.lock_user_rc:
-                    self.droneRC[0] += self.userRCAP[0] - 1500
-                    self.droneRC[1] += self.userRCAP[1] - 1500
-                    self.droneRC[2] += self.userRCAP[2] - 1500
-                    self.droneRC[3] += self.userRCAP[3] - 1500
-            
-            self.pro.sendRequestMSP_SET_RAW_RC(self.droneRC)
-            self.pro.sendRequestMSP_GET_DEBUG(requests)
-            
-            with self.lock_command_type:
-                if self.command_type != NONE_COMMAND:
-                    self.pro.sendRequestMSP_SET_COMMAND(self.command_type)
-                    self.command_type = NONE_COMMAND
-                elif self.command_type_ap != NONE_COMMAND and self.is_auto_pilot_on and self.droneRC[7] == 1500:
-                    with self.lock_command_type_ap:
-                        self.pro.sendRequestMSP_SET_COMMAND(self.command_type_ap)
-                        self.command_type_ap = NONE_COMMAND
-            
-            time.sleep(0.022)  # Sleep for 22 milliseconds
+                    self.droneRC[:] = self.userRC
+                    pending_trim = self._pending_trim
+                    self._pending_trim = None
 
-    def read_function(self, thread_arg):
-        while True:
-          readFrame()
+                if self.is_auto_pilot_on and self.droneRC[7] >= ARMED_AUX4_THRESHOLD:
+                    with self.lock_user_rc:
+                        self.droneRC[0] += self.userRCAP[0] - 1500
+                        self.droneRC[1] += self.userRCAP[1] - 1500
+                        self.droneRC[2] += self.userRCAP[2] - 1500
+                        self.droneRC[3] += self.userRCAP[3] - 1500
 
-    def service_function(self, thread_arg):
-        while True:
-            roll, pitch, yaw, battery, rssi, acc_x, acc_y, acc_z, gyro_x, gyro_y, gyro_z, mag_x, mag_y, mag_z, alt, rc_aux1, rc_aux2, rc_aux3, rc_aux4, rc_throttle, rc_pitch, rc_yaw, rc_roll = self.pro.returnData()
-            request = PlutoPilot.Request()
-            with self.lock_command_type:
-                request.acc_x = float(acc_x)
-                request.acc_y = float(acc_y)
-                request.acc_z = float(acc_z)
-                request.gyro_x = float(gyro_x)
-                request.gyro_y = float(gyro_y)
-                request.gyro_z = float(gyro_z)
-                request.mag_x = float(mag_x)
-                request.mag_y = float(mag_y)
-                request.mag_z = float(mag_z)
-                request.roll = int(roll)
-                request.pitch = int(pitch)
-                request.yaw = int(yaw)
-                request.alt = float(alt)
-                request.battery = float(battery)
-                request.rssi = int(rssi)
+                # Evaluate thread-safe motor test pulse / auto-cutoff inside writer thread
+                motor_packet_to_send: Optional[List[int]] = None
+                now_mono = time.monotonic()
+                with self._motor_test_lock:
+                    if self._motor_pulse_deadline > 0.0:
+                        if (
+                            now_mono < self._motor_pulse_deadline
+                            and self.droneRC[7] < ARMED_AUX4_THRESHOLD
+                        ):
+                            self.droneRC[2] = MOTOR_IDLE_PWM
+                            self.droneRC[7] = DISARMED_AUX4_PWM
+                            motor_packet_to_send = list(self._motor_pulse_pwms_8)
+                        else:
+                            # Auto-cutoff expired or armed -> guarantee zeroing to 1000
+                            self._motor_pulse_pwms_8 = [MOTOR_IDLE_PWM] * 8
+                            self._motor_pulse_deadline = 0.0
+                            self._motor_zero_flushes_left = max(
+                                self._motor_zero_flushes_left, 2
+                            )
+                            self._last_motor_test_msg = 'cutoff_complete'
 
-            # Use a non-blocking call to avoid blocking the executor
-            future = self.service_client.call_async(request)
+                    if motor_packet_to_send is None and self._motor_zero_flushes_left > 0:
+                        motor_packet_to_send = [MOTOR_IDLE_PWM] * 8
+                        self._motor_zero_flushes_left -= 1
 
-            # Sleep for a short time to yield control to other threads
-            time.sleep(0.01)
+                self.pro.sendRequestMSP_SET_RAW_RC(self.droneRC)
 
-            # Check if the future is completed
-            if future.done():
-                if future.result() is not None:
-                    # print(future.result())
-                    pass
-                    # self.get_logger().info('Service response: %s' % future.result().response_field)
-                else:
-                    self.get_logger().error('Service call failed')
+                if motor_packet_to_send is not None:
+                    self.pro.sendRequestMSP_SET_MOTOR(motor_packet_to_send)
 
-    def create_thread(self, function, thread_id):
-        thread = threading.Thread(target=function, args=(thread_id,))
+                if pending_trim is not None:
+                    self.pro.sendRequestMSP_SET_ACC_TRIM(
+                        pending_trim[0], pending_trim[1]
+                    )
+                    self.pro.sendRequestMSP_EEPROM_WRITE()
+
+                self.pro.sendRequestMSP_GET_DEBUG(fast_requests)
+                if tick % 3 == 0:
+                    self.pro.sendRequestMSP_GET_DEBUG(slow_requests)
+                tick += 1
+
+                with self.lock_command_type:
+                    if self.command_type != NONE_COMMAND:
+                        self.pro.sendRequestMSP_SET_COMMAND(self.command_type)
+                        self.command_type = NONE_COMMAND
+                    elif (
+                        self.command_type_ap != NONE_COMMAND
+                        and self.is_auto_pilot_on
+                        and self.droneRC[7] >= ARMED_AUX4_THRESHOLD
+                    ):
+                        with self.lock_command_type_ap:
+                            self.pro.sendRequestMSP_SET_COMMAND(self.command_type_ap)
+                            self.command_type_ap = NONE_COMMAND
+
+                self.stop_event.wait(0.022)
+
+        except (ConnectionError, OSError) as exc:
+            self.get_logger().error(
+                f'Drone {self.drone_id} write thread disconnected: {exc}'
+            )
+            self._close_active_socket()
+
+    def read_function(self, _thread_arg: int) -> None:
+        try:
+            while not self.stop_event.is_set() and not self._io_stop_event.is_set():
+                if self.communication is not None:
+                    self.communication.readFrame()
+        except (ConnectionError, OSError) as exc:
+            self.get_logger().error(
+                f'Drone {self.drone_id} read thread disconnected: {exc}'
+            )
+            self._close_active_socket()
+
+    def service_function(self, _thread_arg: int) -> None:
+        while not self.stop_event.is_set() and not self._io_stop_event.is_set():
+            try:
+                if self.service_client.service_is_ready():
+                    (
+                        roll, pitch, yaw,
+                        battery, rssi,
+                        acc_x, acc_y, acc_z,
+                        gyro_x, gyro_y, gyro_z,
+                        mag_x, mag_y, mag_z,
+                        alt,
+                        _rc_aux1, _rc_aux2, _rc_aux3, _rc_aux4,
+                        _rc_throttle, _rc_pitch, _rc_yaw, _rc_roll,
+                    ) = self.pro.returnData()
+
+                    request = PlutoPilot.Request()
+                    request.acc_x = float(acc_x)
+                    request.acc_y = float(acc_y)
+                    request.acc_z = float(acc_z)
+                    request.gyro_x = float(gyro_x)
+                    request.gyro_y = float(gyro_y)
+                    request.gyro_z = float(gyro_z)
+                    request.mag_x = float(mag_x)
+                    request.mag_y = float(mag_y)
+                    request.mag_z = float(mag_z)
+                    request.roll = int(round(roll))
+                    request.pitch = int(round(pitch))
+                    request.yaw = int(round(yaw))
+                    request.alt = float(alt)
+                    request.battery = float(battery)
+                    request.rssi = int(rssi)
+                    self.service_client.call_async(request)
+            except Exception as exc:
+                self.get_logger().error(
+                    f'Drone {self.drone_id} service error: {exc}'
+                )
+            self.stop_event.wait(0.02)
+
+    def create_thread(self, function: Any, thread_id: int) -> threading.Thread:
+        thread = threading.Thread(
+            target=function,
+            args=(thread_id,),
+            daemon=True,
+        )
         thread.start()
         return thread
 
-def main(args=None):
+    def destroy_node(self) -> None:
+        self.stop_event.set()
+        self._close_active_socket()
+        super().destroy_node()
+
+
+def main(args: Optional[List[str]] = None) -> None:
     rclpy.init(args=args)
     node = PlutoNode()
-    node.create_socket()
-    rclpy.spin(node)
-    rclpy.shutdown()
+    try:
+        node.create_socket()
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
 
 if __name__ == '__main__':
     main()

@@ -11,6 +11,7 @@ import type {
   Vec3,
   WsTopicEntry,
 } from '../types/swarm';
+import type { PreFlightStatusSnapshot } from '../types/validator';
 
 export interface ZWaveformPoint {
   tSec: number;
@@ -32,6 +33,8 @@ export interface MutableDroneTelemetry {
   armedSinceMs: number | null;
   position: Vec3;
   velocity: Vec3;
+  rollDeg: number | null;
+  pitchDeg: number | null;
   yawDeg: number | null;
   targetPosition: Vec3;
   targetYawDeg: number | null;
@@ -81,6 +84,8 @@ function createEmptyDroneTelemetry(slot: DroneSlotConfig): MutableDroneTelemetry
     armedSinceMs: null,
     position: { x: 0, y: 0, z: 0 },
     velocity: { x: 0, y: 0, z: 0 },
+    rollDeg: null,
+    pitchDeg: null,
     yawDeg: null,
     targetPosition: { x: 0, y: 0, z: 0 },
     targetYawDeg: null,
@@ -113,6 +118,14 @@ class HighRateTelemetryBuffer {
   public originTagLocked: boolean | null = null;
   public rawFsmState: string | null = null;
   public swarmState: SwarmSelfHealingSnapshot | null = null;
+  public preflightStatus: PreFlightStatusSnapshot | null = null;
+  public lastPreflightMs = 0;
+  public arucoDiagnostics: Record<string, unknown> | null = null;
+  public lastArucoDiagMs = 0;
+  public fcStatusByDroneId: Map<
+    string,
+    { payload: Record<string, unknown>; rxMs: number }
+  > = new Map();
   private startEpochMs = performance.now();
 
   public syncSlots(slots: DroneSlotConfig[]): void {
@@ -149,6 +162,11 @@ class HighRateTelemetryBuffer {
     this.originTagLocked = null;
     this.rawFsmState = null;
     this.swarmState = null;
+    this.preflightStatus = null;
+    this.lastPreflightMs = 0;
+    this.arucoDiagnostics = null;
+    this.lastArucoDiagMs = 0;
+    this.fcStatusByDroneId.clear();
     this.startEpochMs = performance.now();
     this.syncSlots(slots);
   }
@@ -248,7 +266,9 @@ class HighRateTelemetryBuffer {
     pos: Vec3,
     vel: Vec3 | null,
     yawDeg: number | null,
-    nowMs: number
+    nowMs: number,
+    rollDeg: number | null = null,
+    pitchDeg: number | null = null
   ): void {
     const d = this.drones.get(droneId);
     if (!d) return;
@@ -268,6 +288,12 @@ class HighRateTelemetryBuffer {
       d.velocity.x = vel.x;
       d.velocity.y = vel.y;
       d.velocity.z = vel.z;
+    }
+    if (rollDeg !== null && Number.isFinite(rollDeg)) {
+      d.rollDeg = rollDeg;
+    }
+    if (pitchDeg !== null && Number.isFinite(pitchDeg)) {
+      d.pitchDeg = pitchDeg;
     }
     if (yawDeg !== null && Number.isFinite(yawDeg)) {
       d.yawDeg = yawDeg;

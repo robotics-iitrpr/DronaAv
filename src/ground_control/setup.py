@@ -18,18 +18,23 @@ setup(
             os.path.join('share', package_name, 'launch'),
             glob(os.path.join('launch', '*launch.[pxy][yma]*')),
         ),
+        (
+            os.path.join('share', package_name, 'config'),
+            glob(os.path.join('config', '*.yaml')),
+        ),
     ],
-    install_requires=['setuptools'],
+    install_requires=['setuptools', 'PyYAML', 'numpy'],
     zip_safe=True,
     maintainer='Swarm GCS Maintainer',
     maintainer_email='noreply@example.org',
-    description='Multi-drone Swarm Ground Control Station WebSocket and MJPEG ROS 2 bridges',
+    description='Multi-drone Swarm Ground Control Station, Pre-Flight Validator, WebSocket and MJPEG ROS 2 bridges',
     license='MIT',
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
             'websocket_server = ground_control.websocket_server:main',
             'video_server = ground_control.video_server:main',
+            'preflight_validator = ground_control.preflight_validator_node:main',
         ],
     },
 )

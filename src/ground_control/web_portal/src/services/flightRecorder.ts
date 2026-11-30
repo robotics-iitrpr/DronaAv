@@ -42,7 +42,8 @@ export class FlightTelemetryRecorder {
     drones: DroneLiveSnapshot[],
     kpis: SwarmKpiSummary,
     targetRadiusM: number | null = null,
-    targetLineLengthM: number | null = null
+    targetLineLengthM: number | null = null,
+    preflightOverrideActive = false
   ): void {
     if (!this.active) return;
     const tSec = Number(((performance.now() - this.startPerfMs) * 0.001).toFixed(3));
@@ -74,6 +75,7 @@ export class FlightTelemetryRecorder {
             : d.hasOdom && !d.locLost
               ? 1
               : 0,
+        preflightOverride: preflightOverrideActive ? 1 : 0,
       });
     }
   }
@@ -164,6 +166,7 @@ export function buildCsvContent(rows: FlightSampleRow[]): string {
     'battery_v',
     'min_sep_m',
     'loc_ok',
+    'preflight_override',
   ].join(',');
 
   const body = rows.map((r) =>
@@ -189,6 +192,7 @@ export function buildCsvContent(rows: FlightSampleRow[]): string {
       csvCell(r.batteryV),
       csvCell(r.minSepM),
       csvCell(r.locOk),
+      csvCell(r.preflightOverride ?? 0),
     ].join(',')
   );
 

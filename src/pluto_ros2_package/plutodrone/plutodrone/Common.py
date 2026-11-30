@@ -1,69 +1,54 @@
 import socket
-import errno
-import select
+from typing import Optional, Sequence, Union
 
 PORT = 23
 CAMERA_PORT = 9060
-CAMERA_IP_ADDRESS = "192.168.0.1"
+CAMERA_IP_ADDRESS = '192.168.0.1'
 
-sock = None
 
-def connectSock(ip_address):
-    global sock
-    sockID = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sockID.setblocking(0)  # Set socket to non-blocking
+def connectSock(ip_address: str, port: int = PORT, timeout: float = 5.0) -> Optional[socket.socket]:
+    """Create a per-instance TCP socket connection to a Pluto flight controller."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    sock.settimeout(timeout)
 
-    addr = (ip_address, PORT)
     try:
-        sockID.connect(addr)
-    except socket.error as e:
-        print(e)
-        if e.errno == errno.EINPROGRESS:
-            pass
-        else:
-            print("Cannot connect to Pluto, please try again")
-            exit(0)
-    # Use select to wait for the connection to be established
-    while True:
+        sock.connect((ip_address, int(port)))
+        sock.settimeout(1.0)
+        print(f'Connected to Pluto at {ip_address}:{port}')
+        return sock
+    except OSError as exc:
+        print(f'Cannot connect to Pluto at {ip_address}:{port}: {exc}')
         try:
-            _, ready, _ = select.select([], [sockID], [], 7)
-            # print(ready, sockID)
-            if ready:
-                sockID.setblocking(1)  # Set socket back to blocking
-                sock = sockID
-                print("Pluto Connected")
-                return True
-            else:
-                print("Cannot connect to Pluto, please try again7")
-                exit(0)
-        except select.error as e:
-            if e.args[0] == errno.EINTR:
-                continue
-            else:
-                print("Cannot connect to Pluto, please try again4")
-                exit(0)
+            sock.close()
+        except OSError:
+            pass
+        return None
 
-def writeSock(data):
-    global sock
+
+def writeSock(sock: Optional[socket.socket], data: Union[bytes, bytearray, Sequence[int]]) -> int:
+    """Write an entire MSP packet atomically to a per-instance Pluto socket."""
+    if sock is None:
+        return -1
     try:
-        data = bytes(data)
-        # print(data)
-        bytes_sent = sock.send(data)
-        socketSyncLock = 1
-        return bytes_sent
-    except socket.error as e:
-        print("Error while writing to socket:", e)
+        payload = bytes(data)
+        sock.sendall(payload)
+        return len(payload)
+    except OSError as exc:
+        print(f'Error while writing to socket: {exc}')
         return -1
 
-def readSock(count):
+
+def readSock(sock: Optional[socket.socket], count: int) -> bytes:
+    """Read up to count bytes from a per-instance Pluto socket."""
+    if sock is None:
+        raise ConnectionError('Pluto socket is not initialized')
     try:
         data = sock.recv(count)
-        if data:
-            val = data[0]
-            return val
-        else:
-            return 0  # Connection closed
-    except socket.error as e:
-        print("Error while reading from socket:", e)
-        return -1
-    
+        if not data:
+            raise ConnectionError('Pluto disconnected')
+        return data
+    except socket.timeout:
+        return b''
+    except OSError as exc:
+        raise ConnectionError(f'Error while reading from Pluto: {exc}') from exc

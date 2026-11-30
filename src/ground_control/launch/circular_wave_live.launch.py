@@ -109,6 +109,8 @@ def generate_launch_description() -> LaunchDescription:
         launch_arguments={
             'port': LaunchConfiguration('port'),
             'video_port': LaunchConfiguration('video_port'),
+            'num_drones': LaunchConfiguration('num_drones'),
+            'profile': 'sim_circular_x3',
         }.items(),
     )
 

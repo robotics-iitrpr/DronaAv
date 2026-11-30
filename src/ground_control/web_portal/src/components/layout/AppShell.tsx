@@ -4,6 +4,7 @@ import { AllTopicsInspectorDrawer } from '../drawers/AllTopicsInspectorDrawer';
 import { ConfigMapperDrawer } from '../drawers/ConfigMapperDrawer';
 import { PostFlightSummaryModal } from '../drawers/PostFlightSummaryModal';
 import { DroneFleetSection } from '../fleet/DroneFleetSection';
+import { PreFlightOverrideModal } from '../preflight/PreFlightOverrideModal';
 import { PreFlightValidatorModal } from '../preflight/PreFlightValidatorModal';
 import { ArmedDroneGuardModal } from '../safety/ArmedDroneGuardModal';
 import { EventConsole } from '../safety/EventConsole';
@@ -46,6 +47,7 @@ export const AppShell: React.FC = () => {
 
       {/* Interactive Modals, Safety Interlocks & Transition Overlay */}
       <PreFlightValidatorModal />
+      <PreFlightOverrideModal />
       <ConfigMapperDrawer />
       <AllTopicsInspectorDrawer />
       <PostFlightSummaryModal />
