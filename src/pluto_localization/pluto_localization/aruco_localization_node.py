@@ -36,10 +36,11 @@ from std_msgs.msg import Bool
 # ==========================================
 ARUCO_DICT = cv2.aruco.DICT_4X4_50
 
-FILTER_LEN = 3                 # median window (frames; keep small to avoid phase lag)
-EMA_ALPHA = 0.75               # extra smoothing (smaller = smoother, larger = less lag)
+FILTER_LEN = 5                 # raw samples retained solely for HUD hold-still jitter readout
 SAMPLE_FRAMES = 30             # frames averaged for each floor calibration point
-SPEED_WINDOW_S = 0.35          # speed = straight-line fit over this many seconds
+KF_ACCEL_STD_CMS = 450.0       # constant-velocity KF process accel noise std (cm/s^2)
+KF_MEAS_XY_CM = 0.5            # XY solvePnP measurement noise std (cm)
+KF_MEAS_Z_CM = 2.0             # Z (depth) solvePnP measurement noise std (cm; larger than XY)
 SPEED_DEADBAND_CMS = 3.0       # on-screen speed readout only; NOT applied to the published velocity
 JUMP_RESET_CM = 30.0           # step-to-step jump bigger than this = real discontinuity, restart filter
 MAX_JUMP_CM = 45.0             # a single-frame jump this big is treated as a bad pose and skipped ...
@@ -47,6 +48,7 @@ MAX_CONSEC_REJECTS = 5         # ... for at most this many frames in a row, then
 MAX_REPROJ_PX = 3.0            # reject frames whose pose fits the corners badly
 MAX_PUB_SPEED_MS = 3.0         # published velocity is clipped to +/- this per axis (m/s)
 LOST_TIMEOUT_S = 0.5
+EDGE_MARGIN_PX = 60            # warn when the tag gets this close to the image border (half a tag = lost tag)
 
 ARM_ODOM_MAX_AGE_S = 0.15      # refuse to arm unless /dN_odom was published this recently
 SETPOINT_MAX_AGE_S = 1.0       # hide the setpoint overlay if the planner went quiet
@@ -57,16 +59,52 @@ def rotation_angle_between(Ra, Rb):
     return np.arccos(np.clip(c, -1.0, 1.0))
 
 
+def load_camera_calibration(path):
+    """Load the NPZ written by camera_calibration and return (K, D, size).
+
+    ``size`` is the (width, height) stored in the calibration file, or None for
+    older NPZ files.  Validating the matrices here avoids silently running the
+    localizer with a mismatched camera model.
+    """
+    calib_path = os.path.expanduser(str(path))
+    try:
+        calib = np.load(calib_path)
+        K = np.asarray(calib['camera_matrix'], dtype=np.float64)
+        D = np.asarray(calib['dist_coeffs'], dtype=np.float64).ravel()
+    except (OSError, KeyError) as exc:
+        raise RuntimeError(
+            f"Cannot load camera calibration '{calib_path}' (cwd: {os.getcwd()}): {exc}. "
+            "Set the 'calibration_file' parameter.") from exc
+
+    if K.shape != (3, 3):
+        raise RuntimeError(f'{calib_path}: camera_matrix must be 3x3, got {K.shape}')
+    if D.size not in (4, 5, 8, 12, 14):
+        raise RuntimeError(
+            f'{calib_path}: unsupported dist_coeffs length {D.size}')
+
+    size = None
+    if 'image_size' in calib.files:
+        values = np.asarray(calib['image_size']).ravel()
+        if values.size >= 2:
+            size = (int(values[0]), int(values[1]))
+    return K, D.reshape(1, -1), size, calib_path
+
+
 # ==========================================
 # Threaded camera (latest frame only)
 # ==========================================
 class LatestFrameCamera:
-    def __init__(self, index, w, h):
+    def __init__(self, index, w, h, fps=30, image_format='MJPG'):
         backend = cv2.CAP_V4L2 if sys.platform.startswith('linux') else cv2.CAP_DSHOW
         self.cap = cv2.VideoCapture(index, backend)
-        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+        # FourCC before resolution: otherwise some UVC cameras lock to YUYV.
+        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*image_format))
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+        # Lock exposure so floor glare does not saturate the tag (tune EXPOSURE: lower = darker)
+        self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1)    # 1 = manual on V4L2
+        self.cap.set(cv2.CAP_PROP_EXPOSURE, 80)
+        self.cap.set(cv2.CAP_PROP_GAIN, 0)
         self.lock = threading.Lock()
         self.frame = None
         self.new = False
@@ -108,12 +146,15 @@ class LatestFrameCamera:
 
 
 # ==========================================
-# Per-marker track (filters tvec = x, y, z in cm, camera frame)
+# Per-marker track (constant-velocity Kalman filter on tvec = x, y, z in cm, camera frame)
 # ==========================================
 class Track:
     def __init__(self):
         self.hist = deque(maxlen=FILTER_LEN)
-        self.pt = deque(maxlen=90)       # (timestamp, raw tvec) for speed
+        self.x = None                    # state [px, py, pz, vx, vy, vz] (cm, cm/s)
+        self.P = None                    # 6x6 covariance
+        self.last_raw = None
+        self.last_ts = None
         self.t = None
         self.v = None                    # velocity in camera frame, cm/s
         self.R = None
@@ -124,43 +165,72 @@ class Track:
 
     def reset(self):
         self.hist.clear()
-        self.pt.clear()
+        self.x = None
+        self.P = None
+        self.last_raw = None
+        self.last_ts = None
         self.t = None
         self.v = None
 
-    def _velocity(self):
-        """Least-squares straight-line slope of position over the last SPEED_WINDOW_S seconds."""
-        if len(self.pt) < 4:
+    def predict_pos(self, ts):
+        """Extrapolate marker camera-frame position (cm) to timestamp ts for ROI cropping."""
+        if self.x is None or self.last_ts is None:
             return None
-        ts = np.array([q[0] for q in self.pt])
-        P = np.array([q[1] for q in self.pt])
-        m = ts >= ts[-1] - SPEED_WINDOW_S
-        if m.sum() < 4:
-            return None
-        tt = ts[m] - ts[m].mean()
-        den = float(np.sum(tt ** 2))
-        if den < 1e-9:
-            return None
-        return np.sum(tt[:, None] * (P[m] - P[m].mean(axis=0)), axis=0) / den
+        dt = min(max(float(ts - self.last_ts), 0.0), 0.25)
+        return self.x[:3] + self.x[3:6] * dt
 
     def update(self, t_cm, R, reproj, ts):
-        # Only reset after a tracking gap or a real step-to-step discontinuity (comparing against the
-        # latest raw sample avoids false resets caused by filter lag during fast flight).
-        if self.pt and (
-            (ts - self.pt[-1][0]) > LOST_TIMEOUT_S
-            or np.linalg.norm(t_cm - self.pt[-1][1]) > JUMP_RESET_CM
+        # Reset after a tracking gap or real step-to-step discontinuity (comparing against raw sample
+        # avoids false resets during fast flight).
+        if self.last_ts is not None and (
+            (ts - self.last_ts) > LOST_TIMEOUT_S
+            or np.linalg.norm(t_cm - self.last_raw) > JUMP_RESET_CM
         ):
             self.reset()
-        self.hist.append(t_cm)
-        self.pt.append((ts, t_cm.copy()))
-        med = np.median(np.array(self.hist), axis=0)
-        self.t = med if self.t is None else EMA_ALPHA * med + (1 - EMA_ALPHA) * self.t
+
+        t_cm = np.asarray(t_cm, dtype=np.float64)
+        self.hist.append(t_cm.copy())
         self.jitter = np.std(np.array(self.hist), axis=0) if len(self.hist) > 2 else np.zeros(3)
 
-        v_new = self._velocity()
-        if v_new is not None:
-            self.v = v_new if self.v is None else 0.5 * v_new + 0.5 * self.v
+        if self.x is None:
+            self.x = np.array([t_cm[0], t_cm[1], t_cm[2], 0.0, 0.0, 0.0], dtype=np.float64)
+            self.P = np.diag([1.0, 1.0, 4.0, 1e4, 1e4, 1e4])
+            self.t = self.x[:3].copy()
+            self.v = self.x[3:6].copy()
+        else:
+            dt = max(1e-3, min(float(ts - self.last_ts), 0.5))
+            F = np.eye(6, dtype=np.float64)
+            F[0:3, 3:6] = dt * np.eye(3, dtype=np.float64)
 
+            q = KF_ACCEL_STD_CMS ** 2
+            Q = np.zeros((6, 6), dtype=np.float64)
+            q_pp = 0.25 * (dt ** 4) * q
+            q_pv = 0.5 * (dt ** 3) * q
+            q_vv = (dt ** 2) * q
+            for ax in range(3):
+                Q[ax, ax] = q_pp
+                Q[ax, ax + 3] = q_pv
+                Q[ax + 3, ax] = q_pv
+                Q[ax + 3, ax + 3] = q_vv
+
+            x_pred = F @ self.x
+            P_pred = F @ self.P @ F.T + Q
+
+            R_meas = np.diag([KF_MEAS_XY_CM ** 2, KF_MEAS_XY_CM ** 2, KF_MEAS_Z_CM ** 2])
+            y = t_cm - x_pred[:3]
+            S = P_pred[:3, :3] + R_meas
+            K = P_pred[:, :3] @ np.linalg.inv(S)
+
+            I_KH = np.eye(6, dtype=np.float64)
+            I_KH[:, :3] -= K
+            self.x = x_pred + K @ y
+            # Joseph form keeps covariance symmetric and positive semi-definite
+            self.P = I_KH @ P_pred @ I_KH.T + K @ R_meas @ K.T
+            self.t = self.x[:3].copy()
+            self.v = self.x[3:6].copy()
+
+        self.last_raw = t_cm.copy()
+        self.last_ts = float(ts)
         self.R = R
         self.reproj = reproj
         self.last_seen = time.time()
@@ -229,21 +299,38 @@ class ArucoLocalization(Node):
 
         self.declare_parameter('drone_id', 1)
         self.declare_parameter('marker_id', -1)             # -1 = the only marker in view
-        self.declare_parameter('marker_size_cm', 5.0)       # outer black square
+        self.declare_parameter('marker_size_cm', 8.5)       # outer black square (85 mm tag)
         self.declare_parameter('camera_index', 2)
         self.declare_parameter('frame_width', 1280)         # MUST match the calibration resolution
         self.declare_parameter('frame_height', 720)
+        self.declare_parameter('fps', 30)
+        self.declare_parameter('image_format', 'MJPG')
         self.declare_parameter('calibration_file', 'camera_calibration.npz')
+        self.declare_parameter('camera_device', '/dev/video1')
+        self.declare_parameter('camera_settings_file', 'camera_settings.yaml')
+        self.declare_parameter('restore_camera_settings', True)
+        self.declare_parameter('use_calibration_resolution', True)
         self.declare_parameter('north_angle_deg', 0.0)      # Magnetic North, measured from floor +X, CCW from above
         self.declare_parameter('detect_scale', 1.0)         # lower (0.75 / 0.5) only if too slow
+        self.declare_parameter('roi_size_px', 360)          # crop around KF-predicted tag (<=0 disables ROI)
         self.declare_parameter('display_scale', 0.5)
+        self.declare_parameter('corner_refine', 'apriltag')  # 'apriltag' (line-fit, least z noise) or 'subpix'
 
         self.drone_id = int(self.get_parameter('drone_id').value)
         self.marker_id = int(self.get_parameter('marker_id').value)
         self.camera_index = int(self.get_parameter('camera_index').value)
         self.frame_w = int(self.get_parameter('frame_width').value)
         self.frame_h = int(self.get_parameter('frame_height').value)
+        self.fps = int(self.get_parameter('fps').value)
+        self.image_format = str(self.get_parameter('image_format').value).upper()
+        self.camera_device = str(self.get_parameter('camera_device').value)
+        self.camera_settings_file = str(self.get_parameter('camera_settings_file').value)
+        self.restore_camera_settings = bool(
+            self.get_parameter('restore_camera_settings').value)
+        self.use_calibration_resolution = bool(
+            self.get_parameter('use_calibration_resolution').value)
         self.detect_scale = float(self.get_parameter('detect_scale').value)
+        self.roi_size_px = int(self.get_parameter('roi_size_px').value)
         self.display_scale = float(self.get_parameter('display_scale').value)
         phi = math.radians(float(self.get_parameter('north_angle_deg').value))
         self.cphi, self.sphi = math.cos(phi), math.sin(phi)
@@ -254,15 +341,20 @@ class ArucoLocalization(Node):
                 'Install OpenCV >= 4.7 with aruco (pip install opencv-contrib-python).')
 
         # --- camera calibration ---
-        calib_path = os.path.expanduser(str(self.get_parameter('calibration_file').value))
-        try:
-            calib = np.load(calib_path)
-            self.camera_matrix = calib['camera_matrix'].astype(np.float64)
-            self.dist_coeffs = calib['dist_coeffs'].astype(np.float64)
-        except (OSError, KeyError) as e:
-            raise RuntimeError(
-                f"Cannot load camera calibration '{calib_path}' (cwd: {os.getcwd()}): {e}. "
-                "Set the 'calibration_file' parameter.") from e
+        self.camera_matrix, self.dist_coeffs, calib_size, calib_path = load_camera_calibration(
+            self.get_parameter('calibration_file').value)
+        if calib_size is not None:
+            if calib_size != (self.frame_w, self.frame_h):
+                self.get_logger().warning(
+                    f'Calibration was saved at {calib_size[0]}x{calib_size[1]} but '
+                    f'frame_width/frame_height were {self.frame_w}x{self.frame_h}. '
+                    'Using the calibration resolution.')
+            if self.use_calibration_resolution:
+                self.frame_w, self.frame_h = calib_size
+        else:
+            self.get_logger().warning(
+                f'{calib_path} has no image_size; using frame_width/frame_height '
+                f'({self.frame_w}x{self.frame_h}).')
 
         half = float(self.get_parameter('marker_size_cm').value) / 2.0
         self.half = half
@@ -274,9 +366,13 @@ class ArucoLocalization(Node):
             [-half, -half, 0],   # Bottom-Left
         ], dtype=np.float32)
 
-        params = cv2.aruco.DetectorParameters()
-        params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_NONE   # refined below on full-res
-        self.detector = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(ARUCO_DICT), params)
+        # Corner refinement drives z noise (depth comes from the tag's apparent size). AprilTag-style
+        # line fitting is more stable than cornerSubPix; it needs full-res detection (detect_scale 1.0).
+        self.builtin_refine = (str(self.get_parameter('corner_refine').value).lower() == 'apriltag'
+                               and self.detect_scale == 1.0)
+        self.detector = self._make_detector(min_perim_rate=0.02)
+        roi_perim = 0.02 * max(self.frame_w, self.frame_h) / max(self.roi_size_px, 1) if self.roi_size_px > 0 else 0.05
+        self.roi_detector = self._make_detector(min_perim_rate=min(roi_perim, 0.2)) if self.roi_size_px > 0 else None
         self.subpix_criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.001)
 
         # --- state ---
@@ -309,11 +405,43 @@ class ArucoLocalization(Node):
         self.create_subscription(Path, f'{prefix}_trajectory_path', self._path_cb, 10)
         self.create_subscription(Bool, f'{prefix}_armed', self._armed_cb, 10)
 
+        # Apply the tuned V4L2 settings once, before run() opens the stream.
+        self._restore_camera_settings()
+
         self.get_logger().info(
             f'ArUco localization for drone {self.drone_id} -> {prefix}_odom | '
             f'marker_id={"any (single marker)" if self.marker_id < 0 else self.marker_id}, '
             f'north_angle={math.degrees(phi):.1f} deg. '
             'Calibrate the floor first: rest the drone on the floor and press P at 6+ spread-out spots.')
+
+    def _restore_camera_settings(self):
+        """Apply saved real V4L2 controls once; never while streaming."""
+        if not self.restore_camera_settings:
+            self.get_logger().info(
+                'Camera settings restore disabled; using current hardware values.')
+            return
+        try:
+            from camera_calibration.v4l2_settings import restore_settings
+        except ImportError as exc:
+            self.get_logger().warning(
+                f'Cannot import camera_calibration.v4l2_settings: {exc}. '
+                'Camera hardware settings were not restored.')
+            return
+        try:
+            result = restore_settings(self.camera_device, self.camera_settings_file)
+        except (OSError, RuntimeError) as exc:
+            self.get_logger().warning(f'Could not restore camera settings: {exc}')
+            return
+        if result['missing_file']:
+            self.get_logger().info(
+                f'No camera settings file at {self.camera_settings_file}; '
+                'hardware settings left as they are.')
+            return
+        self.get_logger().info(
+            f'Restored {len(result["applied"])} V4L2 controls from '
+            f'{self.camera_settings_file} (once, at startup).')
+        for item in result['failed']:
+            self.get_logger().warning(f'Could not restore camera control {item}')
 
     # ------------------------------------------------------------------ ROS callbacks
     def _setpoint_cb(self, msg: Odometry):
@@ -444,15 +572,91 @@ class ArucoLocalization(Node):
         self.pub_arm.publish(Bool(data=bool(arm)))
         self.get_logger().info(f'Sent {"ARM" if arm else "DISARM"} on /d{self.drone_id}_arm')
 
+    def _make_detector(self, min_perim_rate):
+        params = cv2.aruco.DetectorParameters()
+        params.cornerRefinementMethod = (
+            cv2.aruco.CORNER_REFINE_APRILTAG if self.builtin_refine else cv2.aruco.CORNER_REFINE_NONE
+        )
+        params.adaptiveThreshWinSizeMin = 3
+        params.adaptiveThreshWinSizeMax = 43
+        params.adaptiveThreshWinSizeStep = 8
+        params.adaptiveThreshConstant = 5
+        params.minMarkerPerimeterRate = float(min_perim_rate)
+        params.perspectiveRemovePixelPerCell = 8
+        params.perspectiveRemoveIgnoredMarginPerCell = 0.2
+        params.minOtsuStdDev = 3.0
+        return cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(ARUCO_DICT), params)
+
+    def _roi_box(self, t_frame, fw, fh):
+        """Return Kalman-predicted ROI (x0, y0, x1, y1) around the tracked tag, or None for full-frame."""
+        if self.roi_detector is None or self.roi_size_px <= 0:
+            return None
+        tr = self.tracks.get(self.marker_id) if self.marker_id >= 0 else (
+            next(iter(self.tracks.values())) if len(self.tracks) == 1 else None
+        )
+        if tr is None or tr.last_ts is None or (t_frame - tr.last_ts) > 0.25:
+            return None
+        p_pred = tr.predict_pos(t_frame)
+        if p_pred is None or p_pred[2] <= 1.0:
+            return None
+        pr, _ = cv2.projectPoints(
+            p_pred.reshape(1, 1, 3), np.zeros(3), np.zeros(3), self.camera_matrix, self.dist_coeffs
+        )
+        cx, cy = float(pr[0, 0, 0]), float(pr[0, 0, 1])
+        if not (math.isfinite(cx) and math.isfinite(cy)):
+            return None
+        if cx < -0.25 * fw or cx > 1.25 * fw or cy < -0.25 * fh or cy > 1.25 * fh:
+            return None
+        half_w = self.roi_size_px // 2
+        x0 = max(0, min(fw - self.roi_size_px, int(round(cx)) - half_w))
+        y0 = max(0, min(fh - self.roi_size_px, int(round(cy)) - half_w))
+        x1 = min(fw, x0 + self.roi_size_px)
+        y1 = min(fh, y0 + self.roi_size_px)
+        if (x1 - x0) < 64 or (y1 - y0) < 64:
+            return None
+        return (x0, y0, x1, y1)
+
+    def _detect_markers(self, gray, t_frame):
+        """Detect markers inside KF-predicted ROI first, falling back to full frame on miss."""
+        fh, fw = gray.shape[:2]
+        roi = self._roi_box(t_frame, fw, fh)
+        if roi is not None:
+            x0, y0, x1, y1 = roi
+            patch = gray[y0:y1, x0:x1]
+            if self.detect_scale != 1.0:
+                patch = cv2.resize(patch, None, fx=self.detect_scale, fy=self.detect_scale,
+                                   interpolation=cv2.INTER_AREA)
+            corners, ids, _ = self.roi_detector.detectMarkers(patch)
+            if ids is not None:
+                want = [
+                    i for i, mid in enumerate(ids.flatten())
+                    if self.marker_id < 0 or int(mid) == self.marker_id
+                ]
+                if want:
+                    scaled = []
+                    for c in corners:
+                        pts = c / self.detect_scale
+                        pts[..., 0] += x0
+                        pts[..., 1] += y0
+                        scaled.append(pts)
+                    return scaled, ids, roi
+
+        small = (
+            cv2.resize(gray, None, fx=self.detect_scale, fy=self.detect_scale, interpolation=cv2.INTER_AREA)
+            if self.detect_scale != 1.0 else gray
+        )
+        corners, ids, _ = self.detector.detectMarkers(small)
+        if corners:
+            corners = [c / self.detect_scale for c in corners]
+        return corners, ids, None
+
     # ------------------------------------------------------------------ per-frame processing
     def _process_frame(self, frame, t_frame):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        if self.detect_scale != 1.0:
-            small = cv2.resize(gray, None, fx=self.detect_scale, fy=self.detect_scale,
-                               interpolation=cv2.INTER_AREA)
-        else:
-            small = gray
-        corners, ids, _ = self.detector.detectMarkers(small)
+        corners, ids, active_roi = self._detect_markers(gray, t_frame)
+        if active_roi is not None:
+            cv2.rectangle(frame, (active_roi[0], active_roi[1]), (active_roi[2], active_roi[3]),
+                          (180, 140, 0), 1)
 
         now = time.time()
         fresh = {}      # marker id -> Track updated by THIS frame
@@ -466,11 +670,18 @@ class ArucoLocalization(Node):
                     continue
                 track = self.tracks.setdefault(mid, Track())
 
-                pts = (corners[i].reshape(4, 1, 2) / self.detect_scale).astype(np.float32)
-                cv2.cornerSubPix(gray, pts, (5, 5), (-1, -1), self.subpix_criteria)
+                pts = corners[i].reshape(4, 1, 2).astype(np.float32)
+                if not self.builtin_refine:
+                    cv2.cornerSubPix(gray, pts, (5, 5), (-1, -1), self.subpix_criteria)
                 img_pts = pts.reshape(4, 2)
 
                 cv2.polylines(frame, [img_pts.astype(np.int32)], True, (0, 255, 255), 3, cv2.LINE_AA)
+                fh, fw = frame.shape[:2]
+                edge = min(float(img_pts[:, 0].min()), float(img_pts[:, 1].min()),
+                           fw - float(img_pts[:, 0].max()), fh - float(img_pts[:, 1].max()))
+                if edge < EDGE_MARGIN_PX:
+                    cv2.putText(frame, 'TAG NEAR EDGE', (20, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 3)
+                    self._warn_throttled('edge', 'Tag is within %d px of the image edge - it will be lost if it leaves the frame.' % EDGE_MARGIN_PX)
 
                 result = estimate_pose(img_pts, track.R, self.obj_points, self.camera_matrix, self.dist_coeffs)
                 if result is None:
@@ -528,6 +739,9 @@ class ArucoLocalization(Node):
             if now - self.tracks[mid].last_seen > LOST_TIMEOUT_S:
                 del self.tracks[mid]
 
+        fh, fw = frame.shape[:2]
+        cv2.rectangle(frame, (EDGE_MARGIN_PX, EDGE_MARGIN_PX), (fw - EDGE_MARGIN_PX, fh - EDGE_MARGIN_PX),
+                      (0, 140, 255), 1)
         self._draw_setpoint(frame)
 
     def _compose_ui(self, frame, fps=0.0, cam_fps=0.0):
@@ -629,16 +843,6 @@ class ArucoLocalization(Node):
         return canvas
 
     # ------------------------------------------------------------------ drawing
-    @staticmethod
-    def _safe_px(pt, limit=10000):
-        """Convert a projected 2D point to bounded int tuple, or None if invalid/extreme."""
-        x, y = float(pt[0]), float(pt[1])
-        if not (math.isfinite(x) and math.isfinite(y)):
-            return None
-        if abs(x) > limit or abs(y) > limit:
-            return None
-        return (int(round(x)), int(round(y)))
-
     def _world_axes_px(self, t_cm):
         """Pixel positions of the tag centre and of the tips of the world X, Y, Z axes drawn from it."""
         pl = self.plane
@@ -648,8 +852,6 @@ class ArucoLocalization(Node):
             f = self._world_to_floor(unit)
             dirs.append(f[0] * pl['ex'] + f[1] * pl['ey'] + f[2] * pl['n'])
         pts = np.array([t_cm] + [np.asarray(t_cm) + length * d for d in dirs], dtype=np.float64).reshape(-1, 1, 3)
-        if np.any(pts[:, 0, 2] <= 1.0):
-            return None, None
         pr, _ = cv2.projectPoints(pts, np.zeros(3), np.zeros(3), self.camera_matrix, self.dist_coeffs)
         pr = pr.reshape(-1, 2)
         return pr[0], pr[1:]
@@ -659,15 +861,9 @@ class ArucoLocalization(Node):
         if self.plane is None or t_cm[2] <= 1.0:
             return
         o_f, tips = self._world_axes_px(t_cm)
-        if o_f is None:
-            return
-        o = self._safe_px(o_f)
-        if o is None:
-            return
+        o = (int(round(o_f[0])), int(round(o_f[1])))
         for name, tip, col in zip('XYZ', tips, ((0, 0, 255), (0, 255, 0), (255, 80, 0))):
-            p = self._safe_px(tip)
-            if p is None:
-                continue
+            p = (int(round(tip[0])), int(round(tip[1])))
             if math.hypot(p[0] - o[0], p[1] - o[1]) < 12:
                 # axis points (almost) straight at the camera: draw the usual 'out of the screen' symbol
                 cv2.circle(frame, o, 10, col, 3, cv2.LINE_AA)
@@ -678,11 +874,7 @@ class ArucoLocalization(Node):
                 cv2.putText(frame, name, (p[0] + 8, p[1] + 8), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col, 2, cv2.LINE_AA)
 
     def _annotate_marker(self, frame, mid, track, img_pts, rvec, tvec):
-        if float(np.asarray(tvec).ravel()[2]) > 1.0:
-            try:
-                cv2.drawFrameAxes(frame, self.camera_matrix, self.dist_coeffs, rvec, tvec, self.half * 1.5, 2)
-            except cv2.error:
-                pass
+        cv2.drawFrameAxes(frame, self.camera_matrix, self.dist_coeffs, rvec, tvec, self.half * 1.5, 2)
         self._draw_world_axes(frame, track.t)
 
         x, y, z = track.t
@@ -704,15 +896,12 @@ class ArucoLocalization(Node):
             spd = vinfo[0]
             cv2.putText(frame, f'v:{spd:.0f} cm/s', (int(br[0]), int(br[1]) + 60),
                         cv2.FONT_HERSHEY_PLAIN, 1.8, (255, 0, 255), 2, cv2.LINE_AA)
-            if spd > 0 and track.t[2] > 1.0:   # arrow = where the marker will be in 0.5 s at this velocity
-                tip = track.t + track.v * 0.5
-                if tip[2] > 1.0:
-                    ahead = np.array([track.t, tip], dtype=np.float64)
-                    pr, _ = cv2.projectPoints(ahead, np.zeros(3), np.zeros(3), self.camera_matrix, self.dist_coeffs)
-                    p0 = self._safe_px(pr[0, 0])
-                    p1 = self._safe_px(pr[1, 0])
-                    if p0 is not None and p1 is not None:
-                        cv2.arrowedLine(frame, p0, p1, (255, 0, 255), 3, tipLength=0.25)
+            if spd > 0:   # arrow = where the marker will be in 0.5 s at this velocity
+                ahead = np.array([track.t, track.t + track.v * 0.5], dtype=np.float64)
+                pr, _ = cv2.projectPoints(ahead, np.zeros(3), np.zeros(3), self.camera_matrix, self.dist_coeffs)
+                p0 = tuple(int(c) for c in pr[0, 0])
+                p1 = tuple(int(c) for c in pr[1, 0])
+                cv2.arrowedLine(frame, p0, p1, (255, 0, 255), 3, tipLength=0.25)
 
     def _project_world_polyline(self, pts_world_cm):
         if self.plane is None or pts_world_cm is None or len(pts_world_cm) < 2:
@@ -726,11 +915,7 @@ class ArucoLocalization(Node):
             pts_cam.reshape(-1, 1, 3), np.zeros(3), np.zeros(3),
             self.camera_matrix, self.dist_coeffs,
         )
-        pts_2d = pr.reshape(-1, 2)
-        finite = np.all(np.isfinite(pts_2d), axis=1) & (np.abs(pts_2d[:, 0]) <= 10000) & (np.abs(pts_2d[:, 1]) <= 10000)
-        if np.sum(finite) < 2:
-            return None
-        return np.round(pts_2d[finite]).astype(np.int32)
+        return pr.reshape(-1, 2).astype(np.int32)
 
     def _draw_setpoint(self, frame):
         """Overlay the planned trajectory, trails, and next target on the camera image."""
@@ -861,7 +1046,9 @@ class ArucoLocalization(Node):
 
     # ------------------------------------------------------------------ main loop
     def run(self):
-        self.cam = LatestFrameCamera(self.camera_index, self.frame_w, self.frame_h)
+        self.cam = LatestFrameCamera(
+            self.camera_index, self.frame_w, self.frame_h,
+            self.fps, self.image_format)
         if not self.cam.opened():
             raise RuntimeError(f'Could not open camera at index {self.camera_index}.')
         self.cam.start()
