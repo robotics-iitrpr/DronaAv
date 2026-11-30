@@ -40,7 +40,7 @@ installed and running.
 
    ```bash
    docker run --name dronaav --rm -it \
-     -p 8080:8080 \
+     -p 127.0.0.1:8080:8080 \
      --volume dronaav-calibration:/workspace/calibration-output \
      dronaav:humble
    ```
