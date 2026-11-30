@@ -64,11 +64,14 @@ class PlutoTrajectoryController(Node):
         # Steady-state physical attitude trim (deg) before RC mapping
         self.declare_parameter('roll_trim_deg', 0.0)
         self.declare_parameter('pitch_trim_deg', -0.50)
-        # Battery-compensated direct-thrust hover baseline:
-        # rc_hover_eff = clip(rc_hover - k_bat_hover * (v_bat_filt - v_bat_ref), rc_hover_min, rc_hover_max)
-        self.declare_parameter('rc_hover', 1690)
+        # Battery-compensated direct-thrust hover baseline (fitted from 1,266 real hover samples):
+        # Normal range (>= v_bat_knee): rc_hover - k_bat_hover * (v - v_bat_ref) (~220 us/V)
+        # Low-battery knee (< v_bat_knee): adds + k_bat_low_hover * (v_bat_knee - v)
+        self.declare_parameter('rc_hover', 1696)
         self.declare_parameter('v_bat_ref', 4.00)
-        self.declare_parameter('k_bat_hover', 400.0)
+        self.declare_parameter('k_bat_hover', 220.0)
+        self.declare_parameter('v_bat_knee', 3.82)
+        self.declare_parameter('k_bat_low_hover', 850.0)
         self.declare_parameter('rc_hover_min', 1560)
         self.declare_parameter('rc_hover_max', 1850)
         self.declare_parameter('bat_lpf_alpha', 0.05)
@@ -133,6 +136,8 @@ class PlutoTrajectoryController(Node):
         self.rc_hover = int(self.get_parameter('rc_hover').value)
         self.v_bat_ref = float(self.get_parameter('v_bat_ref').value)
         self.k_bat_hover = float(self.get_parameter('k_bat_hover').value)
+        self.v_bat_knee = float(self.get_parameter('v_bat_knee').value)
+        self.k_bat_low_hover = float(self.get_parameter('k_bat_low_hover').value)
         self.rc_hover_min = int(self.get_parameter('rc_hover_min').value)
         self.rc_hover_max = int(self.get_parameter('rc_hover_max').value)
         self.bat_lpf_alpha = float(self.get_parameter('bat_lpf_alpha').value)
@@ -308,8 +313,10 @@ class PlutoTrajectoryController(Node):
         self.last_imu_time = self._now_sec()
 
     def _effective_rc_hover(self) -> int:
-        """Battery-compensated hover throttle (us): rises as voltage drops."""
+        """Piecewise battery-compensated hover throttle (us): rises as voltage drops."""
         raw = self.rc_hover - self.k_bat_hover * (self.bat_filt - self.v_bat_ref)
+        if self.bat_filt < self.v_bat_knee:
+            raw += self.k_bat_low_hover * (self.v_bat_knee - self.bat_filt)
         return int(np.clip(round(raw), self.rc_hover_min, self.rc_hover_max))
 
     def _setpoint_cb(self, msg: Odometry):

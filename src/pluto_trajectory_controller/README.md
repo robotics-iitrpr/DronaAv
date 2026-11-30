@@ -71,8 +71,9 @@ src/pluto_trajectory_controller/
 | `rc_per_deg` | `5.0` | Linear fallback scaling when `magis_rc_rate <= 0`. |
 | `max_angle_deg` | `12.0` | Commanded roll/pitch tilt clamp (`deg`). |
 | `roll_trim_deg`, `pitch_trim_deg` | `0.0`, `-0.50` | Static physical trim (`deg`) added before RC expo inversion. |
-| `rc_hover` | `1690` | Baseline direct-thrust hover PWM (`µs`) at `v_bat_ref` (`4.00 V`). |
-| `v_bat_ref`, `k_bat_hover` | `4.00`, `400.0` | Battery compensation (`µs/V`): `rc_hover_eff = clip(rc_hover - k_bat_hover * (bat_filt - v_bat_ref), rc_hover_min, rc_hover_max)`. |
+| `rc_hover` | `1696` | Baseline direct-thrust hover PWM (`µs`) at `v_bat_ref` (`4.00 V`). |
+| `v_bat_ref`, `k_bat_hover` | `4.00`, `220.0` | Normal battery slope (`µs/V` above `v_bat_knee`): `rc_hover - k_bat_hover * (bat_filt - v_bat_ref)`. |
+| `v_bat_knee`, `k_bat_low_hover` | `3.82`, `850.0` | Extra LiPo low-voltage sag boost (`µs/V`) below `3.82 V`. |
 | `rc_hover_min`, `rc_hover_max`, `bat_lpf_alpha` | `1560`, `1850`, `0.05` | Safe clamp (`µs`) and LPF smoothing factor on `SensorMsg.battery`. |
 | `k_thrust` | `800.0` | Thrust-to-PWM slope (`µs/N`) around `m * g`. |
 | `max_throttle_delta` | `150` | Clamps `rc_throttle` to `rc_hover_eff ± 150 µs`. |
