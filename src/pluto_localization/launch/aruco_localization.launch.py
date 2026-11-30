@@ -35,6 +35,8 @@ def generate_launch_description():
                               description='Apply saved V4L2 controls once at startup'),
         DeclareLaunchArgument('north_angle_deg', default_value='0.0',
                               description='Angle of Magnetic North from the floor +X axis (deg, CCW from above)'),
+        DeclareLaunchArgument('roi_size_px', default_value='360',
+                              description='Kalman-predicted ROI crop size in pixels (<=0 disables ROI)'),
     ]
 
     node = Node(
@@ -61,6 +63,7 @@ def generate_launch_description():
             'restore_camera_settings': ParameterValue(
                 LaunchConfiguration('restore_camera_settings'), value_type=bool),
             'north_angle_deg': ParameterValue(LaunchConfiguration('north_angle_deg'), value_type=float),
+            'roi_size_px': ParameterValue(LaunchConfiguration('roi_size_px'), value_type=int),
         }],
     )
 
