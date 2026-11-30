@@ -31,8 +31,8 @@ setup(
 
     zip_safe=True,
 
-    maintainer='user',
-    maintainer_email='user@example.com',
+    maintainer='Project Maintainer',
+    maintainer_email='maintainer@example.org',
 
     description='Browser webcam to ROS 2 image bridge',
 

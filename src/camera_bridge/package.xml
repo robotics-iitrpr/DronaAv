@@ -6,7 +6,7 @@
 
   <description>Browser webcam to ROS 2 image bridge</description>
 
-  <maintainer email="user@example.com">user</maintainer>
+  <maintainer email="maintainer@example.org">Project Maintainer</maintainer>
 
   <license>Apache-2.0</license>
 

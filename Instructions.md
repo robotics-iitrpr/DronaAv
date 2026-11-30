@@ -12,7 +12,7 @@ the software setup to do on the host PC.
 3. Clone the repository onto the host PC:
 
    ```bash
-   git clone https://github.com/Team6739/DronaAv.git
+   git clone <repository-url> DronaAv
    cd DronaAv
    ```
 

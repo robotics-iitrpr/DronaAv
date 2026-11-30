@@ -4,7 +4,7 @@
   <name>camera_calibration</name>
   <version>0.1.0</version>
   <description>ChArUco camera calibration for overhead ArUco localization camera.</description>
-  <maintainer email="robotics@iitrpr.ac.in">robotics-iitrpr</maintainer>
+  <maintainer email="maintainer@example.org">Project Maintainer</maintainer>
   <license>GPL-3.0-or-later</license>
 
   <exec_depend>rclpy</exec_depend>

@@ -83,7 +83,7 @@ src/pluto_localization/
 
 ### 1. Clone, checkout, and install dependencies
 ```bash
-git clone https://github.com/robotics-iitrpr/DronaAv.git ~/DronaAv
+git clone <repository-url> ~/DronaAv
 cd ~/DronaAv
 git checkout controller_node
 

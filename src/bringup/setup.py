@@ -15,8 +15,8 @@ setup(
     ],
     install_requires=['setuptools'],
     zip_safe=True,
-    maintainer='robotics-iitrpr',
-    maintainer_email='robotics@iitrpr.ac.in',
+    maintainer='Project Maintainer',
+    maintainer_email='maintainer@example.org',
     description='Launch the Pluto drone ROS 2 stack for one drone.',
     license='GPL-3.0-or-later',
 )

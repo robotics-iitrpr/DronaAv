@@ -29,7 +29,7 @@ sudo apt install -y git python3-pip python3-colcon-common-extensions \
 sudo rosdep init          # skip if already initialized
 rosdep update
 
-git clone https://github.com/robotics-iitrpr/DronaAv.git
+git clone <repository-url> DronaAv
 cd DronaAv
 ```
 

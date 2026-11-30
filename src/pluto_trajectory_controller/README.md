@@ -133,7 +133,7 @@ src/pluto_trajectory_controller/
 
 ### 1. First-time workspace setup on the new PC
 ```bash
-git clone https://github.com/robotics-iitrpr/DronaAv.git ~/DronaAv
+git clone <repository-url> ~/DronaAv
 cd ~/DronaAv
 git checkout controller_node
 
