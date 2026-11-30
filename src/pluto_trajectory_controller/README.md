@@ -62,10 +62,10 @@ src/pluto_trajectory_controller/
 | `drone_id` | `1` | Integer ID (`1..4`) namespacing `/dN_*` topics and services. |
 | `control_rate_hz` | `50.0` | Control loop frequency (`dt = 0.02 s`). |
 | `mass_kg` | `0.058` | Pluto 1.2 + ArUco marker mass (`kg`). |
-| `kp_pos` | `[1.2, 1.2, 2.2]` | Outer position P gains `[x, y, z]`. |
-| `ki_pos` | `[0.05, 0.05, 0.12]` | Outer position I gains `[x, y, z]` (`int_pos` clamped to `±0.6`). |
-| `kp_vel` | `[2.0, 2.0, 4.0]` | Inner velocity P gains `[x, y, z]`. |
-| `ki_vel` | `[0.22, 0.22, 0.50]` | Inner velocity I gains `[x, y, z]` (`int_vel` clamped to `±1.2`). |
+| `kp_pos` | `[1.4, 1.4, 2.2]` | Outer position P gains `[x, y, z]`. |
+| `ki_pos` | `[0.06, 0.06, 0.12]` | Outer position I gains `[x, y, z]` (`int_pos` clamped to `±0.6`). |
+| `kp_vel` | `[2.2, 2.2, 4.0]` | Inner velocity P gains `[x, y, z]`. |
+| `ki_vel` | `[0.26, 0.26, 0.50]` | Inner velocity I gains `[x, y, z]` (`int_vel` clamped to `±1.2`). |
 | `kd_vel` | `[0.0, 0.0, 0.0]` | Inner velocity D gains `[x, y, z]` (`0` avoids amplifying vision velocity noise). |
 | `magis_rc_rate`, `magis_rc_expo` | `90`, `65` | MagisV2 `lookupPitchRollRC` parameters (`rc_curves.cpp`) inverted by `_angle_deg_to_rc_delta()`. Set `magis_rc_rate <= 0` to fall back to linear `rc_per_deg`. |
 | `rc_per_deg` | `5.0` | Linear fallback scaling when `magis_rc_rate <= 0`. |
