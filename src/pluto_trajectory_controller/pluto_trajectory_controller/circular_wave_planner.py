@@ -6,6 +6,11 @@ to /d{drone_id}_trajectory_setpoint for pluto_trajectory_controller:
   Stage 1 (0 .. t_lift)              : Smooth cosine vertical climb to z_center
   Stage 2 (t_lift .. t_lift+t_trans) : Smooth cosine horizontal transit to orbit entry
   Stage 3 (> t_lift + t_trans)       : Cosine-ramped 3D circular sine-wave orbit
+
+By default (center_on_drone:=True) the circle is centred on the drone's own x/y position
+at the moment it is armed, so the drone starts at the centre of the circle and the orbit
+entry is `radius` metres in +X from it. Set center_on_drone:=False to use the fixed world
+centre (center_x, center_y) instead.
 """
 
 import math
@@ -27,7 +32,8 @@ class CircularWavePlanner(Node):
         self.declare_parameter('wait_for_arm', True)
         self.declare_parameter('start_at_current_pos', True)
 
-        self.declare_parameter('center_x', 0.0)
+        self.declare_parameter('center_on_drone', True)  # circle centre = drone's x/y at arming
+        self.declare_parameter('center_x', 0.0)          # only used if center_on_drone is False
         self.declare_parameter('center_y', 0.0)
         self.declare_parameter('z_center', 1.0)
         self.declare_parameter('floor_z', 0.02)
@@ -48,6 +54,7 @@ class CircularWavePlanner(Node):
         self.wait_for_arm = bool(self.get_parameter('wait_for_arm').value)
         self.start_at_current_pos = bool(self.get_parameter('start_at_current_pos').value)
 
+        self.center_on_drone = bool(self.get_parameter('center_on_drone').value)
         self.cx = float(self.get_parameter('center_x').value)
         self.cy = float(self.get_parameter('center_y').value)
         self.z0 = float(self.get_parameter('z_center').value)
@@ -64,6 +71,9 @@ class CircularWavePlanner(Node):
         self.duration = float(self.get_parameter('duration').value)
 
         self.has_odom = False
+        self.last_x = self.cx
+        self.last_y = self.cy
+        self.last_z = self.z_floor
         self.spawn_x = self.cx
         self.spawn_y = self.cy
         self.spawn_z = self.z_floor
@@ -92,6 +102,7 @@ class CircularWavePlanner(Node):
         self.get_logger().info(
             f'CircularWavePlanner ready for drone_id={self.drone_id} | '
             f'R={self.R:.2f}m, z0={self.z0:.2f}m, Az={self.Az:.2f}m, '
+            f'center={"drone" if self.center_on_drone else "world"}, '
             f'omega={self.w:.2f}rad/s, wait_for_arm={self.wait_for_arm}'
         )
 
@@ -99,8 +110,9 @@ class CircularWavePlanner(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def _odom_cb(self, msg: Odometry):
+        p = msg.pose.pose.position
+        self.last_x, self.last_y, self.last_z = float(p.x), float(p.y), float(p.z)
         if not self.has_odom:
-            p = msg.pose.pose.position
             self.spawn_x = float(p.x)
             self.spawn_y = float(p.y)
             self.spawn_z = float(p.z)
@@ -114,18 +126,35 @@ class CircularWavePlanner(Node):
         if msg.data and not self.is_armed:
             self.is_armed = True
             self.start_time = self._now_sec()
+            if self.has_odom:
+                # re-lock to where the drone is right now, so the circle is centred on it
+                # even if it was moved after this node started
+                self.spawn_x, self.spawn_y, self.spawn_z = self.last_x, self.last_y, self.last_z
+                self.get_logger().info(
+                    f'Circle centre locked at drone position '
+                    f'({self.spawn_x:.2f}, {self.spawn_y:.2f})'
+                    if self.center_on_drone else
+                    f'Start position locked at ({self.spawn_x:.2f}, {self.spawn_y:.2f})'
+                )
             self.get_logger().info(f'Drone {self.drone_id} armed -> starting circular wave trajectory')
         elif not msg.data:
             self.is_armed = False
             self.start_time = None
 
     def _compute_setpoint(self, t: float):
-        x0 = self.spawn_x if self.start_at_current_pos else self.cx
-        y0 = self.spawn_y if self.start_at_current_pos else self.cy
+        # centred-on-drone always starts the climb from the drone's own x/y
+        from_spawn = self.start_at_current_pos or self.center_on_drone
+        x0 = self.spawn_x if from_spawn else self.cx
+        y0 = self.spawn_y if from_spawn else self.cy
         z0_start = self.spawn_z if self.start_at_current_pos else self.z_floor
 
-        entry_x = self.cx + self.R
-        entry_y = self.cy
+        if self.center_on_drone:
+            cx, cy = self.spawn_x, self.spawn_y   # drone sits at the centre of the circle
+        else:
+            cx, cy = self.cx, self.cy
+
+        entry_x = cx + self.R
+        entry_y = cy
 
         if t <= self.t_lift:
             # Stage 1: Smooth cosine vertical climb at spawn (x0, y0)
@@ -149,8 +178,8 @@ class CircularWavePlanner(Node):
         if self.duration > 0.0 and tau > self.duration:
             theta_end = self.w * (self.duration - 0.5 * min(self.t_orbit_ramp, self.duration))
             return (
-                self.cx + self.R * math.cos(theta_end),
-                self.cy + self.R * math.sin(theta_end),
+                cx + self.R * math.cos(theta_end),
+                cy + self.R * math.sin(theta_end),
                 self.z0,
             ), (0.0, 0.0, 0.0)
 
@@ -167,8 +196,8 @@ class CircularWavePlanner(Node):
             daz_dt = 0.0
 
         a_eff = self.Az * az_scale
-        xd = self.cx + self.R * math.cos(theta)
-        yd = self.cy + self.R * math.sin(theta)
+        xd = cx + self.R * math.cos(theta)
+        yd = cy + self.R * math.sin(theta)
         zd = self.z0 + a_eff * math.sin(self.N * theta)
 
         vxd = -self.R * w_eff * math.sin(theta)
