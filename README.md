@@ -180,6 +180,27 @@ python3 launch/launch_px4_sim.py
 
 The Micro XRCE-DDS Agent terminal should now start printing topic-creation messages as the connection is established.
 
+### Alternative: Start the Camera World
+
+Use this instead of `launch_px4_sim.py` in Terminal 2. The camera-world launch
+starts its own Gazebo world and PX4 SITL, so do not run both launchers at once.
+Build and launch it from the ROS 2 workspace:
+
+```bash
+cd ~/DronaAv/px4_ws
+source /opt/ros/humble/setup.bash
+colcon build --packages-select px4_camera_world
+source install/setup.bash
+ros2 launch px4_camera_world sim.launch.py
+```
+
+By default, the launch uses `~/DronaAv/PX4-Autopilot`. To use another PX4
+checkout, pass its path:
+
+```bash
+ros2 launch px4_camera_world sim.launch.py px4_dir:=/path/to/PX4-Autopilot
+```
+
 ### Terminal 3: Start the Roll-Pitch-Yaw-Throttle Offboard Controller
 
 The `rpyt_offboard.py` script is already provided in the repository root.
