@@ -1,0 +1,16 @@
+services:
+  dronaav:
+    build: .
+    image: dronaav:humble
+    container_name: dronaav
+    init: true
+    ports:
+      - "8080:8080"
+    volumes:
+      - calibration-data:/workspace/calibration-output
+    working_dir: /workspace
+    command: ["sleep", "infinity"]
+
+volumes:
+  calibration-data:
+    name: dronaav-calibration

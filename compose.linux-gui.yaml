@@ -1,0 +1,8 @@
+# Optional X11 forwarding for the OpenCV calibration/localization windows on
+# an Ubuntu desktop host. Start with this file in addition to compose.yaml.
+services:
+  dronaav:
+    environment:
+      DISPLAY: ${DISPLAY}
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
