@@ -1,0 +1,84 @@
+__max_num_of_instances: &max_num_of_instances 2
+
+module_name: ekf2
+parameters:
+- group: EKF2
+  definitions:
+    EKF2_OF${i}_CTRL:
+      description:
+        short: Optical flow sensor ${i} aiding
+        long: Enable optical flow fusion for sensor slot ${i}.
+      type: boolean
+      default: [1, 0]
+      num_instances: *max_num_of_instances
+      instance_start: 0
+    EKF2_OF${i}_GATE:
+      description:
+        short: Gate size for optical flow sensor ${i} fusion
+        long: Sets the number of standard deviations used by the innovation consistency
+          test.
+      type: float
+      default: 3.0
+      min: 1.0
+      unit: SD
+      decimal: 1
+      num_instances: *max_num_of_instances
+      instance_start: 0
+    EKF2_OF${i}_N_MIN:
+      description:
+        short: Optical flow sensor ${i} minimum noise
+        long: Measurement noise for the optical flow sensor when it's reported quality
+          metric is at the maximum
+      type: float
+      default: 0.15
+      min: 0.05
+      unit: rad/s
+      decimal: 2
+      num_instances: *max_num_of_instances
+      instance_start: 0
+    EKF2_OF${i}_N_MAX:
+      description:
+        short: Optical flow sensor ${i} maximum noise
+        long: Measurement noise for the optical flow sensor when it's reported quality
+          metric is at the minimum
+      type: float
+      default: 0.5
+      min: 0.05
+      unit: rad/s
+      decimal: 2
+      num_instances: *max_num_of_instances
+      instance_start: 0
+    EKF2_OF${i}_QMIN:
+      description:
+        short: In air optical flow sensor ${i} minimum quality
+        long: Optical Flow data will only be used in air if the sensor reports a
+          quality metric >= EKF2_OF${i}_QMIN
+      type: int32
+      default: 1
+      min: 0
+      max: 255
+      num_instances: *max_num_of_instances
+      instance_start: 0
+    EKF2_OF${i}_QMINGND:
+      description:
+        short: On ground optical flow sensor ${i} minimum quality
+        long: Optical Flow data will only be used on the ground if the sensor reports
+          a quality metric >= EKF2_OF${i}_QMINGND
+      type: int32
+      default: 0
+      min: 0
+      max: 255
+      num_instances: *max_num_of_instances
+      instance_start: 0
+    EKF2_OF${i}_GYR_SRC:
+      description:
+        short: Optical flow sensor ${i} angular rate compensation source
+        long: 'Auto: use gyro from optical flow message if available, internal gyro otherwise.
+               Internal: always use internal gyro'
+      type: enum
+      values:
+        0: Auto
+        1: Internal
+      default: 0
+      num_instances: *max_num_of_instances
+      instance_start: 0

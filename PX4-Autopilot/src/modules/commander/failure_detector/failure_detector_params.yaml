@@ -1,0 +1,91 @@
+module_name: failure_detector
+parameters:
+- group: Failure Detector
+  definitions:
+    FD_TILT_ERROR:
+      description:
+        short: FailureDetector Max Tilt Error
+        long: |-
+          Maximum angle between the vehicle tilt and the attitude setpoint tilt before FailureDetector triggers the attitude_failure flag.
+          Without a recent attitude setpoint, e.g. on rovers, the tilt from level is checked instead.
+          The flag triggers flight termination (if @CBRK_FLIGHTTERM = 0),
+          which sets outputs to their failsafe values.
+          On takeoff the flag triggers lockdown (irrespective of @CBRK_FLIGHTTERM),
+          which disarms motors but does not set outputs to failsafe values.
+          The check is paused for the first 5 s after a VTOL quad-chute or aborted front transition.
+
+          Set to -1 to disable.
+      type: float
+      default: 60
+      min: -1
+      max: 180
+      unit: deg
+      decimal: 0
+    FD_TILT_ERROR_T:
+      description:
+        short: Tilt failure trigger time
+        long: Seconds (decimal) that the tilt error has to exceed FD_TILT_ERROR before being considered as a failure.
+      type: float
+      default: 1.0
+      unit: s
+      min: 0.02
+      max: 5
+      decimal: 2
+    FD_EXT_ATS_EN:
+      description:
+        short: Enable PWM input from external ATS for failsafe
+        long: |-
+          Enable PWM input on for engaging failsafe from an external automatic trigger system (ATS)
+
+          Enabled on either AUX5 or MAIN5 depending on board.
+          External ATS is required by ASTM F3322-18.
+      type: boolean
+      default: 0
+      reboot_required: true
+    FD_EXT_ATS_TRIG:
+      description:
+        short: External ATS PWM threshold for failsafe
+        long: |-
+          The PWM threshold from external automatic trigger system for engaging failsafe
+
+          External ATS is required by ASTM F3322-18.
+      type: int32
+      default: 1900
+      unit: us
+      decimal: 2
+    FD_IMB_PROP_THR:
+      description:
+        short: Imbalanced propeller check threshold
+        long: |-
+          Value at which the imbalanced propeller metric (based on horizontal and
+          vertical acceleration variance) triggers a failure
+
+          Setting this value to 0 disables the feature.
+      type: int32
+      default: 30
+      min: 0
+      max: 1000
+      increment: 1
+    FD_ALT_LOSS:
+      description:
+        short: Altitude loss threshold for termination and parachute deployment
+        long: |-
+          Maximum altitude loss allowed before the vehicle terminates and deploys the parachute. Set to 0 to disable.
+      type: float
+      default: 0.0
+      min: 0.0
+      max: 200.0
+      unit: m
+      decimal: 1
+      increment: 0.5
+    FD_ALT_LOSS_T:
+      description:
+        short: Altitude loss failure trigger time
+        long: |-
+          Seconds that the altitude loss threshold must be exceeded before the failure is declared.
+      type: float
+      default: 1.0
+      min: 0.02
+      max: 5.0
+      unit: s
+      decimal: 2
