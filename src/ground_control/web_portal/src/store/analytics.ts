@@ -919,18 +919,16 @@ export function runPreFlightValidation(
     sysStatus = 'FAIL';
     sysMeasured = 'WS Disconnected';
     sysDetail = 'ROS 2 WebSocket server (127.0.0.1:8765) is unreachable.';
-  } else if (
-    freshOdomCount < expectedActiveCount ||
-    lowBatDrones.length > 0 ||
-    !readiness.estopPublishable
-  ) {
+  } else if (lowBatDrones.length > 0 || !readiness.estopPublishable) {
     sysStatus = 'FAIL';
-    sysMeasured = `Odom ${freshOdomCount}/${expectedActiveCount} | E-Stop ${readiness.estopPublishable ? 'OK' : 'LOCKED'}`;
+    sysMeasured = `E-Stop ${readiness.estopPublishable ? 'OK' : 'LOCKED'} | Bat ${lowBatDrones.length > 0 ? 'CRIT' : 'OK'}`;
     sysDetail = !readiness.estopPublishable
       ? 'Remote E-Stop topic is not in websocket_server publish_allowlist!'
-      : lowBatDrones.length > 0
-        ? `Critical battery (<15%) reported on ${lowBatDrones.map((d) => d.namespace).join(', ')}.`
-        : `Only ${freshOdomCount}/${expectedActiveCount} active drones have fresh ROS odometry (<250 ms).`;
+      : `Critical battery (<15%) reported on ${lowBatDrones.map((d) => d.namespace).join(', ')}.`;
+  } else if (freshOdomCount < expectedActiveCount) {
+    sysStatus = 'WARN';
+    sysMeasured = `Odom ${freshOdomCount}/${expectedActiveCount} (Arming OK)`;
+    sysDetail = `Localization is inactive or stale (${freshOdomCount}/${expectedActiveCount} <250 ms), which is not required for arming; closed-loop trajectory flight still needs fresh odometry.`;
   } else if (!readiness.videoHealthy) {
     sysStatus = 'WARN';
     sysMeasured = `Odom ${freshOdomCount}/${expectedActiveCount} | Video Offline`;
@@ -948,7 +946,7 @@ export function runPreFlightValidation(
     title: '5. Live System & Safety Readiness',
     status: sysStatus,
     measuredValue: sysMeasured,
-    limitText: 'WS + Odom <250ms + E-Stop',
+    limitText: 'WS + E-Stop + Bat (Odom optional to arm)',
     detail: sysDetail,
   });
 
