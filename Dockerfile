@@ -9,6 +9,8 @@ RUN apt-get update \
         python3-colcon-common-extensions \
         python3-pip \
         python3-rosdep \
+        qv4l2 \
+        v4l-utils \
     && rm -rf /var/lib/apt/lists/*
 
 RUN rosdep update

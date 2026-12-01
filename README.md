@@ -54,14 +54,22 @@ source install/setup.bash
 
 ### Docker
 
-From the repository root:
+For the Docker workflow used by the team, see [Instructions.md](Instructions.md).
+It uses Docker Compose to build the ROS workspace, publish the browser camera at
+port `8080`, and preserve camera calibration data in a Docker volume.
+
+From the repository root, start the same setup with:
 
 ```bash
-docker build -t dronaav:humble .
-docker run --rm -it --net=host dronaav:humble
+xhost +local:root
+docker compose -f compose.yaml -f compose.linux-gui.yaml up --build -d
+docker compose -f compose.yaml -f compose.linux-gui.yaml exec dronaav bash
 ```
 
-Inside the container, run `source install/setup.bash`.
+The container connects to the Pluto over the host PC's network. Open
+`http://localhost:8080` on the host to use the browser camera. The Linux GUI
+override forwards X11 for OpenCV calibration and localization windows. After
+stopping the container, revoke local X11 access with `xhost -local:root`.
 
 ## Configure the drone
 

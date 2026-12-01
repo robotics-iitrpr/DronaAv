@@ -21,64 +21,43 @@ the software setup to do on the host PC.
 Run these commands from the repository root on the host PC. Docker must be
 installed and running.
 
-1. Build the image:
+1. On an Ubuntu desktop host, allow local container windows to use the display,
+   then build the image and start the container:
 
    ```bash
-   docker build -t dronaav:humble .
+   xhost +local:root
+   docker compose -f compose.yaml -f compose.linux-gui.yaml up --build -d
    ```
 
-   The Dockerfile installs dependencies and builds the ROS workspace as part of
-   this step.
+   Docker installs dependencies and builds the ROS workspace into the image.
+   Compose publishes the camera page on port `8080` and creates a persistent
+   volume named `dronaav-calibration` for calibration output.
 
-2. Create a persistent Docker volume for the camera calibration output:
+2. Open a shell in the running container:
 
    ```bash
-   docker volume create dronaav-calibration
+   docker compose exec dronaav bash
    ```
 
-3. Start an interactive container and forward port `8080`:
+   ROS and the workspace are sourced automatically in interactive shells. If
+   you open a shell another way, run `source /workspace/install/setup.bash`.
+   Additional shells can be opened from the host with the same command above.
+
+   The host PC must be connected to the Pluto's Wi-Fi network. The container
+   connects to the drone over the host's network; camera access is through the
+   browser page and does not require passing a USB device into Docker.
+
+To rebuild after changing source code, run `docker compose up --build -d` again.
+To stop the container while keeping calibration data, run:
 
    ```bash
-   docker run --name dronaav --rm -it \
-     -p 8080:8080 \
-     --volume dronaav-calibration:/workspace/calibration-output \
-     dronaav:humble
-   ```
-
-4. In the container terminal, source ROS, build the workspace, and source the
-   workspace overlay:
-
-   ```bash
-   source /opt/ros/humble/setup.bash
-   cd /workspace
-   colcon build --symlink-install
-   source install/setup.bash
-   ```
-
-   The image build already builds the workspace; this build is useful if the
-   source has changed since the image was built.
-
-5. To open another terminal in the running container, leave the first terminal
-   running and execute this on the host PC:
-
-   ```bash
-   docker exec -it dronaav bash
-   ```
-
-   In the new container terminal, source ROS and the workspace overlay before
-   running ROS commands:
-
-   ```bash
-   source /opt/ros/humble/setup.bash
-   cd /workspace
-   source install/setup.bash
+   docker compose -f compose.yaml -f compose.linux-gui.yaml down
    ```
 
 ## Team: calibrate the camera
 
-Camera frames are supplied by the browser through the camera web server. Use
-the browser-stream calibration workflow once the corresponding code changes
-are available. Save the resulting calibration file to
+Camera frames are supplied by the browser through the camera web server. Save
+the resulting calibration file to
 `/workspace/calibration-output/camera_calibration.npz` so the bringup command
 below can find it.
 
@@ -86,16 +65,28 @@ To make the browser camera stream available during calibration, start the
 camera server in a container terminal:
 
 ```bash
-source /opt/ros/humble/setup.bash
-cd /workspace
-source install/setup.bash
 ros2 run camera_bridge camera_server
 ```
 
 On the host PC, open [http://localhost:8080](http://localhost:8080), allow
 camera access, and select **Start Camera**. The server publishes the incoming
-frames to `/camera/image_raw`. When calibration is complete, stop the camera
-server with `Ctrl+C`; the bringup launch starts its own camera server.
+frames to `/camera/image_raw`. In another container terminal, launch ChArUco
+calibration and save its output into the persistent volume:
+
+```bash
+ros2 launch camera_calibration camera_calibration.launch.py \
+  camera_topic:=/camera/image_raw \
+  enable_camera_gui:=false \
+  restore_camera_settings:=false \
+  output:=/workspace/calibration-output/camera_calibration.npz \
+  log_file:=/workspace/calibration-output/camera_calibration_log.csv
+```
+
+The Linux GUI Compose override forwards the host's X11 display for the
+calibration and localization windows. On hosts without X11, Docker can still
+build the workspace and run the camera bridge, but the OpenCV calibration and
+localization windows are unavailable. When calibration is complete, stop the
+camera server with `Ctrl+C`; the bringup launch starts its own camera server.
 
 ## Team: launch bringup and open the camera page
 
@@ -105,9 +96,6 @@ the ID printed on the drone's marker:
 ```bash
 DRONE_IP="replace-with-drone-ip"
 MARKER_ID="replace-with-marker-id"
-source /opt/ros/humble/setup.bash
-cd /workspace
-source install/setup.bash
 ros2 launch bringup bringup.launch.py \
   drone_id:=1 \
   ip_address:="$DRONE_IP" \
@@ -124,4 +112,10 @@ running while using the page.
 Starting bringup does **not** arm the drone. Calibrate the floor and verify
 tracking before any flight.
 
-When finished, stop the running processes with `Ctrl+C`.
+When finished, stop the running processes with `Ctrl+C`, then stop the
+container and revoke local X11 access from the host:
+
+```bash
+docker compose -f compose.yaml -f compose.linux-gui.yaml down
+xhost -local:root
+```

@@ -1,0 +1,19 @@
+services:
+  ros2:
+    image: dronaav:humble
+    container_name: ros2
+
+    ports:
+      - "8080:8080"
+
+    environment:
+      - DISPLAY=${DISPLAY}
+      - QT_X11_NO_MITSHM=1
+
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+
+    devices:
+      - /dev/video1:/dev/video1
+
+    command: sleep infinity
