@@ -1,26 +1,54 @@
 # PX4 Camera World
 
-This package starts a Gazebo world with one PX4 SITL X500 carrying an ArUco
-marker and one fixed, downward-facing camera. The camera is at 5.0 m and
+This package starts four PX4 SITL X500s in one Gazebo world, each carrying a
+different 70 mm ArUco marker (IDs 0-3), under one fixed, downward-facing
+camera. The camera is at 5.0 m, has a 1.1 rad horizontal field of view, and
 publishes a 1920x1080 image at 30 Hz on `/overhead_camera/image`. The localizer
-uses the Gazebo camera calibration and a 70 mm ArUco marker (ID 0), then
-publishes the estimated drone pose as `nav_msgs/Odometry` on
-`/x500_0/vision/odom`.
+detects all four markers in that image and publishes each estimated pose as
+`nav_msgs/Odometry` on `/x500_<id>/vision/odom`.
 
-Build and source the ROS 2 workspace:
+| Drone ID | Gazebo model | ArUco ID | Localization topic | PX4 ROS 2 namespace |
+|---|---|---|---|---|
+| 0 | `x500_0` | 0 | `/x500_0/vision/odom` | `/drone_0/fmu/...` |
+| 1 | `x500_1` | 1 | `/x500_1/vision/odom` | `/drone_1/fmu/...` |
+| 2 | `x500_2` | 2 | `/x500_2/vision/odom` | `/drone_2/fmu/...` |
+| 3 | `x500_3` | 3 | `/x500_3/vision/odom` | `/drone_3/fmu/...` |
+
+Build PX4 SITL, then build and source the ROS 2 workspace:
 
 ```bash
-cd px4_ws
+cd PX4-Autopilot
+make px4_sitl_default
+cd ../px4_ws
 colcon build --packages-select px4_camera_world
 source install/setup.bash
 ```
 
-Start the simulation after PX4-Autopilot and Gazebo Harmonic have been built
-and installed, with ROS-Gazebo bridge, OpenCV ArUco, and Tk available:
+Start the simulation:
 
 ```bash
 ros2 launch px4_camera_world sim.launch.py
 ```
+
+The launch starts Gazebo once, then starts four PX4 instances (`-i 0` through
+`-i 3`) attached to the four models already in the world. PX4 assigns system
+IDs 1-4, and the PX4 DDS clients use the `drone_<id>` namespaces shown above.
+No controllers are started.
+
+Start the shared Micro XRCE-DDS Agent and QGroundControl separately from the
+repository root:
+
+```bash
+python3 launch/launch_qgc_agent.py
+```
+
+Run this helper once; its agent listens on UDP port 8888 for all four PX4
+clients, and its single QGroundControl instance can display all four vehicles.
+
+PX4, Gazebo Harmonic, ROS-Gazebo bridge, OpenCV ArUco, and Tk must be available.
+The QGroundControl helper requires `MicroXRCEAgent` on `PATH` and the executable
+`QGroundControl-x86_64.AppImage` in the repository root. It selects offscreen
+mode when no graphical display is available.
 
 The launch file defaults to `PX4-Autopilot/` in the repository root. To use a
 different PX4 checkout:
@@ -29,10 +57,19 @@ different PX4 checkout:
 ros2 launch px4_camera_world sim.launch.py px4_dir:=/path/to/PX4-Autopilot
 ```
 
-PX4 connects to the tagged X500 already in the world, so no additional drone
-is spawned. The launch opens a camera monitor window with the detected marker
-and estimated position/orientation. The camera image can also be inspected
-with Gazebo Transport:
+The four model variants are generated from the base X500 ArUco model using
+OpenCV's `DICT_4X4_50` dictionary. To regenerate them after changing the base
+model:
+
+```bash
+python3 src/px4_camera_world/scripts/generate_aruco_models.py
+```
+
+The camera monitor previews and re-detects tags at 5 Hz to avoid duplicating
+full-rate image processing; the localizer continues to process incoming camera
+frames independently. It shows the four detected tags and their latest
+camera-derived poses. The camera image can also be inspected with Gazebo
+Transport:
 
 ```bash
 gz topic -e -t /overhead_camera/image

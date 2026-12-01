@@ -1,0 +1,12 @@
+============================= test session starts ==============================
+platform linux -- Python 3.10.12, pytest-9.2.0, pluggy-1.7.0
+cachedir: /home/syed/pluto/DronaAvPX4/build/pluto_trajectory_controller/.pytest_cache
+rootdir: /home/syed/pluto/DronaAvPX4/px4_ws/src/pluto_trajectory_controller
+collected 15 items
+
+test/test_coordinate_frames.py .....                                     [ 33%]
+test/test_vehicle_topics.py .......                                      [ 80%]
+test/test_vertical_control.py ...                                        [100%]
+
+- generated xml file: /home/syed/pluto/DronaAvPX4/build/pluto_trajectory_controller/pytest.xml -
+============================== 15 passed in 0.43s ==============================

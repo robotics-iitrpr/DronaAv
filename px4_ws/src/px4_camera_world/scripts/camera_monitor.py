@@ -16,18 +16,26 @@ from sensor_msgs.msg import Image
 PREVIEW_WIDTH = 960
 PREVIEW_HEIGHT = 540
 IMAGE_TOPIC = "/overhead_camera/image"
-ODOM_TOPIC = "/x500_0/vision/odom"
-MARKER_ID = 0
+DRONE_NAMES = [f"x500_{drone_id}" for drone_id in range(4)]
+MARKER_IDS = set(range(4))
 
 
 class CameraMonitor(Node):
     def __init__(self):
         super().__init__("camera_monitor")
+        self.declare_parameter("preview_rate_hz", 5.0)
+        preview_rate = float(self.get_parameter("preview_rate_hz").value)
+        if not math.isfinite(preview_rate) or preview_rate <= 0.0:
+            raise ValueError("preview_rate_hz must be positive and finite")
+        self.preview_period = 1.0 / preview_rate
+        self.last_preview_time = 0.0
         self.frame_lock = threading.Lock()
         self.latest_png = None
         self.marker_status = "Waiting for camera image..."
-        self.pose_status = "Waiting for ArUco localization..."
-        self.pose_received_at = None
+        self.pose_status = {
+            name: "Waiting for ArUco localization..." for name in DRONE_NAMES
+        }
+        self.pose_received_at = {name: None for name in DRONE_NAMES}
 
         aruco = cv2.aruco
         if not hasattr(aruco, "ArucoDetector"):
@@ -42,10 +50,23 @@ class CameraMonitor(Node):
         self.detector = aruco.ArucoDetector(self.dictionary, detector_parameters)
 
         self.create_subscription(Image, IMAGE_TOPIC, self.image_callback, 1)
-        self.create_subscription(Odometry, ODOM_TOPIC, self.odom_callback, 10)
-        self.get_logger().info(f"Showing {IMAGE_TOPIC} with pose from {ODOM_TOPIC}")
+        for drone_name in DRONE_NAMES:
+            self.create_subscription(
+                Odometry,
+                f"/{drone_name}/vision/odom",
+                lambda msg, name=drone_name: self.odom_callback(msg, name),
+                10,
+            )
+        self.get_logger().info(
+            f"Showing {IMAGE_TOPIC} and localization for {len(DRONE_NAMES)} drones"
+        )
 
     def image_callback(self, msg):
+        now = time.monotonic()
+        if now - self.last_preview_time < self.preview_period:
+            return
+        self.last_preview_time = now
+
         if (
             msg.encoding.lower() not in ("rgb8", "bgr8")
             or msg.height == 0
@@ -67,24 +88,29 @@ class CameraMonitor(Node):
         corners, ids, _ = self.detector.detectMarkers(
             cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         )
-        marker_detected = ids is not None and MARKER_ID in ids.flatten()
-        if marker_detected:
-            marker_index = int(np.flatnonzero(ids.flatten() == MARKER_ID)[0])
-            marker_corners = corners[marker_index]
-            cv2.aruco.drawDetectedMarkers(
-                image, [marker_corners], np.array([[MARKER_ID]], dtype=np.int32)
-            )
-            center = marker_corners.reshape(4, 2).mean(axis=0).astype(int)
-            cv2.putText(
-                image,
-                "ArUco ID 0",
-                (int(center[0]) + 10, int(center[1]) - 10),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.8,
-                (0, 255, 255),
-                2,
-                cv2.LINE_AA,
-            )
+        detected_ids = set()
+        if ids is not None:
+            for marker_corners, detected_id in zip(corners, ids.flatten()):
+                marker_id = int(detected_id)
+                if marker_id not in MARKER_IDS:
+                    continue
+                detected_ids.add(marker_id)
+                cv2.aruco.drawDetectedMarkers(
+                    image,
+                    [marker_corners],
+                    np.array([[marker_id]], dtype=np.int32),
+                )
+                center = marker_corners.reshape(4, 2).mean(axis=0).astype(int)
+                cv2.putText(
+                    image,
+                    f"x500_{marker_id}",
+                    (int(center[0]) + 10, int(center[1]) - 10),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.8,
+                    (0, 255, 255),
+                    2,
+                    cv2.LINE_AA,
+                )
 
         preview = cv2.resize(
             image,
@@ -98,13 +124,13 @@ class CameraMonitor(Node):
 
         with self.frame_lock:
             self.latest_png = base64.b64encode(png.tobytes()).decode("ascii")
+            detected_names = [f"x500_{marker_id}" for marker_id in sorted(detected_ids)]
             self.marker_status = (
-                "ArUco marker 0 detected"
-                if marker_detected
-                else "ArUco marker 0 not detected"
+                f"Detected {len(detected_ids)}/{len(DRONE_NAMES)} markers: "
+                + (", ".join(detected_names) if detected_names else "none")
             )
 
-    def odom_callback(self, msg):
+    def odom_callback(self, msg, drone_name):
         position = msg.pose.pose.position
         orientation = msg.pose.pose.orientation
         yaw = math.atan2(
@@ -114,11 +140,11 @@ class CameraMonitor(Node):
             * (orientation.y * orientation.y + orientation.z * orientation.z),
         )
         with self.frame_lock:
-            self.pose_status = (
+            self.pose_status[drone_name] = (
                 f"World pose: x={position.x:.3f} m, y={position.y:.3f} m, "
                 f"z={position.z:.3f} m, yaw={math.degrees(yaw):.1f} deg"
             )
-            self.pose_received_at = time.monotonic()
+            self.pose_received_at[drone_name] = time.monotonic()
 
 
 class MonitorWindow:
@@ -129,6 +155,7 @@ class MonitorWindow:
         self.root.geometry("1000x680")
         self.root.minsize(720, 480)
         self.photo = None
+        self.last_png = None
 
         tk.Label(
             self.root,
@@ -155,16 +182,23 @@ class MonitorWindow:
         with self.node.frame_lock:
             png = self.node.latest_png
             marker_status = self.node.marker_status
-            pose_status = self.node.pose_status
-            pose_received_at = self.node.pose_received_at
+            pose_status = dict(self.node.pose_status)
+            pose_received_at = dict(self.node.pose_received_at)
 
-        if pose_received_at is not None and time.monotonic() - pose_received_at > 1.0:
-            pose_status += " (stale)"
+        for drone_name, last_received in pose_received_at.items():
+            if last_received is not None and time.monotonic() - last_received > 1.0:
+                pose_status[drone_name] += " (stale)"
         self.marker_label.config(text=marker_status)
-        self.pose_label.config(text=pose_status)
-        if png is not None:
+        self.pose_label.config(
+            text="\n".join(
+                f"{drone_name}: {status}"
+                for drone_name, status in pose_status.items()
+            )
+        )
+        if png is not None and png is not self.last_png:
             self.photo = tk.PhotoImage(data=png, format="png")
             self.image_label.config(image=self.photo, text="")
+            self.last_png = png
         self.root.after(40, self.refresh)
 
     def run(self):

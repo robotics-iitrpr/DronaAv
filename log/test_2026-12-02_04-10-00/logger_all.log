@@ -1,0 +1,328 @@
+[0.312s] colcon DEBUG Command line arguments: ['/usr/bin/colcon', 'test', '--packages-select', 'pluto_trajectory_controller', '--event-handlers', 'console_direct+']
+[0.312s] colcon DEBUG Parsed command line arguments: Namespace(log_base=None, log_level=None, verb_name='test', build_base='build', install_base='install', merge_install=False, test_result_base=None, retest_until_fail=0, retest_until_pass=0, abort_on_error=False, return_code_on_test_failure=False, executor='parallel', parallel_workers=12, event_handlers=['console_direct+'], ignore_user_meta=False, metas=['./colcon.meta'], base_paths=['.'], packages_ignore=None, packages_ignore_regex=None, paths=None, packages_up_to=None, packages_up_to_regex=None, packages_above=None, packages_above_and_dependencies=None, packages_above_depth=None, packages_select_by_dep=None, packages_skip_by_dep=None, packages_skip_up_to=None, packages_select_build_failed=False, packages_skip_build_finished=False, packages_select_test_failures=False, packages_skip_test_passed=False, packages_select=['pluto_trajectory_controller'], packages_skip=None, packages_select_regex=None, packages_skip_regex=None, packages_start=None, packages_end=None, ctest_args=None, python_testing=None, pytest_args=None, pytest_with_coverage=False, unittest_args=None, verb_parser=<colcon_defaults.argument_parser.defaults.DefaultArgumentsDecorator object at 0x7871f75e0c40>, verb_extension=<colcon_core.verb.test.TestVerb object at 0x7871f75e0760>, main=<bound method TestVerb.main of <colcon_core.verb.test.TestVerb object at 0x7871f75e0760>>)
+[0.613s] colcon.colcon_core.package_discovery Level 1 discover_packages(colcon_meta) check parameters
+[0.614s] colcon.colcon_core.package_discovery Level 1 discover_packages(recursive) check parameters
+[0.614s] colcon.colcon_core.package_discovery Level 1 discover_packages(ignore) check parameters
+[0.614s] colcon.colcon_core.package_discovery Level 1 discover_packages(path) check parameters
+[0.614s] colcon.colcon_core.package_discovery Level 1 discover_packages(colcon_meta) discover
+[0.614s] colcon.colcon_core.package_discovery Level 1 discover_packages(recursive) discover
+[0.614s] colcon.colcon_core.package_discovery INFO Crawling recursively for packages in '/home/syed/pluto/DronaAvPX4'
+[0.614s] colcon.colcon_core.package_identification Level 1 _identify(.) by extensions ['ignore', 'ignore_ament_install']
+[0.614s] colcon.colcon_core.package_identification Level 1 _identify(.) by extension 'ignore'
+[0.614s] colcon.colcon_core.package_identification Level 1 _identify(.) by extension 'ignore_ament_install'
+[0.614s] colcon.colcon_core.package_identification Level 1 _identify(.) by extensions ['colcon_pkg']
+[0.614s] colcon.colcon_core.package_identification Level 1 _identify(.) by extension 'colcon_pkg'
+[0.614s] colcon.colcon_core.package_identification Level 1 _identify(.) by extensions ['colcon_meta']
+[0.614s] colcon.colcon_core.package_identification Level 1 _identify(.) by extension 'colcon_meta'
+[0.614s] colcon.colcon_core.package_identification Level 1 _identify(.) by extensions ['ros']
+[0.614s] colcon.colcon_core.package_identification Level 1 _identify(.) by extension 'ros'
+[0.626s] colcon.colcon_core.package_identification Level 1 _identify(.) by extensions ['cmake', 'python']
+[0.627s] colcon.colcon_core.package_identification Level 1 _identify(.) by extension 'cmake'
+[0.627s] colcon.colcon_core.package_identification Level 1 _identify(.) by extension 'python'
+[0.627s] colcon.colcon_core.package_identification Level 1 _identify(.) by extensions ['python_setup_py']
+[0.627s] colcon.colcon_core.package_identification Level 1 _identify(.) by extension 'python_setup_py'
+[0.627s] colcon.colcon_core.package_identification Level 1 _identify(PX4-Autopilot) by extensions ['ignore', 'ignore_ament_install']
+[0.627s] colcon.colcon_core.package_identification Level 1 _identify(PX4-Autopilot) by extension 'ignore'
+[0.627s] colcon.colcon_core.package_identification Level 1 _identify(PX4-Autopilot) by extension 'ignore_ament_install'
+[0.627s] colcon.colcon_core.package_identification Level 1 _identify(PX4-Autopilot) by extensions ['colcon_pkg']
+[0.627s] colcon.colcon_core.package_identification Level 1 _identify(PX4-Autopilot) by extension 'colcon_pkg'
+[0.627s] colcon.colcon_core.package_identification Level 1 _identify(PX4-Autopilot) by extensions ['colcon_meta']
+[0.627s] colcon.colcon_core.package_identification Level 1 _identify(PX4-Autopilot) by extension 'colcon_meta'
+[0.627s] colcon.colcon_core.package_identification Level 1 _identify(PX4-Autopilot) by extensions ['ros']
+[0.627s] colcon.colcon_core.package_identification Level 1 _identify(PX4-Autopilot) by extension 'ros'
+[0.630s] colcon.colcon_core.package_identification DEBUG Package 'PX4-Autopilot' with type 'ros.ament_cmake' and name 'px4'
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(build) by extensions ['ignore', 'ignore_ament_install']
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(build) by extension 'ignore'
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(build) by extension 'ignore_ament_install'
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(build) by extensions ['colcon_pkg']
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(build) by extension 'colcon_pkg'
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(build) by extensions ['colcon_meta']
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(build) by extension 'colcon_meta'
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(build) by extensions ['ros']
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(build) by extension 'ros'
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(build) by extensions ['cmake', 'python']
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(build) by extension 'cmake'
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(build) by extension 'python'
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(build) by extensions ['python_setup_py']
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(build) by extension 'python_setup_py'
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(install) by extensions ['ignore', 'ignore_ament_install']
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(install) by extension 'ignore'
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(install) by extension 'ignore_ament_install'
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(install) by extensions ['colcon_pkg']
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(install) by extension 'colcon_pkg'
+[0.630s] colcon.colcon_core.package_identification Level 1 _identify(install) by extensions ['colcon_meta']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(install) by extension 'colcon_meta'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(install) by extensions ['ros']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(install) by extension 'ros'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(install) by extensions ['cmake', 'python']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(install) by extension 'cmake'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(install) by extension 'python'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(install) by extensions ['python_setup_py']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(install) by extension 'python_setup_py'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch) by extensions ['ignore', 'ignore_ament_install']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch) by extension 'ignore'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch) by extension 'ignore_ament_install'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch) by extensions ['colcon_pkg']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch) by extension 'colcon_pkg'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch) by extensions ['colcon_meta']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch) by extension 'colcon_meta'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch) by extensions ['ros']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch) by extension 'ros'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch) by extensions ['cmake', 'python']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch) by extension 'cmake'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch) by extension 'python'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch) by extensions ['python_setup_py']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch) by extension 'python_setup_py'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch/__pycache__) by extensions ['ignore', 'ignore_ament_install']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch/__pycache__) by extension 'ignore'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch/__pycache__) by extension 'ignore_ament_install'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch/__pycache__) by extensions ['colcon_pkg']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch/__pycache__) by extension 'colcon_pkg'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch/__pycache__) by extensions ['colcon_meta']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch/__pycache__) by extension 'colcon_meta'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch/__pycache__) by extensions ['ros']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch/__pycache__) by extension 'ros'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch/__pycache__) by extensions ['cmake', 'python']
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch/__pycache__) by extension 'cmake'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch/__pycache__) by extension 'python'
+[0.631s] colcon.colcon_core.package_identification Level 1 _identify(launch/__pycache__) by extensions ['python_setup_py']
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(launch/__pycache__) by extension 'python_setup_py'
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(log) by extensions ['ignore', 'ignore_ament_install']
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(log) by extension 'ignore'
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(log) ignored
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws) by extensions ['ignore', 'ignore_ament_install']
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws) by extension 'ignore'
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws) by extension 'ignore_ament_install'
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws) by extensions ['colcon_pkg']
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws) by extension 'colcon_pkg'
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws) by extensions ['colcon_meta']
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws) by extension 'colcon_meta'
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws) by extensions ['ros']
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws) by extension 'ros'
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws) by extensions ['cmake', 'python']
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws) by extension 'cmake'
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws) by extension 'python'
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws) by extensions ['python_setup_py']
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws) by extension 'python_setup_py'
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/build) by extensions ['ignore', 'ignore_ament_install']
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/build) by extension 'ignore'
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/build) ignored
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/install) by extensions ['ignore', 'ignore_ament_install']
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/install) by extension 'ignore'
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/install) ignored
+[0.632s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/log) by extensions ['ignore', 'ignore_ament_install']
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/log) by extension 'ignore'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/log) ignored
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts) by extensions ['ignore', 'ignore_ament_install']
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts) by extension 'ignore'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts) by extension 'ignore_ament_install'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts) by extensions ['colcon_pkg']
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts) by extension 'colcon_pkg'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts) by extensions ['colcon_meta']
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts) by extension 'colcon_meta'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts) by extensions ['ros']
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts) by extension 'ros'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts) by extensions ['cmake', 'python']
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts) by extension 'cmake'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts) by extension 'python'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts) by extensions ['python_setup_py']
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts) by extension 'python_setup_py'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts/__pycache__) by extensions ['ignore', 'ignore_ament_install']
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts/__pycache__) by extension 'ignore'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts/__pycache__) by extension 'ignore_ament_install'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts/__pycache__) by extensions ['colcon_pkg']
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts/__pycache__) by extension 'colcon_pkg'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts/__pycache__) by extensions ['colcon_meta']
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts/__pycache__) by extension 'colcon_meta'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts/__pycache__) by extensions ['ros']
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts/__pycache__) by extension 'ros'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts/__pycache__) by extensions ['cmake', 'python']
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts/__pycache__) by extension 'cmake'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts/__pycache__) by extension 'python'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts/__pycache__) by extensions ['python_setup_py']
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/scripts/__pycache__) by extension 'python_setup_py'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src) by extensions ['ignore', 'ignore_ament_install']
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src) by extension 'ignore'
+[0.633s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src) by extension 'ignore_ament_install'
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src) by extensions ['colcon_pkg']
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src) by extension 'colcon_pkg'
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src) by extensions ['colcon_meta']
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src) by extension 'colcon_meta'
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src) by extensions ['ros']
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src) by extension 'ros'
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src) by extensions ['cmake', 'python']
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src) by extension 'cmake'
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src) by extension 'python'
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src) by extensions ['python_setup_py']
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src) by extension 'python_setup_py'
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/pluto_trajectory_controller) by extensions ['ignore', 'ignore_ament_install']
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/pluto_trajectory_controller) by extension 'ignore'
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/pluto_trajectory_controller) by extension 'ignore_ament_install'
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/pluto_trajectory_controller) by extensions ['colcon_pkg']
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/pluto_trajectory_controller) by extension 'colcon_pkg'
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/pluto_trajectory_controller) by extensions ['colcon_meta']
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/pluto_trajectory_controller) by extension 'colcon_meta'
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/pluto_trajectory_controller) by extensions ['ros']
+[0.634s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/pluto_trajectory_controller) by extension 'ros'
+[0.635s] colcon.colcon_core.package_identification DEBUG Package 'px4_ws/src/pluto_trajectory_controller' with type 'ros.ament_python' and name 'pluto_trajectory_controller'
+[0.635s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_camera_world) by extensions ['ignore', 'ignore_ament_install']
+[0.635s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_camera_world) by extension 'ignore'
+[0.635s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_camera_world) by extension 'ignore_ament_install'
+[0.635s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_camera_world) by extensions ['colcon_pkg']
+[0.635s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_camera_world) by extension 'colcon_pkg'
+[0.635s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_camera_world) by extensions ['colcon_meta']
+[0.635s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_camera_world) by extension 'colcon_meta'
+[0.635s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_camera_world) by extensions ['ros']
+[0.635s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_camera_world) by extension 'ros'
+[0.635s] colcon.colcon_core.package_identification DEBUG Package 'px4_ws/src/px4_camera_world' with type 'ros.ament_cmake' and name 'px4_camera_world'
+[0.636s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_msgs) by extensions ['ignore', 'ignore_ament_install']
+[0.636s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_msgs) by extension 'ignore'
+[0.636s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_msgs) by extension 'ignore_ament_install'
+[0.636s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_msgs) by extensions ['colcon_pkg']
+[0.636s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_msgs) by extension 'colcon_pkg'
+[0.636s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_msgs) by extensions ['colcon_meta']
+[0.636s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_msgs) by extension 'colcon_meta'
+[0.636s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_msgs) by extensions ['ros']
+[0.636s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/src/px4_msgs) by extension 'ros'
+[0.636s] colcon.colcon_core.package_identification DEBUG Package 'px4_ws/src/px4_msgs' with type 'ros.ament_cmake' and name 'px4_msgs'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/swarm-algorithms) by extensions ['ignore', 'ignore_ament_install']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/swarm-algorithms) by extension 'ignore'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/swarm-algorithms) by extension 'ignore_ament_install'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/swarm-algorithms) by extensions ['colcon_pkg']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/swarm-algorithms) by extension 'colcon_pkg'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/swarm-algorithms) by extensions ['colcon_meta']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/swarm-algorithms) by extension 'colcon_meta'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/swarm-algorithms) by extensions ['ros']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/swarm-algorithms) by extension 'ros'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/swarm-algorithms) by extensions ['cmake', 'python']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/swarm-algorithms) by extension 'cmake'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/swarm-algorithms) by extension 'python'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/swarm-algorithms) by extensions ['python_setup_py']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/swarm-algorithms) by extension 'python_setup_py'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs) by extensions ['ignore', 'ignore_ament_install']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs) by extension 'ignore'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs) by extension 'ignore_ament_install'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs) by extensions ['colcon_pkg']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs) by extension 'colcon_pkg'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs) by extensions ['colcon_meta']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs) by extension 'colcon_meta'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs) by extensions ['ros']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs) by extension 'ros'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs) by extensions ['cmake', 'python']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs) by extension 'cmake'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs) by extension 'python'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs) by extensions ['python_setup_py']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs) by extension 'python_setup_py'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_0) by extensions ['ignore', 'ignore_ament_install']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_0) by extension 'ignore'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_0) by extension 'ignore_ament_install'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_0) by extensions ['colcon_pkg']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_0) by extension 'colcon_pkg'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_0) by extensions ['colcon_meta']
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_0) by extension 'colcon_meta'
+[0.637s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_0) by extensions ['ros']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_0) by extension 'ros'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_0) by extensions ['cmake', 'python']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_0) by extension 'cmake'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_0) by extension 'python'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_0) by extensions ['python_setup_py']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_0) by extension 'python_setup_py'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_1) by extensions ['ignore', 'ignore_ament_install']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_1) by extension 'ignore'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_1) by extension 'ignore_ament_install'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_1) by extensions ['colcon_pkg']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_1) by extension 'colcon_pkg'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_1) by extensions ['colcon_meta']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_1) by extension 'colcon_meta'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_1) by extensions ['ros']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_1) by extension 'ros'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_1) by extensions ['cmake', 'python']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_1) by extension 'cmake'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_1) by extension 'python'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_1) by extensions ['python_setup_py']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_1) by extension 'python_setup_py'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_2) by extensions ['ignore', 'ignore_ament_install']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_2) by extension 'ignore'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_2) by extension 'ignore_ament_install'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_2) by extensions ['colcon_pkg']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_2) by extension 'colcon_pkg'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_2) by extensions ['colcon_meta']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_2) by extension 'colcon_meta'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_2) by extensions ['ros']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_2) by extension 'ros'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_2) by extensions ['cmake', 'python']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_2) by extension 'cmake'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_2) by extension 'python'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_2) by extensions ['python_setup_py']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_2) by extension 'python_setup_py'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_3) by extensions ['ignore', 'ignore_ament_install']
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_3) by extension 'ignore'
+[0.638s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_3) by extension 'ignore_ament_install'
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_3) by extensions ['colcon_pkg']
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_3) by extension 'colcon_pkg'
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_3) by extensions ['colcon_meta']
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_3) by extension 'colcon_meta'
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_3) by extensions ['ros']
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_3) by extension 'ros'
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_3) by extensions ['cmake', 'python']
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_3) by extension 'cmake'
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_3) by extension 'python'
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_3) by extensions ['python_setup_py']
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(px4_ws/trajectory_logs/drone_3) by extension 'python_setup_py'
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(trajectory_logs) by extensions ['ignore', 'ignore_ament_install']
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(trajectory_logs) by extension 'ignore'
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(trajectory_logs) by extension 'ignore_ament_install'
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(trajectory_logs) by extensions ['colcon_pkg']
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(trajectory_logs) by extension 'colcon_pkg'
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(trajectory_logs) by extensions ['colcon_meta']
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(trajectory_logs) by extension 'colcon_meta'
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(trajectory_logs) by extensions ['ros']
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(trajectory_logs) by extension 'ros'
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(trajectory_logs) by extensions ['cmake', 'python']
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(trajectory_logs) by extension 'cmake'
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(trajectory_logs) by extension 'python'
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(trajectory_logs) by extensions ['python_setup_py']
+[0.639s] colcon.colcon_core.package_identification Level 1 _identify(trajectory_logs) by extension 'python_setup_py'
+[0.639s] colcon.colcon_core.package_discovery Level 1 discover_packages(recursive) using defaults
+[0.639s] colcon.colcon_core.package_discovery Level 1 discover_packages(ignore) discover
+[0.639s] colcon.colcon_core.package_discovery Level 1 discover_packages(ignore) using defaults
+[0.639s] colcon.colcon_core.package_discovery Level 1 discover_packages(path) discover
+[0.639s] colcon.colcon_core.package_discovery Level 1 discover_packages(path) using defaults
+[0.641s] colcon.colcon_core.package_selection INFO Skipping not selected package 'px4' in 'PX4-Autopilot'
+[0.642s] colcon.colcon_core.package_selection INFO Skipping not selected package 'px4_camera_world' in 'px4_ws/src/px4_camera_world'
+[0.642s] colcon.colcon_core.package_selection INFO Skipping not selected package 'px4_msgs' in 'px4_ws/src/px4_msgs'
+[0.642s] colcon.colcon_core.verb Level 5 set package 'pluto_trajectory_controller' test argument 'ctest_args' from command line to 'None'
+[0.642s] colcon.colcon_core.verb Level 5 set package 'pluto_trajectory_controller' test argument 'python_testing' from command line to 'None'
+[0.642s] colcon.colcon_core.verb Level 5 set package 'pluto_trajectory_controller' test argument 'pytest_args' from command line to 'None'
+[0.642s] colcon.colcon_core.verb Level 5 set package 'pluto_trajectory_controller' test argument 'pytest_with_coverage' from command line to 'False'
+[0.642s] colcon.colcon_core.verb Level 5 set package 'pluto_trajectory_controller' test argument 'unittest_args' from command line to 'None'
+[0.642s] colcon.colcon_core.verb Level 5 set package 'pluto_trajectory_controller' test argument 'retest_until_pass' from command line to '0'
+[0.642s] colcon.colcon_core.verb Level 5 set package 'pluto_trajectory_controller' test argument 'retest_until_fail' from command line to '0'
+[0.642s] colcon.colcon_core.verb.test DEBUG Testing package 'pluto_trajectory_controller' with the following arguments: {'build_base': '/home/syed/pluto/DronaAvPX4/build/pluto_trajectory_controller', 'ctest_args': None, 'install_base': '/home/syed/pluto/DronaAvPX4/install/pluto_trajectory_controller', 'path': '/home/syed/pluto/DronaAvPX4/px4_ws/src/pluto_trajectory_controller', 'pytest_args': None, 'pytest_with_coverage': False, 'python_testing': None, 'retest_until_fail': 0, 'retest_until_pass': 0, 'test_result_base': None, 'unittest_args': None}
+[0.642s] colcon.colcon_core.executor INFO Executing jobs using 'parallel' executor
+[0.644s] colcon.colcon_parallel_executor.executor.parallel DEBUG run_until_complete
+[0.644s] colcon.colcon_ros.task.ament_python.test INFO Testing ROS package in '/home/syed/pluto/DronaAvPX4/px4_ws/src/pluto_trajectory_controller' with build type'ament_python'
+[0.644s] colcon.colcon_core.task.python.test INFO Testing Python package in '/home/syed/pluto/DronaAvPX4/px4_ws/src/pluto_trajectory_controller'
+[0.647s] colcon.colcon_core.plugin_system INFO Skipping extension 'colcon_core.shell.bat': Not used on non-Windows systems
+[0.648s] colcon.colcon_core.shell INFO Skip shell extension 'powershell' for command environment: Not usable outside of PowerShell
+[0.648s] colcon.colcon_core.shell DEBUG Skip shell extension 'dsv' for command environment
+[0.651s] colcon.colcon_core.shell WARNING The following packages are in the workspace but haven't been built:
+- px4_msgs
+- pluto_trajectory_controller
+They are being used from the following locations instead:
+- /home/syed/pluto/DronaAvPX4/px4_ws/install/px4_msgs
+- /home/syed/pluto/DronaAvPX4/px4_ws/install/pluto_trajectory_controller
+To suppress this warning ignore these packages in the workspace:
+--packages-ignore px4_msgs pluto_trajectory_controller
+[1.034s] colcon.colcon_core.task.python.test Level 1 test() by extension 'pytest'
+[1.034s] colcon.colcon_core.task.python.test Level 1 test.step() by extension 'pytest'
+[1.039s] colcon.colcon_core.event_handler.log_command DEBUG Invoking command in '/home/syed/pluto/DronaAvPX4/px4_ws/src/pluto_trajectory_controller': PYTEST_ADDOPTS=--tb=short --junit-xml=/home/syed/pluto/DronaAvPX4/build/pluto_trajectory_controller/pytest.xml --junit-prefix=pluto_trajectory_controller -o cache_dir=/home/syed/pluto/DronaAvPX4/build/pluto_trajectory_controller/.pytest_cache PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m pytest
+[2.018s] colcon.colcon_parallel_executor.executor.parallel DEBUG closing loop
+[2.018s] colcon.colcon_parallel_executor.executor.parallel DEBUG loop closed
+[2.018s] colcon.colcon_parallel_executor.executor.parallel DEBUG run_until_complete finished with '0'
+[2.018s] colcon.colcon_core.event_reactor DEBUG joining thread
+[2.020s] colcon.colcon_core.event_handler.log_command DEBUG Invoked command in '/home/syed/pluto/DronaAvPX4/px4_ws/src/pluto_trajectory_controller' returned '0': PYTEST_ADDOPTS=--tb=short --junit-xml=/home/syed/pluto/DronaAvPX4/build/pluto_trajectory_controller/pytest.xml --junit-prefix=pluto_trajectory_controller -o cache_dir=/home/syed/pluto/DronaAvPX4/build/pluto_trajectory_controller/.pytest_cache PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m pytest
+[2.031s] colcon.colcon_core.plugin_system INFO Skipping extension 'colcon_notification.desktop_notification.terminal_notifier': Not used on non-Darwin systems
+[2.031s] colcon.colcon_core.plugin_system INFO Skipping extension 'colcon_notification.desktop_notification.win32': Not used on non-Windows systems
+[2.031s] colcon.colcon_notification.desktop_notification INFO Sending desktop notification using 'notify2'
+[2.041s] colcon.colcon_core.event_reactor DEBUG joined thread

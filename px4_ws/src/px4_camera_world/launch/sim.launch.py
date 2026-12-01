@@ -27,6 +27,15 @@ def _launch_sim(context, package_share):
             f"PX4 Gazebo server config not found at {px4_server_config}."
         )
 
+    px4_build_dir = px4_dir / "build" / "px4_sitl_default"
+    px4_binary = px4_build_dir / "bin" / "px4"
+    px4_etc = px4_build_dir / "etc"
+    if not px4_binary.is_file() or not px4_etc.is_dir():
+        raise RuntimeError(
+            f"PX4 SITL build not found under {px4_build_dir}; build PX4 with "
+            "`make px4_sitl_default` first."
+        )
+
     gz_resource_paths = [
         package_share / "models",
         px4_dir / "Tools" / "simulation" / "gz" / "models",
@@ -58,7 +67,7 @@ def _launch_sim(context, package_share):
         if path
     )
 
-    return [
+    actions = [
         ExecuteProcess(
             cmd=["gz", "sim", "-r", str(package_share / "worlds" / "px4_camera_world.sdf")],
             additional_env={
@@ -68,17 +77,6 @@ def _launch_sim(context, package_share):
                 "GZ_SIM_SYSTEM_PLUGIN_PATH": os.pathsep.join(
                     str(path) for path in gz_plugin_paths
                 ),
-                "GZ_SIM_SERVER_CONFIG_PATH": str(px4_server_config),
-            },
-            output="screen",
-        ),
-        ExecuteProcess(
-            cmd=["make", "px4_sitl", "gz_x500"],
-            cwd=str(px4_dir),
-            additional_env={
-                "PX4_GZ_STANDALONE": "1",
-                "PX4_GZ_WORLD": "px4_camera_world",
-                "PX4_GZ_MODEL_NAME": "x500_0",
                 "GZ_SIM_SERVER_CONFIG_PATH": str(px4_server_config),
             },
             output="screen",
@@ -93,27 +91,67 @@ def _launch_sim(context, package_share):
             ],
             output="screen",
         ),
-        Node(
-            package="px4_camera_world",
-            executable="aruco_localizer.py",
-            name="aruco_localizer",
-            output="screen",
-        ),
-        Node(
-            package="px4_camera_world",
-            executable="camera_monitor.py",
-            name="camera_monitor",
-            output="screen",
-        ),
     ]
+
+    for drone_id in range(4):
+        instance_dir = px4_build_dir / f"instance_{drone_id}"
+        instance_dir.mkdir(parents=True, exist_ok=True)
+        actions.append(
+            ExecuteProcess(
+                cmd=[
+                    str(px4_binary),
+                    "-i",
+                    str(drone_id),
+                    "-d",
+                    str(px4_etc),
+                ],
+                cwd=str(instance_dir),
+                additional_env={
+                    "PX4_SYS_AUTOSTART": "4001",
+                    "PX4_GZ_STANDALONE": "1",
+                    "PX4_GZ_WORLD": "px4_camera_world",
+                    "PX4_GZ_MODEL_NAME": f"x500_{drone_id}",
+                    "PX4_UXRCE_DDS_NS": f"drone_{drone_id}",
+                    "GZ_IP": "127.0.0.1",
+                    "GZ_SIM_SERVER_CONFIG_PATH": str(px4_server_config),
+                },
+                name=f"px4_drone_{drone_id}",
+                output="screen",
+            )
+        )
+
+    actions.extend(
+        [
+            Node(
+                package="px4_camera_world",
+                executable="aruco_localizer.py",
+                name="aruco_localizer",
+                output="screen",
+            ),
+            Node(
+                package="px4_camera_world",
+                executable="camera_monitor.py",
+                name="camera_monitor",
+                output="screen",
+            ),
+        ]
+    )
+
+    return actions
 
 
 def generate_launch_description():
     package_share = Path(get_package_share_directory("px4_camera_world"))
-    default_px4_dir = os.environ.get(
-        "PX4_AUTOPILOT_DIR",
-        str(package_share.parents[4] / "PX4-Autopilot"),
-    )
+    default_px4_dir = os.environ.get("PX4_AUTOPILOT_DIR")
+    if default_px4_dir is None:
+        default_px4_dir = next(
+            (
+                str(parent / "PX4-Autopilot")
+                for parent in package_share.parents
+                if (parent / "PX4-Autopilot" / "Makefile").is_file()
+            ),
+            str(package_share.parents[4] / "PX4-Autopilot"),
+        )
 
     return LaunchDescription(
         [

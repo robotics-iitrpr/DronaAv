@@ -66,9 +66,24 @@
     </light>
 
     <include>
-      <uri>model://x500_aruco</uri>
+      <uri>model://x500_aruco_0</uri>
       <name>x500_0</name>
-      <pose>0 0 0 0 0 0</pose>
+      <pose>-0.8 -0.8 0 0 0 0</pose>
+    </include>
+    <include>
+      <uri>model://x500_aruco_1</uri>
+      <name>x500_1</name>
+      <pose>0.8 -0.8 0 0 0 0</pose>
+    </include>
+    <include>
+      <uri>model://x500_aruco_2</uri>
+      <name>x500_2</name>
+      <pose>0.8 0.8 0 0 0 0</pose>
+    </include>
+    <include>
+      <uri>model://x500_aruco_3</uri>
+      <name>x500_3</name>
+      <pose>-0.8 0.8 0 0 0 0</pose>
     </include>
 
     <model name="overhead_camera">
@@ -81,7 +96,7 @@
           <visualize>true</visualize>
           <topic>/overhead_camera/image</topic>
           <camera>
-            <horizontal_fov>0.9</horizontal_fov>
+            <horizontal_fov>1.1</horizontal_fov>
             <image>
               <width>1920</width>
               <height>1080</height>

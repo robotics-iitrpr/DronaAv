@@ -1,0 +1,14 @@
+[0.394s] Invoking command in '/home/syed/pluto/DronaAvPX4/px4_ws/src/pluto_trajectory_controller': PYTEST_ADDOPTS=--tb=short --junit-xml=/home/syed/pluto/DronaAvPX4/build/pluto_trajectory_controller/pytest.xml --junit-prefix=pluto_trajectory_controller -o cache_dir=/home/syed/pluto/DronaAvPX4/build/pluto_trajectory_controller/.pytest_cache PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m pytest
+[1.099s] ============================= test session starts ==============================
+[1.099s] platform linux -- Python 3.10.12, pytest-9.2.0, pluggy-1.7.0
+[1.099s] cachedir: /home/syed/pluto/DronaAvPX4/build/pluto_trajectory_controller/.pytest_cache
+[1.099s] rootdir: /home/syed/pluto/DronaAvPX4/px4_ws/src/pluto_trajectory_controller
+[1.099s] collected 15 items
+[1.099s] 
+[1.109s] test/test_coordinate_frames.py .....                                     [ 33%]
+[1.120s] test/test_vehicle_topics.py .......                                      [ 80%]
+[1.189s] test/test_vertical_control.py ...                                        [100%]
+[1.189s] 
+[1.189s] - generated xml file: /home/syed/pluto/DronaAvPX4/build/pluto_trajectory_controller/pytest.xml -
+[1.189s] ============================== 15 passed in 0.43s ==============================
+[1.376s] Invoked command in '/home/syed/pluto/DronaAvPX4/px4_ws/src/pluto_trajectory_controller' returned '0': PYTEST_ADDOPTS=--tb=short --junit-xml=/home/syed/pluto/DronaAvPX4/build/pluto_trajectory_controller/pytest.xml --junit-prefix=pluto_trajectory_controller -o cache_dir=/home/syed/pluto/DronaAvPX4/build/pluto_trajectory_controller/.pytest_cache PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m pytest

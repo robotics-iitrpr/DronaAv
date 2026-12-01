@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch QGroundControl and the Micro XRCE-DDS UDP agent."""
+"""Launch one shared QGroundControl and Micro XRCE-DDS agent for the PX4 swarm."""
 
 import argparse
 import os

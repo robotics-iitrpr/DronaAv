@@ -28,6 +28,10 @@ from std_srvs.srv import SetBool
 from pluto_trajectory_controller.coordinate_frames import (
     acceleration_enu_to_px4_attitude,
 )
+from pluto_trajectory_controller.vehicle_topics import (
+    px4_topic_prefix,
+    resolve_target_system,
+)
 
 Vector3 = Tuple[float, float, float]
 GAIN_PARAMETERS = ("kp_pos", "ki_pos", "kp_vel", "ki_vel", "kd_vel")
@@ -87,27 +91,28 @@ class Px4TrajectoryController(Node):
         self.declare_parameter("trajectory_setpoint_topic", "")
         self.declare_parameter("arm_topic", "")
         self.declare_parameter("armed_topic", "")
+        self.declare_parameter("px4_namespace", "")
         self.declare_parameter(
             "px4_offboard_control_mode_topic",
-            "/fmu/in/offboard_control_mode",
+            "",
         )
         self.declare_parameter(
             "px4_attitude_setpoint_topic",
-            "/fmu/in/vehicle_attitude_setpoint_v1",
+            "",
         )
         self.declare_parameter(
             "px4_vehicle_command_topic",
-            "/fmu/in/vehicle_command_v1",
+            "",
         )
         self.declare_parameter(
             "px4_attitude_topic",
-            "/fmu/out/vehicle_attitude",
+            "",
         )
         self.declare_parameter(
             "px4_vehicle_status_topic",
-            "/fmu/out/vehicle_status_v5",
+            "",
         )
-        self.declare_parameter("target_system", 1)
+        self.declare_parameter("target_system", 0)
         self.declare_parameter("target_component", 1)
 
         self.vehicle_name = str(self.get_parameter("vehicle_name").value).strip("/")
@@ -140,11 +145,17 @@ class Px4TrajectoryController(Node):
         )
         self.hold_yaw_at_arm = bool(self.get_parameter("hold_yaw_at_arm").value)
         self.auto_arm = bool(self.get_parameter("auto_arm").value)
-        self.target_system = int(self.get_parameter("target_system").value)
+        self.target_system = resolve_target_system(
+            self.vehicle_name, int(self.get_parameter("target_system").value)
+        )
         self.target_component = int(self.get_parameter("target_component").value)
         self._validate_operating_parameters()
 
         prefix = f"/{self.vehicle_name}"
+        px4_prefix = px4_topic_prefix(
+            self.vehicle_name,
+            str(self.get_parameter("px4_namespace").value),
+        )
         self.odom_topic = self._configured_topic(
             "odom_topic", f"{prefix}/vision/odom"
         )
@@ -153,6 +164,24 @@ class Px4TrajectoryController(Node):
         )
         self.arm_topic = self._configured_topic("arm_topic", f"{prefix}/arm")
         self.armed_topic = self._configured_topic("armed_topic", f"{prefix}/armed")
+        self.px4_offboard_control_mode_topic = self._configured_topic(
+            "px4_offboard_control_mode_topic",
+            f"{px4_prefix}/in/offboard_control_mode",
+        )
+        self.px4_attitude_setpoint_topic = self._configured_topic(
+            "px4_attitude_setpoint_topic",
+            f"{px4_prefix}/in/vehicle_attitude_setpoint_v1",
+        )
+        self.px4_vehicle_command_topic = self._configured_topic(
+            "px4_vehicle_command_topic",
+            f"{px4_prefix}/in/vehicle_command_v1",
+        )
+        self.px4_attitude_topic = self._configured_topic(
+            "px4_attitude_topic", f"{px4_prefix}/out/vehicle_attitude"
+        )
+        self.px4_vehicle_status_topic = self._configured_topic(
+            "px4_vehicle_status_topic", f"{px4_prefix}/out/vehicle_status_v5"
+        )
 
         self._px4_input_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST,
@@ -189,6 +218,8 @@ class Px4TrajectoryController(Node):
         self.prev_err_vel: Vector3 = (0.0, 0.0, 0.0)
         self.arm_intent = False
         self.auto_arm_triggered = False
+        self.arm_request_is_automatic = False
+        self.arming_sensor_loss_reported = False
         self.arm_start_time: Optional[float] = None
         self.first_setpoint_stream_time: Optional[float] = None
         self.last_mode_command_time: Optional[float] = None
@@ -201,17 +232,17 @@ class Px4TrajectoryController(Node):
 
         self.mode_pub = self.create_publisher(
             OffboardControlMode,
-            str(self.get_parameter("px4_offboard_control_mode_topic").value),
+            self.px4_offboard_control_mode_topic,
             self._px4_input_qos,
         )
         self.attitude_setpoint_pub = self.create_publisher(
             VehicleAttitudeSetpoint,
-            str(self.get_parameter("px4_attitude_setpoint_topic").value),
+            self.px4_attitude_setpoint_topic,
             self._px4_input_qos,
         )
         self.command_pub = self.create_publisher(
             VehicleCommand,
-            str(self.get_parameter("px4_vehicle_command_topic").value),
+            self.px4_vehicle_command_topic,
             self._px4_input_qos,
         )
         self.armed_pub = self.create_publisher(Bool, self.armed_topic, 10)
@@ -222,13 +253,13 @@ class Px4TrajectoryController(Node):
         )
         self.create_subscription(
             VehicleAttitude,
-            str(self.get_parameter("px4_attitude_topic").value),
+            self.px4_attitude_topic,
             self._attitude_callback,
             self._sensor_qos,
         )
         self.create_subscription(
             VehicleStatus,
-            str(self.get_parameter("px4_vehicle_status_topic").value),
+            self.px4_vehicle_status_topic,
             self._status_callback,
             self._sensor_qos,
         )
@@ -241,8 +272,9 @@ class Px4TrajectoryController(Node):
         self.get_logger().info(
             "PX4 attitude trajectory controller ready: "
             f"odom={self.odom_topic}, trajectory={self.trajectory_topic}, "
-            f"attitude={self.get_parameter('px4_attitude_topic').value}, "
-            f"attitude setpoint={self.get_parameter('px4_attitude_setpoint_topic').value}, "
+            f"attitude={self.px4_attitude_topic}, "
+            f"attitude setpoint={self.px4_attitude_setpoint_topic}, "
+            f"system_id={self.target_system}, "
             f"auto_arm={self.auto_arm}"
         )
 
@@ -480,13 +512,20 @@ class Px4TrajectoryController(Node):
         age = self._now() - received_at
         return 0.0 <= age <= timeout
 
+    def _stale_sensor_names(self) -> Tuple[str, ...]:
+        stale = []
+        if self.position is None or not self._fresh(
+            self.last_odom_time, self.odom_timeout
+        ):
+            stale.append("localization odometry")
+        if not self._fresh(self.last_attitude_time, self.attitude_timeout):
+            stale.append("PX4 attitude")
+        if not self._fresh(self.last_status_time, self.attitude_timeout):
+            stale.append("PX4 vehicle status")
+        return tuple(stale)
+
     def _sensors_ready(self) -> bool:
-        return (
-            self.position is not None
-            and self._fresh(self.last_odom_time, self.odom_timeout)
-            and self._fresh(self.last_attitude_time, self.attitude_timeout)
-            and self._fresh(self.last_status_time, self.attitude_timeout)
-        )
+        return not self._stale_sensor_names()
 
     def _reset_integrators(self):
         self.int_pos = (0.0, 0.0, 0.0)
@@ -506,11 +545,12 @@ class Px4TrajectoryController(Node):
         response.message = reason
         return response
 
-    def _request_arm(self, arm: bool):
+    def _request_arm(self, arm: bool, automatic: bool = False):
         if not arm:
             self.auto_arm_triggered = True
             should_send_disarm = self.px4_armed or self.arm_command_sent
             self.arm_intent = False
+            self.arm_request_is_automatic = False
             self.arm_start_time = None
             self.arm_command_sent = False
             self.last_mode_command_time = None
@@ -531,10 +571,12 @@ class Px4TrajectoryController(Node):
             )
         self.arm_intent = True
         self.auto_arm_triggered = True
+        self.arm_request_is_automatic = automatic
         self.arm_start_time = self._now()
         self.last_mode_command_time = None
         self.arm_command_sent = False
         self.disarm_command_sent = False
+        self.arming_sensor_loss_reported = False
         self._reset_integrators()
         self.position_d = self.position
         self.velocity_d = (0.0, 0.0, 0.0)
@@ -729,23 +771,31 @@ class Px4TrajectoryController(Node):
         if self.px4_armed:
             self.arm_intent = False
             self.arm_start_time = None
-            return
-        if not self._sensors_ready():
-            self.get_logger().error(
-                "Cancelling arming: localization or PX4 attitude/status became stale"
-            )
-            self.arm_intent = False
-            self.arm_start_time = None
+            self.arm_request_is_automatic = False
             return
         if self.arm_start_time is None:
             self.arm_start_time = now
         if now - self.arm_start_time > self.offboard_request_timeout:
             self.get_logger().error(
-                "PX4 did not enter Offboard mode before the arming request timed out"
+                "Arming timed out waiting for fresh sensor data and PX4 mode confirmation"
             )
             self.arm_intent = False
             self.arm_start_time = None
+            if self.arm_request_is_automatic and self.auto_arm:
+                self.auto_arm_triggered = False
+            self.arm_request_is_automatic = False
             return
+
+        stale_sensors = self._stale_sensor_names()
+        if stale_sensors:
+            if not self.arming_sensor_loss_reported:
+                self.get_logger().warning(
+                    "Waiting to arm; stale sensor data: "
+                    + ", ".join(stale_sensors)
+                )
+                self.arming_sensor_loss_reported = True
+            return
+        self.arming_sensor_loss_reported = False
 
         stream_ready = (
             self.first_setpoint_stream_time is not None
@@ -780,7 +830,7 @@ class Px4TrajectoryController(Node):
             and not self.px4_armed
             and self._sensors_ready()
         ):
-            accepted, reason = self._request_arm(True)
+            accepted, reason = self._request_arm(True, automatic=True)
             if accepted:
                 self.get_logger().info(f"Auto-arm: {reason}")
         self._advance_arming()

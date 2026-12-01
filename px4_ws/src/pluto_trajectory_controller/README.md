@@ -24,23 +24,25 @@ before changing gains.
 
 ## Topics
 
-Defaults target the single simulated vehicle `x500_0`; topic parameters can
-override them.
+Vehicle-local topics use the Gazebo name `x500_<id>`. PX4 topics are resolved
+to the matching DDS namespace (`/drone_<id>/fmu/...`), and the corresponding PX4
+system ID is `<id> + 1`. Set `px4_namespace` or `target_system` to override the
+derived values.
 
 | Direction | Topic | Type | Use |
 |---|---|---|---|
 | Subscribe | `/x500_0/vision/odom` | `nav_msgs/msg/Odometry` | Position/orientation from `px4_camera_world` ArUco localization. |
 | Subscribe | `/x500_0/trajectory_setpoint` | `nav_msgs/msg/Odometry` | Desired world-frame position, feed-forward velocity, and optional yaw from a planner. |
-| Subscribe | `/fmu/out/vehicle_attitude` | `px4_msgs/msg/VehicleAttitude` | PX4's fused IMU attitude; used for current/held yaw. |
-| Subscribe | `/fmu/out/vehicle_status_v5` | `px4_msgs/msg/VehicleStatus` | Confirms PX4 Offboard and armed state. |
-| Publish | `/fmu/in/offboard_control_mode` | `px4_msgs/msg/OffboardControlMode` | Enables attitude-level Offboard control. |
-| Publish | `/fmu/in/vehicle_attitude_setpoint_v1` | `px4_msgs/msg/VehicleAttitudeSetpoint` | Desired roll/pitch/yaw quaternion and thrust only. |
-| Publish | `/fmu/in/vehicle_command_v1` | `px4_msgs/msg/VehicleCommand` | Requests Offboard mode and arm/disarm. |
+| Subscribe | `/drone_<id>/fmu/out/vehicle_attitude` | `px4_msgs/msg/VehicleAttitude` | PX4's fused IMU attitude; used for current/held yaw. |
+| Subscribe | `/drone_<id>/fmu/out/vehicle_status_v5` | `px4_msgs/msg/VehicleStatus` | Confirms that drone's PX4 Offboard and armed state. |
+| Publish | `/drone_<id>/fmu/in/offboard_control_mode` | `px4_msgs/msg/OffboardControlMode` | Enables attitude-level Offboard control. |
+| Publish | `/drone_<id>/fmu/in/vehicle_attitude_setpoint_v1` | `px4_msgs/msg/VehicleAttitudeSetpoint` | Desired roll/pitch/yaw quaternion and thrust only. |
+| Publish | `/drone_<id>/fmu/in/vehicle_command_v1` | `px4_msgs/msg/VehicleCommand` | Requests Offboard mode and arm/disarm for that drone. |
 | Service/topic | `/x500_0/arm` | `std_srvs/srv/SetBool`, `std_msgs/msg/Bool` | Request arm (`true`) or disarm (`false`). |
 | Publish | `/x500_0/armed` | `std_msgs/msg/Bool` | PX4-confirmed armed state for planners. |
 
 PX4 topic suffixes follow the versioned message names in this workspace's
-`px4_msgs`. All PX4 topic names are parameters on the controller node.
+`px4_msgs`. PX4 topic names can be overridden on the controller node.
 PX4 input publishers use reliable QoS as requested by the SITL bridge; PX4
 telemetry and logger subscriptions use best-effort QoS for compatibility with
 PX4's telemetry publishers.
@@ -71,6 +73,22 @@ source install/setup.bash
 ros2 launch pluto_trajectory_controller hover.launch.py vehicle_name:=x500_0 z_hover:=0.8
 ```
 
+### Control all four camera-world drones
+
+With the four-drone camera-world simulation and Micro XRCE-DDS Agent running,
+start one controller, hover planner, and logger per drone:
+
+```bash
+ros2 launch pluto_trajectory_controller swarm_hover.launch.py z_hover:=0.8
+```
+
+Each planner holds its own drone's current horizontal position while commanding
+the requested altitude. The four logger processes write to separate
+`trajectory_logs/drone_<id>/` directories. This launch defaults to automatic
+Offboard arming for each vehicle after that vehicle's localization, attitude,
+and status data are fresh; disable it with `auto_arm:=false` if you want to arm
+the drones individually.
+
 The hover planner's `HOLD_HOVER` phase means its timed climb trajectory ended;
 it is not a measurement that the vehicle reached the requested altitude. The
 controller continues correcting the altitude error during that phase.
@@ -79,8 +97,8 @@ By default, the controller automatically requests Offboard mode and arms once
 fresh localization odometry, PX4 attitude, and PX4 status are all available.
 It streams attitude setpoints for the configured warmup period before changing
 mode, then waits for PX4 to confirm Offboard before sending the arm command.
-The planner starts its trajectory after it receives the PX4-confirmed
-`/x500_0/armed` state.
+Each planner starts its trajectory after receiving its vehicle's
+PX4-confirmed `/x500_<id>/armed` state.
 
 Automatic arming can be disabled when launching:
 
@@ -99,8 +117,8 @@ ros2 launch pluto_trajectory_controller move_x.launch.py vehicle_name:=x500_0 de
 ros2 launch pluto_trajectory_controller circular_wave.launch.py vehicle_name:=x500_0 radius:=0.45 z_center:=1.0
 ```
 
-Trajectory planners wait for the confirmed `/x500_0/armed` state. The logger
-can be started independently with:
+Trajectory planners wait for the confirmed `/x500_<id>/armed` state for their
+vehicle. The logger can be started independently with:
 
 ```bash
 ros2 launch pluto_trajectory_controller trajectory_logger.launch.py vehicle_name:=x500_0

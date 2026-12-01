@@ -13,6 +13,8 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 
+from pluto_trajectory_controller.vehicle_topics import px4_topic_prefix
+
 PREFIX = "trajectory_run_"
 NAME_PATTERN = re.compile(r"^" + re.escape(PREFIX) + r"(\d+)\.csv$")
 COLUMNS = (
@@ -56,6 +58,7 @@ class TrajectoryLogger(Node):
     def __init__(self):
         super().__init__("trajectory_logger")
         self.declare_parameter("vehicle_name", "x500_0")
+        self.declare_parameter("px4_namespace", "")
         self.declare_parameter("rate_hz", 20.0)
         self.declare_parameter("log_dir", "trajectory_logs")
 
@@ -68,6 +71,9 @@ class TrajectoryLogger(Node):
             raise ValueError("rate_hz must be positive")
 
         self.prefix = f"/{vehicle_name}"
+        self.px4_prefix = px4_topic_prefix(
+            vehicle_name, str(self.get_parameter("px4_namespace").value)
+        )
         self.px4_qos = QoSProfile(
             depth=1,
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -92,13 +98,13 @@ class TrajectoryLogger(Node):
         )
         self.create_subscription(
             VehicleAttitudeSetpoint,
-            "/fmu/in/vehicle_attitude_setpoint_v1",
+            f"{self.px4_prefix}/in/vehicle_attitude_setpoint_v1",
             self._attitude_callback,
             self.px4_qos,
         )
         self.create_subscription(
             VehicleStatus,
-            "/fmu/out/vehicle_status_v5",
+            f"{self.px4_prefix}/out/vehicle_status_v5",
             self._status_callback,
             self.px4_qos,
         )

@@ -161,6 +161,10 @@ Once all the dependencies and workspaces are built, follow the terminal setup be
 python3 launch/launch_qgc_agent.py
 ```
 
+Run this helper once alongside the simulator. The single agent and QGroundControl
+instance are shared by all four PX4 drones; this helper does not start the
+simulation.
+
 The launcher starts QGroundControl and `MicroXRCEAgent udp4 -p 8888` together. It uses QGroundControl's normal display when available, or Qt's offscreen platform when no display is detected. To force offscreen mode, pass `--headless`:
 
 ```bash
@@ -182,9 +186,10 @@ The Micro XRCE-DDS Agent terminal should now start printing topic-creation messa
 
 ### Alternative: Start the Camera World
 
-Use this instead of `launch_px4_sim.py` in Terminal 2. The camera-world launch
-starts its own Gazebo world and PX4 SITL, so do not run both launchers at once.
-Build and launch it from the ROS 2 workspace:
+This launch starts the camera world and four PX4 instances. Start
+`launch_qgc_agent.py` separately once for the shared Micro XRCE-DDS Agent and
+QGroundControl; do not also run `launch_px4_sim.py`. Build and launch from the
+ROS 2 workspace:
 
 ```bash
 cd ~/DronaAv/px4_ws
