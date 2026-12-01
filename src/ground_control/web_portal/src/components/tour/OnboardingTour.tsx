@@ -100,6 +100,81 @@ function clampRectToViewport(
   return { id, x, y, w, h, radius, kind };
 }
 
+function resolveNonOverlappingRects(
+  inputRects: SpotlightRect[],
+  vw: number,
+  vh: number
+): SpotlightRect[] {
+  const rects = inputRects.map((r) => ({ ...r }));
+  const gap = 2;
+  const halfGap = gap / 2;
+
+  for (let i = 0; i < rects.length; i++) {
+    for (let j = i + 1; j < rects.length; j++) {
+      const a = rects[i];
+      const b = rects[j];
+      const overlapX = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+      const overlapY = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+
+      if (overlapX <= -gap || overlapY <= -gap) {
+        continue;
+      }
+
+      if (overlapX <= overlapY) {
+        const aCenterX = a.x + a.w / 2;
+        const bCenterX = b.x + b.w / 2;
+        const leftRect = aCenterX <= bCenterX ? a : b;
+        const rightRect = aCenterX <= bCenterX ? b : a;
+        const midX =
+          (leftRect.x + leftRect.w + rightRect.x) / 2;
+        const leftRightEdge = Math.max(leftRect.x + 2, midX - halfGap);
+        const rightLeftEdge = Math.min(
+          rightRect.x + rightRect.w - 2,
+          midX + halfGap
+        );
+        leftRect.w = Math.max(2, leftRightEdge - leftRect.x);
+        const origRightEnd = rightRect.x + rightRect.w;
+        rightRect.x = rightLeftEdge;
+        rightRect.w = Math.max(2, origRightEnd - rightRect.x);
+      } else {
+        const aCenterY = a.y + a.h / 2;
+        const bCenterY = b.y + b.h / 2;
+        const topRect = aCenterY <= bCenterY ? a : b;
+        const bottomRect = aCenterY <= bCenterY ? b : a;
+        const midY =
+          (topRect.y + topRect.h + bottomRect.y) / 2;
+        const topBottomEdge = Math.max(topRect.y + 2, midY - halfGap);
+        const bottomTopEdge = Math.min(
+          bottomRect.y + bottomRect.h - 2,
+          midY + halfGap
+        );
+        topRect.h = Math.max(2, topBottomEdge - topRect.y);
+        const origBottomEnd = bottomRect.y + bottomRect.h;
+        bottomRect.y = bottomTopEdge;
+        bottomRect.h = Math.max(2, origBottomEnd - bottomRect.y);
+      }
+    }
+  }
+
+  return rects
+    .map((r) => {
+      const x = Math.max(0, Math.min(vw - 2, r.x));
+      const y = Math.max(0, Math.min(vh - 2, r.y));
+      const w = Math.max(0, Math.min(vw - x, r.w));
+      const h = Math.max(0, Math.min(vh - y, r.h));
+      return { ...r, x, y, w, h };
+    })
+    .filter(
+      (r) =>
+        Number.isFinite(r.x) &&
+        Number.isFinite(r.y) &&
+        Number.isFinite(r.w) &&
+        Number.isFinite(r.h) &&
+        r.w >= 2 &&
+        r.h >= 2
+    );
+}
+
 function queryAnchorElement(id: string): Element | null {
   return document.querySelector(`[data-tour="${id}"]`);
 }
@@ -225,10 +300,15 @@ function computeFloatingCardPosition(
     };
   }
 
-  // 5. Fallback clamp inside safe viewport bounds
+  // 5. Fallback: pick side with most vertical clearance and clamp strictly inside safe bounds
+  const spaceBelow = Math.max(0, vh - maxBottom - margin);
+  const spaceAbove = Math.max(0, minTop - minY);
   return {
     left: clampX(centerX),
-    top: clampY(maxBottom + gap),
+    top:
+      spaceBelow >= spaceAbove
+        ? clampY(maxBottom + gap)
+        : clampY(minTop - cardH - gap),
   };
 }
 
@@ -411,7 +491,7 @@ export const OnboardingTour: React.FC = () => {
       if (box) nextRects.push(box);
     }
 
-    setRects(nextRects);
+    setRects(resolveNonOverlappingRects(nextRects, vw, vh));
   }, [tour.active, step, panelOpen]);
 
   // Measure rects synchronously on step/panel change + double rAF + 90ms safety tick + ResizeObserver
@@ -485,16 +565,19 @@ export const OnboardingTour: React.FC = () => {
     const headerH =
       document.querySelector('header')?.getBoundingClientRect().height ?? 0;
 
-    // Hold-If-Visible: do not scroll if element already fits cleanly below sticky header
-    if (rect.top >= headerH + 8 && rect.bottom <= window.innerHeight - 12) {
-      return;
+    const isInStickyHeader = Boolean(el.closest('header'));
+    if (!isInStickyHeader) {
+      // Hold-If-Visible: do not scroll if non-header element already fits cleanly below sticky header
+      if (rect.top >= headerH + 8 && rect.bottom <= window.innerHeight - 12) {
+        return;
+      }
     }
 
     const maxScrollY = Math.max(
       0,
       document.documentElement.scrollHeight - window.innerHeight
     );
-    const desiredY = el.closest('header')
+    const desiredY = isInStickyHeader
       ? 0
       : Math.max(
           0,
@@ -628,7 +711,7 @@ export const OnboardingTour: React.FC = () => {
     return (
       <div
         data-tour="tour-quickjump-menu"
-        className={`absolute left-0 z-10 w-[330px] max-w-[calc(100vw-32px)] max-h-[320px] overflow-y-auto rounded-xl border border-[#D6E6F7] bg-white p-2 shadow-2xl ${
+        className={`absolute left-0 z-10 w-[330px] max-w-[calc(100vw-32px)] max-h-[min(320px,46vh)] overflow-y-auto rounded-xl border border-[#D6E6F7] bg-white p-2 shadow-2xl ${
           anchorSide === 'up' ? 'bottom-full mb-2' : 'top-full mt-2'
         }`}
       >
@@ -724,7 +807,11 @@ export const OnboardingTour: React.FC = () => {
               : 'border-2 border-[#0284C7] shadow-[0_0_0_4px_rgba(2,132,199,0.18)]';
 
         const showShield =
-          !panelOpen && !step.interactive && rect.kind === 'target';
+          !panelOpen &&
+          !step.interactive &&
+          rect.kind === 'target' &&
+          rect.id !== 'remote-estop' &&
+          rect.id !== 'tour-toggle';
 
         return (
           <React.Fragment key={rect.id}>
@@ -762,7 +849,7 @@ export const OnboardingTour: React.FC = () => {
           className="pointer-events-auto fixed bottom-3 left-1/2 z-[46] w-[min(820px,calc(100vw-24px))] -translate-x-1/2 rounded-2xl border-2 border-[#0284C7] bg-white/[0.98] px-4 py-2.5 shadow-2xl"
         >
           {barExpanded && (
-            <div className="mb-2.5 rounded-xl border border-[#D6E6F7] bg-[#F4F9FF] p-2.5">
+            <div className="mb-2.5 max-h-[38vh] overflow-y-auto rounded-xl border border-[#D6E6F7] bg-[#F4F9FF] p-2.5">
               <p className="text-xs leading-relaxed text-[#334155]">
                 {step.summary}
               </p>
@@ -881,10 +968,18 @@ export const OnboardingTour: React.FC = () => {
       )}
 
       {/* 3B. Step 12 Left-Docked Single Card */}
-      {step.cardPlacement === 'left-dock' && (
+      {step.cardPlacement === 'left-dock' && (() => {
+        const drawerRect = panelOpen
+          ? rects.find((r) => r.id === step.panelAnchor)
+          : undefined;
+        const maxLeftDockWidth = drawerRect
+          ? Math.max(260, Math.min(392, drawerRect.x - 28))
+          : 392;
+        return (
         <div
           ref={cardRef}
-          className="pointer-events-auto fixed left-5 top-1/2 z-[46] w-[392px] max-w-[calc(100vw-40px)] -translate-y-1/2 rounded-2xl border-2 border-[#0284C7] bg-white shadow-2xl"
+          style={{ width: `${maxLeftDockWidth}px` }}
+          className="pointer-events-auto fixed left-4 top-1/2 z-[46] max-w-[calc(100vw-32px)] -translate-y-1/2 rounded-2xl border-2 border-[#0284C7] bg-white shadow-2xl"
         >
           <div className="flex items-center justify-between gap-2 border-b border-[#D6E6F7] bg-[#F8FBFF] px-4 py-2.5 rounded-t-2xl">
             <div className="relative flex items-center gap-1.5">
@@ -927,7 +1022,7 @@ export const OnboardingTour: React.FC = () => {
             </div>
           </div>
 
-          <div className="p-4">
+          <div className="max-h-[calc(100vh-220px)] overflow-y-auto p-4">
             <h3 className="text-sm font-extrabold text-[#0F172A]">
               {step.title}
             </h3>
@@ -997,7 +1092,8 @@ export const OnboardingTour: React.FC = () => {
             </button>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* 3C. Standard Auto-Placed Floating Card */}
       {step.cardPlacement === 'auto' && (
@@ -1023,7 +1119,9 @@ export const OnboardingTour: React.FC = () => {
                 </span>
                 <ChevronDown className="h-3 w-3 text-[#475569]" />
               </button>
-              {renderQuickJumpMenu('down')}
+              {renderQuickJumpMenu(
+                floatingPos.top > viewport.h * 0.45 ? 'up' : 'down'
+              )}
             </div>
 
             <button
@@ -1037,7 +1135,7 @@ export const OnboardingTour: React.FC = () => {
           </div>
 
           {/* Card Body */}
-          <div className="p-4">
+          <div className="max-h-[calc(100vh-220px)] overflow-y-auto p-4">
             <h3 className="text-sm font-extrabold text-[#0F172A]">
               {step.title}
             </h3>
