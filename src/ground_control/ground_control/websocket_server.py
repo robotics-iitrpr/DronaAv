@@ -20,9 +20,9 @@ from rosidl_runtime_py.utilities import get_message, get_service
 
 PID_DEFAULT_GAINS: Dict[str, List[float]] = {
     'kp_pos': [1.0, 1.0, 2.2],
-    'ki_pos': [0.04, 0.04, 0.12],
-    'kp_vel': [2.2, 2.2, 4.0],
-    'ki_vel': [0.15, 0.15, 0.35],
+    'ki_pos': [0.08, 0.08, 0.12],
+    'kp_vel': [2.0, 2.0, 5.0],
+    'ki_vel': [0.25, 0.25, 0.40],
     'kd_vel': [0.0, 0.0, 0.0],
 }
 PID_GAIN_KEYS = tuple(PID_DEFAULT_GAINS.keys())

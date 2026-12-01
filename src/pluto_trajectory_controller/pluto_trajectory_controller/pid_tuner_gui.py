@@ -1,144 +1,280 @@
-"""Tkinter PID tuning window backed by the running ROS 2 controller."""
+#!/usr/bin/env python3
+"""Live slider PID tuner GUI for pluto_trajectory_controller.
 
-import math
+Talks to the running controller node (`/pluto_trajectory_controller_d<drone_id>`
+or the configured `controller_node_name`) through standard ROS 2 GetParameters /
+SetParameters services, and persists startup gains to the shared ROS YAML file
+(`~/.ros/pluto_trajectory_controller/pid_gains.yaml` or `config_path`).
+"""
+
+import os
 import queue
+import signal
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 import rclpy
-from rcl_interfaces.srv import SetParameters
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.parameter import Parameter
+from rcl_interfaces.msg import Parameter as ParamMsg
+from rcl_interfaces.msg import ParameterType, ParameterValue
+from rcl_interfaces.srv import GetParameters, SetParameters
 
-from .pid_config import DEFAULT_GAINS, load_gains, save_gains
+from .pid_config import DEFAULT_GAINS, ensure_config, save_gains
+
+# (parameter name, title, slider max)
+GROUPS = [
+    ('kp_pos', 'Position  Kp  (outer loop)', 5.0),
+    ('ki_pos', 'Position  Ki  (outer loop)', 1.0),
+    ('kp_vel', 'Velocity  Kp  (inner loop)', 10.0),
+    ('ki_vel', 'Velocity  Ki  (inner loop)', 2.0),
+    ('kd_vel', 'Velocity  Kd  (inner loop)', 1.0),
+]
+AXES = ('X', 'Y', 'Z')
+SEND_DELAY_MS = 150  # debounce while dragging a slider
 
 
-class PidTunerGui(Node):
+class TunerNode(Node):
     def __init__(self):
         super().__init__('pid_tuner_gui')
         self.declare_parameter('drone_id', 1)
-        self.declare_parameter('controller_node_name', '/pluto_trajectory_controller_d1')
+        self.declare_parameter('controller_node_name', '')
         self.declare_parameter('config_path', '')
-        drone_id = int(self.get_parameter('drone_id').value)
-        controller_name = str(self.get_parameter('controller_node_name').value)
-        self.config_path = str(self.get_parameter('config_path').value)
-        if not self.config_path:
-            from .pid_config import ensure_config
-            self.config_path = ensure_config()
 
-        self.client = self.create_client(
-            SetParameters,
-            controller_name + '/set_parameters',
+        self.drone_id = int(self.get_parameter('drone_id').value)
+        explicit_ctrl = str(self.get_parameter('controller_node_name').value).strip()
+        if explicit_ctrl:
+            self.target = explicit_ctrl.lstrip('/')
+            ctrl_fqn = explicit_ctrl if explicit_ctrl.startswith('/') else f'/{explicit_ctrl}'
+        else:
+            self.target = f'pluto_trajectory_controller_d{self.drone_id}'
+            ctrl_fqn = f'/{self.target}'
+
+        cfg = str(self.get_parameter('config_path').value).strip()
+        self.config_path = cfg if cfg else ensure_config()
+
+        self.get_cli = self.create_client(GetParameters, f'{ctrl_fqn}/get_parameters')
+        self.set_cli = self.create_client(SetParameters, f'{ctrl_fqn}/set_parameters')
+        self.events = queue.Queue()  # worker thread -> Tk thread
+        self.stop_requested = False  # set by Ctrl+C / SIGTERM from the launch system
+
+    def ready(self) -> bool:
+        return self.get_cli.service_is_ready() and self.set_cli.service_is_ready()
+
+    def fetch(self):
+        req = GetParameters.Request()
+        req.names = [g[0] for g in GROUPS]
+        fut = self.get_cli.call_async(req)
+        fut.add_done_callback(lambda f: self.events.put(('fetched', f.result())))
+
+    def send(self, name, values):
+        p = ParamMsg()
+        p.name = name
+        p.value = ParameterValue(
+            type=ParameterType.PARAMETER_DOUBLE_ARRAY,
+            double_array_value=[float(v) for v in values],
         )
-        self.result_queue = queue.Queue()
-        self.root = tk.Tk()
-        self.root.title(f'Pluto PID Tuner — Drone {drone_id}')
-        self.root.resizable(False, False)
-        self.entries = {}
-        self._build_window()
-        self.root.after(100, self._poll_results)
-        self.root.protocol('WM_DELETE_WINDOW', self._close_window)
+        req = SetParameters.Request()
+        req.parameters = [p]
+        fut = self.set_cli.call_async(req)
+        fut.add_done_callback(lambda f: self.events.put(('set', name, values, f.result())))
 
-    def _build_window(self):
-        outer = ttk.Frame(self.root, padding=14)
-        outer.grid(row=0, column=0, sticky='nsew')
-        ttk.Label(outer, text='Cascaded PID gains', font=('', 13, 'bold')).grid(
-            row=0, column=0, columnspan=4, sticky='w', pady=(0, 4)
-        )
-        ttk.Label(
-            outer,
-            text='Edit X, Y, Z values. Apply updates this flight and saves them for future launches.',
-        ).grid(row=1, column=0, columnspan=4, sticky='w', pady=(0, 10))
 
-        headers = ('Gain', 'X', 'Y', 'Z')
-        for column, label in enumerate(headers):
-            ttk.Label(outer, text=label).grid(row=2, column=column, padx=5, pady=3)
+class App:
+    def __init__(self, root: tk.Tk, node: TunerNode):
+        self.root, self.node = root, node
+        self.connected = False
+        self.suppress = False
+        self.pending = {}
+        self.vars = {}
+        root.title(f'Pluto PID tuner - drone {node.drone_id}')
 
-        self.gains = load_gains(self.config_path)
-        rows = (
-            ('kp_pos', 'Position P'),
-            ('ki_pos', 'Position I'),
-            ('kp_vel', 'Velocity P'),
-            ('ki_vel', 'Velocity I'),
-            ('kd_vel', 'Velocity D'),
-        )
-        for row, (name, label) in enumerate(rows, start=3):
-            ttk.Label(outer, text=label).grid(row=row, column=0, sticky='w', padx=5, pady=3)
-            self.entries[name] = []
-            for axis, value in enumerate(self.gains.get(name, DEFAULT_GAINS[name])):
-                entry = ttk.Entry(outer, width=11)
-                entry.insert(0, f'{float(value):g}')
-                entry.grid(row=row, column=axis + 1, padx=5, pady=3)
-                self.entries[name].append(entry)
+        top = ttk.Frame(root, padding=8)
+        top.pack(fill='both', expand=True)
 
-        self.status = tk.StringVar(value='Waiting for controller…')
-        ttk.Label(outer, textvariable=self.status).grid(
-            row=8, column=0, columnspan=3, sticky='w', pady=(10, 0)
-        )
-        self.apply_button = ttk.Button(outer, text='Apply and save', command=self._apply)
-        self.apply_button.grid(row=8, column=3, sticky='e', padx=5, pady=(10, 0))
+        self.status = tk.StringVar(value=f'Waiting for {node.target} ...')
+        ttk.Label(top, textvariable=self.status, font=('TkDefaultFont', 10, 'bold')).pack(anchor='w')
 
-    def _read_entries(self):
-        gains = {}
-        for name, fields in self.entries.items():
-            values = [float(field.get()) for field in fields]
-            if len(values) != 3 or not all(math.isfinite(value) for value in values):
-                raise ValueError(f'{name} needs three finite numbers (X, Y, Z).')
-            gains[name] = values
-        return gains
+        opts = ttk.Frame(top)
+        opts.pack(anchor='w', pady=(4, 6))
+        self.live = tk.BooleanVar(value=True)
+        self.link_xy = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opts, text='Live apply', variable=self.live).pack(side='left', padx=(0, 12))
+        ttk.Checkbutton(opts, text='Link X and Y', variable=self.link_xy).pack(side='left')
 
-    def _apply(self):
-        try:
-            gains = self._read_entries()
-        except ValueError as error:
-            messagebox.showerror('Invalid PID values', str(error), parent=self.root)
+        for name, title, vmax in GROUPS:
+            box = ttk.LabelFrame(top, text=title, padding=4)
+            box.pack(fill='x', pady=3)
+            box.columnconfigure(1, weight=1)
+            for i, axis in enumerate(AXES):
+                var = tk.DoubleVar(value=0.0)
+                self.vars[(name, i)] = var
+                ttk.Label(box, text=axis, width=2).grid(row=i, column=0)
+                ttk.Scale(
+                    box, from_=0.0, to=vmax, variable=var, length=320,
+                    command=lambda _v, n=name, k=i: self._changed(n, k),
+                ).grid(row=i, column=1, sticky='ew', padx=6)
+                sp = ttk.Spinbox(
+                    box, from_=0.0, to=vmax, increment=0.01, width=7,
+                    textvariable=var, format='%.3f',
+                    command=lambda n=name, k=i: self._changed(n, k),
+                )
+                sp.grid(row=i, column=2)
+                sp.bind('<Return>', lambda _e, n=name, k=i: self._changed(n, k))
+                sp.bind('<FocusOut>', lambda _e, n=name, k=i: self._changed(n, k))
+
+        btns = ttk.Frame(top)
+        btns.pack(fill='x', pady=(8, 0))
+        for text, cmd in [
+            ('Apply all', self.apply_all),
+            ('Reload from drone', self.reload),
+            ('Save as startup', self.save_startup),
+            ('Clear startup', self.clear_startup),
+        ]:
+            ttk.Button(btns, text=text, command=cmd).pack(side='left', padx=2)
+
+        self._poll()
+
+    def _group_values(self, name):
+        vals = []
+        for i in range(3):
+            try:
+                v = float(self.vars[(name, i)].get())
+            except (tk.TclError, ValueError):
+                return None  # half-typed number
+            vals.append(max(0.0, round(v, 3)))
+        return vals
+
+    def _changed(self, name, i):
+        if self.suppress:
             return
-        if not self.client.service_is_ready():
-            self.status.set('Controller parameter service is not ready; retry shortly.')
+        if self.link_xy.get() and i in (0, 1):
+            other = self.vars[(name, 1 - i)]
+            self.suppress = True
+            try:
+                other.set(self.vars[(name, i)].get())
+            finally:
+                self.suppress = False
+        if not self.live.get():
+            self.status.set('Unsent changes - press "Apply all"')
             return
+        if name in self.pending:
+            self.root.after_cancel(self.pending[name])
+        self.pending[name] = self.root.after(SEND_DELAY_MS, lambda n=name: self._send_group(n))
 
-        self.apply_button.state(['disabled'])
-        self.status.set('Applying gains…')
-        request = [Parameter(name, Parameter.Type.DOUBLE_ARRAY, values) for name, values in gains.items()]
-        future = self.client.set_parameters(request)
-        future.add_done_callback(lambda completed: self.result_queue.put((completed, gains)))
+    def _send_group(self, name):
+        self.pending.pop(name, None)
+        if not self.connected:
+            self.status.set('Not connected to controller - change not sent')
+            return
+        vals = self._group_values(name)
+        if vals is not None:
+            self.node.send(name, vals)
 
-    def _poll_results(self):
-        handled_result = False
+    def apply_all(self):
+        for name, _t, _m in GROUPS:
+            self._send_group(name)
+
+    def reload(self):
+        if self.node.ready():
+            self.node.fetch()
+        else:
+            self.status.set(f'Waiting for {self.node.target} ...')
+
+    def save_startup(self):
+        data = {}
+        for name, _t, _m in GROUPS:
+            vals = self._group_values(name)
+            if vals is None:
+                self.status.set('Fix the invalid number first')
+                return
+            data[name] = vals
+        save_gains(data, self.node.config_path)
+        self.status.set(f'Saved startup YAML -> {self.node.config_path}')
+
+    def clear_startup(self):
+        save_gains(DEFAULT_GAINS, self.node.config_path)
+        self.status.set(f'Reset startup YAML to v4 defaults ({os.path.basename(self.node.config_path)})')
+
+    def _set_from_controller(self, values):
+        self.suppress = True
         try:
-            future, gains = self.result_queue.get_nowait()
-            handled_result = True
-            results = future.result()
-            failure = next((result.reason for result in results if not result.successful), None)
-            if failure:
-                self.status.set(f'Controller rejected gains: {failure}')
-            else:
-                save_gains(gains, self.config_path)
-                self.status.set(f'Applied and saved: {self.config_path}')
+            for (name, _t, _m), v in zip(GROUPS, values):
+                arr = list(v.double_array_value)
+                for i in range(min(3, len(arr))):
+                    self.vars[(name, i)].set(round(arr[i], 3))
+        finally:
+            self.suppress = False
+
+    def _poll(self):
+        if self.node.stop_requested or not rclpy.ok():
+            self.root.destroy()
+            return
+        if not self.connected and self.node.ready():
+            self.connected = True
+            self.node.fetch()
+        elif self.connected and not self.node.ready():
+            self.connected = False
+            self.status.set(f'Lost {self.node.target} - waiting ...')
+
+        try:
+            while True:
+                ev = self.node.events.get_nowait()
+                if ev[0] == 'fetched' and ev[1] is not None:
+                    self._set_from_controller(ev[1].values)
+                    self.status.set(f'Connected to {self.node.target} - changes apply live')
+                elif ev[0] == 'set':
+                    _kind, name, vals, resp = ev
+                    res = resp.results[0] if resp and resp.results else None
+                    if res is not None and res.successful:
+                        self.status.set(f'Applied {name} = {vals}')
+                    else:
+                        reason = res.reason if res is not None else 'no response'
+                        self.status.set(f'REJECTED {name}: {reason}')
         except queue.Empty:
             pass
-        except Exception as error:  # Report ROS service and filesystem errors in the window.
-            self.status.set(f'Could not save/apply gains: {error}')
-        finally:
-            if handled_result:
-                self.apply_button.state(['!disabled'])
-            self.root.after(100, self._poll_results)
+        self.root.after(50, self._poll)
 
-    def _close_window(self):
-        self.root.destroy()
-        rclpy.shutdown()
+
+def _spin(node):
+    try:
+        rclpy.spin(node)
+    except (ExternalShutdownException, KeyboardInterrupt):
+        pass
 
 
 def main(args=None):
     rclpy.init(args=args)
-    node = PidTunerGui()
-    executor_thread = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
-    executor_thread.start()
+    node = TunerNode()
+
+    def _on_signal(_signum, _frame):
+        node.stop_requested = True
+
+    signal.signal(signal.SIGINT, _on_signal)
+    signal.signal(signal.SIGTERM, _on_signal)
+
+    threading.Thread(target=_spin, args=(node,), daemon=True).start()
     try:
-        node.root.mainloop()
-    finally:
-        if rclpy.ok():
-            rclpy.shutdown()
+        root = tk.Tk()
+    except tk.TclError as exc:
+        node.get_logger().error(f'Cannot open GUI window (no display?): {exc}')
         node.destroy_node()
-        executor_thread.join(timeout=1.0)
+        rclpy.shutdown()
+        return
+    root.protocol('WM_DELETE_WINDOW', root.destroy)
+    App(root, node)
+    try:
+        root.mainloop()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            if rclpy.ok():
+                rclpy.shutdown()
+        except Exception:
+            pass
+
+
+if __name__ == '__main__':
+    main()
