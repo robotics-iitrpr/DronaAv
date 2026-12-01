@@ -14,6 +14,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from nav_msgs.msg import Odometry
+from rcl_interfaces.msg import SetParametersResult
 from std_msgs.msg import Bool
 from std_srvs.srv import SetBool
 from custom_msgs.msg import PlutoMsg, SensorMsg
@@ -46,10 +47,10 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('mass_kg', 0.058)
 
         # --- Cascaded PID gains (from Controller_design; tuned from circular & hover flight logs) ---
-        self.declare_parameter('kp_pos', [1.4, 1.4, 2.2])
-        self.declare_parameter('ki_pos', [0.06, 0.06, 0.12])
+        self.declare_parameter('kp_pos', [1.0, 1.0, 2.2])
+        self.declare_parameter('ki_pos', [0.04, 0.04, 0.12])
         self.declare_parameter('kp_vel', [2.2, 2.2, 4.0])
-        self.declare_parameter('ki_vel', [0.26, 0.26, 0.50])
+        self.declare_parameter('ki_vel', [0.15, 0.15, 0.35])
         self.declare_parameter('kd_vel', [0.0, 0.0, 0.0])
 
         # --- MagisV2 ANGLE mode (BARO_MODE OFF) RC scaling ---
@@ -126,6 +127,7 @@ class PlutoTrajectoryController(Node):
         self.kp_vel = np.array(self.get_parameter('kp_vel').value, dtype=np.float64)
         self.ki_vel = np.array(self.get_parameter('ki_vel').value, dtype=np.float64)
         self.kd_vel = np.array(self.get_parameter('kd_vel').value, dtype=np.float64)
+        self.add_on_set_parameters_callback(self._pid_parameters_cb)
 
         self.rc_per_deg = float(self.get_parameter('rc_per_deg').value)
         self.magis_rc_rate = int(self.get_parameter('magis_rc_rate').value)
@@ -237,6 +239,25 @@ class PlutoTrajectoryController(Node):
 
     def _now_sec(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
+
+    def _pid_parameters_cb(self, parameters):
+        """Keep the active controller gains in sync with GUI/CLI parameter updates."""
+        updates = {}
+        for parameter in parameters:
+            if parameter.name not in ('kp_pos', 'ki_pos', 'kp_vel', 'ki_vel', 'kd_vel'):
+                continue
+            values = np.asarray(parameter.value, dtype=np.float64)
+            if values.shape != (3,) or not np.all(np.isfinite(values)):
+                return SetParametersResult(
+                    successful=False,
+                    reason=f'{parameter.name} must contain three finite X/Y/Z values',
+                )
+            updates[parameter.name] = values
+
+        # Only update internal gains after every requested gain passed validation.
+        for name, values in updates.items():
+            setattr(self, name, values)
+        return SetParametersResult(successful=True)
 
     def _reset_integrators(self):
         self.int_pos.fill(0.0)

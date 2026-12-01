@@ -57,15 +57,22 @@ src/pluto_trajectory_controller/
 
 ## 3. Parameters (`trajectory_controller`)
 
+The `hover.launch.py`, `circular_wave.launch.py`, `move_x.launch.py`, and
+`controller.launch.py` commands open a PID tuning window. Edit the X/Y/Z gains
+and press **Apply and save** to update the running controller and save the gains
+for future launches. The saved ROS parameter file is
+`~/.ros/pluto_trajectory_controller/pid_gains.yaml`. The window requires a
+desktop session with Tkinter available (`sudo apt install python3-tk` if needed).
+
 | Parameter | Default | Notes |
 |---|---|---|
 | `drone_id` | `1` | Integer ID (`1..4`) namespacing `/dN_*` topics and services. |
 | `control_rate_hz` | `50.0` | Control loop frequency (`dt = 0.02 s`). |
 | `mass_kg` | `0.058` | Pluto 1.2 + ArUco marker mass (`kg`). |
-| `kp_pos` | `[1.4, 1.4, 2.2]` | Outer position P gains `[x, y, z]`. |
-| `ki_pos` | `[0.06, 0.06, 0.12]` | Outer position I gains `[x, y, z]` (`int_pos` clamped to `±0.6`). |
+| `kp_pos` | `[1.0, 1.0, 2.2]` | Outer position P gains `[x, y, z]`. |
+| `ki_pos` | `[0.04, 0.04, 0.12]` | Outer position I gains `[x, y, z]` (`int_pos` clamped to `±0.6`). |
 | `kp_vel` | `[2.2, 2.2, 4.0]` | Inner velocity P gains `[x, y, z]`. |
-| `ki_vel` | `[0.26, 0.26, 0.50]` | Inner velocity I gains `[x, y, z]` (`int_vel` clamped to `±1.2`). |
+| `ki_vel` | `[0.15, 0.15, 0.35]` | Inner velocity I gains `[x, y, z]` (`int_vel` clamped to `±1.2`). |
 | `kd_vel` | `[0.0, 0.0, 0.0]` | Inner velocity D gains `[x, y, z]` (`0` avoids amplifying vision velocity noise). |
 | `magis_rc_rate`, `magis_rc_expo` | `90`, `65` | MagisV2 `lookupPitchRollRC` parameters (`rc_curves.cpp`) inverted by `_angle_deg_to_rc_delta()`. Set `magis_rc_rate <= 0` to fall back to linear `rc_per_deg`. |
 | `rc_per_deg` | `5.0` | Linear fallback scaling when `magis_rc_rate <= 0`. |
