@@ -14,7 +14,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from nav_msgs.msg import Odometry
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, Empty
 from std_srvs.srv import SetBool
 from custom_msgs.msg import PlutoMsg, SensorMsg
 
@@ -221,6 +221,9 @@ class PlutoTrajectoryController(Node):
         self.sub_arm = self.create_subscription(
             Bool, self.arm_name, self._arm_topic_cb, 10
         )
+        self.sub_estop = self.create_subscription(
+            Empty, '/swarm/emergency_stop', self._estop_cb, 10
+        )
         self.srv_arm = self.create_service(
             SetBool, self.arm_name, self._arm_srv_cb
         )
@@ -289,6 +292,13 @@ class PlutoTrajectoryController(Node):
 
     def _arm_topic_cb(self, msg: Bool):
         self._set_armed(bool(msg.data))
+
+    def _estop_cb(self, _msg: Empty):
+        self.get_logger().error(
+            f'Drone {self.drone_id}: /swarm/emergency_stop received -> IMMEDIATE DISARM'
+        )
+        self._set_armed(False)
+        self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
 
     def _arm_srv_cb(self, request: SetBool.Request, response: SetBool.Response):
         self._set_armed(bool(request.data))

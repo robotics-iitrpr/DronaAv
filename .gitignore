@@ -3,3 +3,12 @@ build/
 log/
 install/
 logger/
+__pycache__/
+*.py[cod]
+*.tsbuildinfo
+.pytest_cache/
+TRIM_MAX:
+logger.zip
+src/ground_control/web_portal/node_modules/
+src/ground_control/web_portal/dist/
+preflight_logs/

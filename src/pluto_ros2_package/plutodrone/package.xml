@@ -3,10 +3,13 @@
 <package format="3">
   <name>plutodrone</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>ROS 2 MSP driver for Pluto 1.2 (MagisV2) nano-quadrotors</description>
   <maintainer email="malayp003@gmail.com">malay</maintainer>
-  <license>TODO: License declaration</license>
+  <license>MIT</license>
 
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
   <exec_depend>custom_msgs</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
