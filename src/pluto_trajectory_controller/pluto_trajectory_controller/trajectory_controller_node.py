@@ -6,6 +6,13 @@ Subscribes to per-drone localization odometry (position + velocity), raw IMU yaw
 Position-PI -> Velocity-PID -> 3D thrust-vectoring inversion; and publishes
 1000-2000 us RC PWM commands via custom_msgs/msg/PlutoMsg to the official
 Pluto ROS 2 interface.
+
+v4 updates:
+- Supports live mid-flight PID parameter updates via `ros2 param set`.
+- Preserves learned velocity-integrator (int_vel) tilt/thrust compensation across
+  brief odometry dropouts (< int_vel_hold_timeout_sec) so brief tag glitches do
+  not reset trim to 1500/1500 and drift out of camera view.
+- Sets default kp_vel[2] = 5.0 (winner from test_logger_45.csv).
 """
 
 import math
@@ -13,6 +20,7 @@ import numpy as np
 
 import rclpy
 from rclpy.node import Node
+from rcl_interfaces.msg import SetParametersResult
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool
 from std_srvs.srv import SetBool
@@ -45,11 +53,11 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('control_rate_hz', 50.0)
         self.declare_parameter('mass_kg', 0.058)
 
-        # --- Cascaded PID gains (from Controller_design; XY softened for camera/FC delay) ---
-        self.declare_parameter('kp_pos', [1.0, 1.0, 1.8])
-        self.declare_parameter('ki_pos', [0.04, 0.04, 0.10])
-        self.declare_parameter('kp_vel', [2.0, 2.0, 4.0])
-        self.declare_parameter('ki_vel', [0.15, 0.15, 0.35])
+        # --- Cascaded PID gains (drone-agnostic: inner XY integral absorbs per-drone tilt bias) ---
+        self.declare_parameter('kp_pos', [1.0, 1.0, 2.2])
+        self.declare_parameter('ki_pos', [0.08, 0.08, 0.12])
+        self.declare_parameter('kp_vel', [2.0, 2.0, 5.0])
+        self.declare_parameter('ki_vel', [0.25, 0.25, 0.40])
         self.declare_parameter('kd_vel', [0.0, 0.0, 0.0])
 
         # --- MagisV2 ANGLE mode (BARO_MODE OFF) RC scaling ---
@@ -61,13 +69,14 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('magis_rc_rate', 90)
         self.declare_parameter('magis_rc_expo', 65)
         self.declare_parameter('max_angle_deg', 12.0)      # max commanded roll/pitch (was 20)
-        # Steady-state physical attitude trim (deg) before RC mapping; hover.csv needed ~ -12.5 us (-0.85 deg)
+        # Attitude trim (deg) kept at 0.0 so the controller is drone-agnostic across units;
+        # per-drone roll/pitch imbalance is learned automatically by the velocity integrator.
         self.declare_parameter('roll_trim_deg', 0.0)
-        self.declare_parameter('pitch_trim_deg', -0.85)
-        # Battery-compensated direct-thrust hover baseline (fitted from Log 18 steady hover):
+        self.declare_parameter('pitch_trim_deg', 0.0)
+        # Battery-compensated direct-thrust hover baseline (fitted across Logs 18 & 32-35, 3.78-4.24 V):
         # Normal range (>= v_bat_knee): rc_hover - k_bat_hover * (v - v_bat_ref) (~280 us/V)
         # Low-battery knee (< v_bat_knee): adds + k_bat_low_hover * (v_bat_knee - v)
-        self.declare_parameter('rc_hover', 1705)
+        self.declare_parameter('rc_hover', 1730)
         self.declare_parameter('v_bat_ref', 4.00)
         self.declare_parameter('k_bat_hover', 280.0)
         self.declare_parameter('v_bat_knee', 3.72)
@@ -91,10 +100,11 @@ class PlutoTrajectoryController(Node):
         # --- Safety timeouts (seconds) ---
         self.declare_parameter('odom_timeout_sec', 0.30)
         self.declare_parameter('imu_timeout_sec', 0.50)
+        self.declare_parameter('int_vel_hold_timeout_sec', 1.50)  # keep learned tilt compensation across brief tag dropouts
         self.declare_parameter('setpoint_timeout_sec', 1.00)
         self.declare_parameter('arm_warmup_sec', 0.50)
         self.declare_parameter('require_sensors_to_arm', True)   # refuse to arm without fresh odom AND IMU
-        self.declare_parameter('lost_throttle_offset', -20)       # blind hold (tag/IMU lost): throttle = rc_hover + this, so it eases down instead of climbing
+        self.declare_parameter('lost_throttle_offset', -20)       # blind hold (tag/IMU lost): throttle = hover + this, so it eases down instead of climbing
         self.declare_parameter('enable_failsafe', False)          # False: never auto-LAND/disarm; hold level on sensor loss, resume when data returns
         self.declare_parameter('failsafe_land_delay_sec', 1.00)   # (only if enable_failsafe) hold hover this long before LAND
         self.declare_parameter('failsafe_land_timeout_sec', 6.0)
@@ -113,7 +123,7 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('max_yaw_rc_delta', 250)      # rc_yaw limited to 1500 +/- this (us)
         # Limits on the velocity the outer loop may ask for (m/s); <= 0 disables
         self.declare_parameter('max_vel_xy', 0.5)
-        self.declare_parameter('max_vel_z', 0.35)
+        self.declare_parameter('max_vel_z', 0.50)
         self.declare_parameter('max_throttle_delta', 150)    # rc_throttle limited to rc_hover +/- this (us)
 
         self.drone_id = int(self.get_parameter('drone_id').value)
@@ -158,6 +168,7 @@ class PlutoTrajectoryController(Node):
 
         self.odom_timeout = float(self.get_parameter('odom_timeout_sec').value)
         self.imu_timeout = float(self.get_parameter('imu_timeout_sec').value)
+        self.int_vel_hold_timeout = float(self.get_parameter('int_vel_hold_timeout_sec').value)
         self.setpoint_timeout = float(self.get_parameter('setpoint_timeout_sec').value)
         self.arm_warmup_sec = float(self.get_parameter('arm_warmup_sec').value)
         self.require_sensors_to_arm = bool(self.get_parameter('require_sensors_to_arm').value)
@@ -200,6 +211,9 @@ class PlutoTrajectoryController(Node):
         self.failsafe_land_start = None
         self.last_land_cmd_sent = None
 
+        # Enable mid-flight PID tuning via `ros2 param set`
+        self.add_on_set_parameters_callback(self._on_parameters_set)
+
         # --- Topic & service names ---
         prefix = f'/d{self.drone_id}'
         self.odom_topic = f'{prefix}_odom'
@@ -235,13 +249,60 @@ class PlutoTrajectoryController(Node):
             f'(DISARMED, call {self.arm_name} to arm)'
         )
 
+    def _on_parameters_set(self, params):
+        """Apply live parameter changes mid-flight."""
+        array_attrs = {
+            'kp_pos': 'kp_pos',
+            'ki_pos': 'ki_pos',
+            'kp_vel': 'kp_vel',
+            'ki_vel': 'ki_vel',
+            'kd_vel': 'kd_vel',
+        }
+        for p in params:
+            if p.name in array_attrs:
+                try:
+                    arr = np.array(p.value, dtype=np.float64)
+                except (TypeError, ValueError):
+                    return SetParametersResult(
+                        successful=False, reason=f'{p.name} must be a 3-element numeric array'
+                    )
+                if arr.shape != (3,) or not np.all(np.isfinite(arr)):
+                    return SetParametersResult(
+                        successful=False, reason=f'{p.name} must have 3 finite elements'
+                    )
+                setattr(self, array_attrs[p.name], arr)
+                if p.name == 'ki_pos':
+                    self.int_pos = np.where(arr == 0.0, 0.0, self.int_pos)
+                elif p.name == 'ki_vel':
+                    self.int_vel = np.where(arr == 0.0, 0.0, self.int_vel)
+                self.get_logger().info(f'Updated {p.name} -> {arr.tolist()}')
+            elif p.name == 'kp_yaw':
+                try:
+                    val = float(p.value)
+                except (TypeError, ValueError):
+                    return SetParametersResult(successful=False, reason='kp_yaw must be numeric')
+                if not math.isfinite(val):
+                    return SetParametersResult(successful=False, reason='kp_yaw must be finite')
+                self.kp_yaw = val
+                self.get_logger().info(f'Updated kp_yaw -> {val}')
+            elif p.name == 'int_vel_hold_timeout_sec':
+                self.int_vel_hold_timeout = float(p.value)
+            elif p.name == 'lost_throttle_offset':
+                self.lost_throttle_offset = int(p.value)
+            elif p.name == 'max_vel_xy':
+                self.max_vel_xy = float(p.value)
+            elif p.name == 'max_vel_z':
+                self.max_vel_z = float(p.value)
+        return SetParametersResult(successful=True)
+
     def _now_sec(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
 
-    def _reset_integrators(self):
+    def _reset_integrators(self, keep_vel_int: bool = False):
         self.int_pos.fill(0.0)
-        self.int_vel.fill(0.0)
         self.prev_err_vel.fill(0.0)
+        if not keep_vel_int:
+            self.int_vel.fill(0.0)
 
     def _set_armed(self, arm: bool):
         if arm and not self.is_armed:
@@ -257,7 +318,7 @@ class PlutoTrajectoryController(Node):
                         f'Check with: ros2 topic hz <topic>')
                     self.pub_armed.publish(Bool(data=False))
                     return
-            self._reset_integrators()
+            self._reset_integrators(keep_vel_int=False)
             self.sensor_loss_start = None
             self.failsafe_landing = False
             self.failsafe_land_start = None
@@ -283,7 +344,7 @@ class PlutoTrajectoryController(Node):
             self.failsafe_landing = False
             self.failsafe_land_start = None
             self.last_land_cmd_sent = None
-            self._reset_integrators()
+            self._reset_integrators(keep_vel_int=False)
             self.pub_armed.publish(Bool(data=False))
             self.get_logger().info(f'Drone {self.drone_id} DISARMED')
 
@@ -332,6 +393,21 @@ class PlutoTrajectoryController(Node):
             self.yaw_d = yaw_from_quaternion(msg.pose.pose.orientation)
         self.last_setpoint_time = self._now_sec()
 
+    def _accel_world_to_attitude_thrust(self, ax: float, ay: float, az: float):
+        """Convert world-frame desired acceleration (m/s^2) to (phi_d, theta_d, thrust_d)."""
+        az_eff = max(float(az), -0.8 * GRAVITY)
+        yaw_world = self.yaw_sign * self.yaw_meas      # nose direction, counter-clockwise from world +X
+        c_yaw = math.cos(yaw_world)
+        s_yaw = math.sin(yaw_world)
+        a_fwd = ax * c_yaw + ay * s_yaw
+        a_left = -ax * s_yaw + ay * c_yaw
+
+        D = max(math.sqrt(a_fwd**2 + a_left**2 + (az_eff + GRAVITY)**2), 1e-6)
+        theta_d = math.asin(max(-1.0, min(1.0, a_fwd / D)))
+        phi_d = math.atan2(-a_left, az_eff + GRAVITY)
+        thrust_d = self.m * D
+        return phi_d, theta_d, thrust_d
+
     def _compute_attitude_thrust(self):
         """Cascaded Position-PI -> Velocity-PID -> 3D thrust-vectoring inversion."""
         # 1. Outer Position PI + Feedforward Velocity (World Frame)
@@ -346,8 +422,9 @@ class PlutoTrajectoryController(Node):
             v_cmd[2] = float(np.clip(v_cmd[2], -self.max_vel_z, self.max_vel_z))
 
         # 2. Inner Velocity PID -> Global Acceleration
+        # Clamp allows up to 0.25 * 2.5 = 0.625 m/s^2 (~3.6 deg) of automatic per-drone tilt compensation
         err_vel = v_cmd - self.vel_meas
-        self.int_vel = np.clip(self.int_vel + err_vel * self.dt, -1.2, 1.2)
+        self.int_vel = np.clip(self.int_vel + err_vel * self.dt, -2.5, 2.5)
         der_vel = (err_vel - self.prev_err_vel) / self.dt
         self.prev_err_vel = err_vel
 
@@ -357,23 +434,7 @@ class PlutoTrajectoryController(Node):
             + self.kd_vel * der_vel
         )
 
-        # Singularity guard on downward acceleration
-        az_eff = max(float(az), -0.8 * GRAVITY)
-
-        # 3. Rotate horizontal acceleration by live IMU Yaw into Yaw-aligned Frame C
-        yaw_world = self.yaw_sign * self.yaw_meas      # nose direction, counter-clockwise from world +X
-        c_yaw = math.cos(yaw_world)
-        s_yaw = math.sin(yaw_world)
-        a_fwd = ax * c_yaw + ay * s_yaw
-        a_left = -ax * s_yaw + ay * c_yaw
-
-        # 4. Nonlinear 3D Thrust-Vectoring Inversion
-        D = max(math.sqrt(a_fwd**2 + a_left**2 + (az_eff + GRAVITY)**2), 1e-6)
-        theta_d = math.asin(max(-1.0, min(1.0, a_fwd / D)))
-        phi_d = math.atan2(-a_left, az_eff + GRAVITY)
-        thrust_d = self.m * D
-
-        return phi_d, theta_d, thrust_d
+        return self._accel_world_to_attitude_thrust(float(ax), float(ay), float(az))
 
     def _angle_deg_to_rc_delta(self, angle_deg: float) -> float:
         """Convert desired tilt angle (deg) to MagisV2 RC offset (us) inverting lookupPitchRollRC."""
@@ -479,12 +540,12 @@ class PlutoTrajectoryController(Node):
         now = self._now_sec()
         # MagisV2 requires rc_throttle <= mincheck (~1000 us) while rc_aux4 = 1500 to arm
         if self.arm_start_time is not None and (now - self.arm_start_time) < self.arm_warmup_sec:
-            self._reset_integrators()
+            self._reset_integrators(keep_vel_int=False)
             self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=True)
             return
 
         if self.failsafe_landing:
-            self._reset_integrators()
+            self._reset_integrators(keep_vel_int=False)
             self._run_failsafe_land(now)
             return
 
@@ -492,16 +553,28 @@ class PlutoTrajectoryController(Node):
         imu_ok = self.last_imu_time is not None and (now - self.last_imu_time) <= self.imu_timeout
 
         if not (odom_ok and imu_ok):
-            self._reset_integrators()
             if self.sensor_loss_start is None:
                 self.sensor_loss_start = now
                 self.get_logger().warn(
                     f'Drone {self.drone_id}: waiting/lost odom_ok={odom_ok}, imu_ok={imu_ok}; holding before LAND'
                 )
             loss_dur = now - self.sensor_loss_start
+            keep_vel_int = imu_ok and (loss_dur < self.int_vel_hold_timeout)
+            self._reset_integrators(keep_vel_int=keep_vel_int)
+
             if (not self.enable_failsafe) or loss_dur < self.failsafe_land_delay:
-                loss_throttle = max(1000, self._effective_rc_hover() + self.lost_throttle_offset)
-                self._publish_pluto_msg(1500, 1500, loss_throttle, 1500, armed=True)
+                if keep_vel_int:
+                    # Maintain learned per-drone tilt & thrust trim while blind to position
+                    ax_hold, ay_hold, az_hold = self.ki_vel * self.int_vel
+                    phi_h, theta_h, thrust_h = self._accel_world_to_attitude_thrust(
+                        float(ax_hold), float(ay_hold), float(az_hold)
+                    )
+                    rc_r, rc_p, rc_t_base, rc_y = self._to_magis_rc(phi_h, theta_h, thrust_h)
+                    rc_t = max(1000, rc_t_base + self.lost_throttle_offset)
+                    self._publish_pluto_msg(rc_r, rc_p, rc_t, rc_y, armed=True)
+                else:
+                    loss_throttle = max(1000, self._effective_rc_hover() + self.lost_throttle_offset)
+                    self._publish_pluto_msg(1500, 1500, loss_throttle, 1500, armed=True)
             else:
                 self._run_failsafe_land(now)
             return

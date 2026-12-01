@@ -1,11 +1,12 @@
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
 def generate_launch_description():
-    """Starts the test logger. Included by every test launch file (hover, move_x, circular_wave).
+    """Starts the test logger + the PID tuner GUI. Included by every test launch file (hover, move_x, circular_wave).
 
     Each run is saved as <log_dir>/test_logger_<N>.csv, N auto-incremented.
     """
@@ -19,6 +20,11 @@ def generate_launch_description():
         default_value='logger',
         description='Folder for test logs (relative to where you run ros2 launch)',
     )
+    pid_gui_arg = DeclareLaunchArgument(
+        'pid_gui',
+        default_value='true',
+        description='Open the live PID tuner window',
+    )
 
     logger_node = Node(
         package='pluto_trajectory_controller',
@@ -31,4 +37,13 @@ def generate_launch_description():
         }],
     )
 
-    return LaunchDescription([drone_id_arg, log_dir_arg, logger_node])
+    pid_gui_node = Node(
+        package='pluto_trajectory_controller',
+        executable='pid_tuner_gui',
+        name=['pid_tuner_gui_d', LaunchConfiguration('drone_id')],
+        output='screen',
+        parameters=[{'drone_id': LaunchConfiguration('drone_id')}],
+        condition=IfCondition(LaunchConfiguration('pid_gui')),
+    )
+
+    return LaunchDescription([drone_id_arg, log_dir_arg, pid_gui_arg, logger_node, pid_gui_node])
