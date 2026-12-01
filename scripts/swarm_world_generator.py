@@ -107,9 +107,8 @@ def make_bridge_config(count, output_path):
   gz_type_name: "gz.msgs.IMU"
   direction: GZ_TO_ROS''',
         ])
-    for cam in ('overhead_camera', 'overhead_camera_2'):
-        entries.append(f'''- ros_topic_name: "/{cam}/image"
-  gz_topic_name: "/{cam}/image"
+    entries.append('''- ros_topic_name: "/overhead_camera/image"
+  gz_topic_name: "/overhead_camera/image"
   ros_type_name: "sensor_msgs/msg/Image"
   gz_type_name: "gz.msgs.Image"
   direction: GZ_TO_ROS''')

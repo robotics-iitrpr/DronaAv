@@ -20,9 +20,9 @@ PANEL_W, PANEL_H = 640, 360   # each camera is shown at this size
 class SwarmCameraMonitor(Node):
     def __init__(self):
         super().__init__('swarm_camera_monitor')
-        # Keep these in sync with the cameras in swarm_four.sdf (same defaults as aruco_localizer.py).
-        self.declare_parameter('image_topics', ['/overhead_camera/image', '/overhead_camera_2/image'])
-        self.declare_parameter('camera_positions', [0.0, -0.25, 3.048, 0.0, 0.25, 3.048])
+        # Keep these in sync with the camera in swarm_four.sdf (same defaults as aruco_localizer.py).
+        self.declare_parameter('image_topics', ['/overhead_camera/image'])
+        self.declare_parameter('camera_positions', [0.0, 0.0, 3.048])
         self.declare_parameter('num_drones', 4)
         topics = list(self.get_parameter('image_topics').value)
         positions = [float(v) for v in self.get_parameter('camera_positions').value]
@@ -130,13 +130,13 @@ class MonitorWindow:
         self.node = node
         self.root = tk.Tk()
         self.root.title('DronaAv Swarm Camera Monitor')
-        self.root.geometry(f'{max(1000, PANEL_W * node.num_cameras + 40)}x{PANEL_H + 200}')
+        self.root.geometry(f'{PANEL_W * node.num_cameras + 40}x{PANEL_H + 200}')
         self.root.minsize(720, 480)
         self.photo = None
 
         header = tk.Frame(self.root, padx=12, pady=10)
         header.pack(fill='x')
-        tk.Label(header, text='Overhead cameras · ArUco tracking', font=('TkDefaultFont', 14, 'bold')).pack(side='left')
+        tk.Label(header, text='Overhead camera · ArUco tracking', font=('TkDefaultFont', 14, 'bold')).pack(side='left')
         tk.Button(header, text='Reset simulation', command=self.reset_simulation,
                   padx=12, pady=6).pack(side='right')
 

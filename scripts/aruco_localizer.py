@@ -34,8 +34,8 @@ class ArucoLocalizer(Node):
         super().__init__('aruco_localizer')
         # Each camera looks straight down with the same orientation as in swarm_four.sdf
         # (pitch 90 deg, yaw 0); only its world position differs. Keep these in sync with the world.
-        self.declare_parameter('image_topics', ['/overhead_camera/image', '/overhead_camera_2/image'])
-        self.declare_parameter('camera_positions', [0.0, -0.25, 3.048, 0.0, 0.25, 3.048])  # x y z per camera
+        self.declare_parameter('image_topics', ['/overhead_camera/image'])
+        self.declare_parameter('camera_positions', [0.0, 0.0, 3.048])  # x y z per camera
         self.declare_parameter('num_drones', 4)
         self.declare_parameter('marker_size', self.MARKER_SIZE)   # black square edge, metres
         self.MARKER_SIZE = float(self.get_parameter('marker_size').value)
