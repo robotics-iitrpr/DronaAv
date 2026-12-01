@@ -25,7 +25,10 @@ export const VizStage: React.FC = () => {
   const toggleOverlay = useSwarmStore((s) => s.toggleOverlay);
 
   return (
-    <div className="flex flex-col rounded-xl border border-[#D6E6F7] bg-white shadow-studio">
+    <div
+      data-tour="viz-stage"
+      className="flex flex-col rounded-xl border border-[#D6E6F7] bg-white shadow-studio"
+    >
       {/* Stage Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D6E6F7] px-3.5 py-2">
         <div className="flex flex-wrap items-center gap-2">

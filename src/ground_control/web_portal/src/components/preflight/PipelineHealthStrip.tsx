@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -12,6 +12,8 @@ import type { CheckStatus, PipelineHealthSnapshot } from '../../types/validator'
 
 interface PipelineHealthStripProps {
   pipeline: PipelineHealthSnapshot;
+  forcedHopKey?: string | null;
+  onSelectHop?: (hopKey: string | null) => void;
 }
 
 function hopStyle(status: CheckStatus): {
@@ -47,23 +49,34 @@ function hopStyle(status: CheckStatus): {
   };
 }
 
-const ORDERED_HOPS = [
-  'vision_to_traj',
-  'traj_to_ctrl',
-  'ctrl_to_fc',
-  'gcs_and_safety',
-] as const;
-
 export const PipelineHealthStrip: React.FC<PipelineHealthStripProps> = ({
   pipeline,
+  forcedHopKey,
+  onSelectHop,
 }) => {
   const [selectedHopKey, setSelectedHopKey] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (forcedHopKey) {
+      setSelectedHopKey(forcedHopKey);
+    }
+  }, [forcedHopKey]);
+
   const hops = pipeline.hops ?? {};
+  const hopEntries = Object.entries(hops);
   const activeHop = selectedHopKey ? hops[selectedHopKey] : null;
 
+  const handleToggleHop = (key: string) => {
+    const next = selectedHopKey === key ? null : key;
+    setSelectedHopKey(next);
+    onSelectHop?.(next);
+  };
+
   return (
-    <div className="border-b border-[#D6E6F7] bg-[#F8FBFF] px-4 py-2">
+    <div
+      data-tour="pipeline-strip"
+      className="border-b border-[#D6E6F7] bg-[#F8FBFF] px-4 py-2"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#475569]">
           <Network className="h-3.5 w-3.5 text-[#0284C7]" />
@@ -71,9 +84,7 @@ export const PipelineHealthStrip: React.FC<PipelineHealthStripProps> = ({
         </div>
 
         <div className="flex flex-1 flex-wrap items-center justify-end gap-1.5">
-          {ORDERED_HOPS.map((key, idx) => {
-            const hop = hops[key];
-            if (!hop) return null;
+          {hopEntries.map(([key, hop], idx) => {
             const style = hopStyle(hop.status);
             const isSelected = selectedHopKey === key;
             const metricLabel =
@@ -87,9 +98,7 @@ export const PipelineHealthStrip: React.FC<PipelineHealthStripProps> = ({
               <React.Fragment key={key}>
                 <button
                   type="button"
-                  onClick={() =>
-                    setSelectedHopKey(isSelected ? null : key)
-                  }
+                  onClick={() => handleToggleHop(key)}
                   className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${style.pill} ${
                     isSelected ? 'ring-2 ring-[#0284C7]' : ''
                   }`}
@@ -106,7 +115,7 @@ export const PipelineHealthStrip: React.FC<PipelineHealthStripProps> = ({
                     <ChevronDown className="h-3 w-3 opacity-70" />
                   )}
                 </button>
-                {idx < ORDERED_HOPS.length - 1 && (
+                {idx < hopEntries.length - 1 && (
                   <span className="hidden xl:inline text-xs font-bold text-slate-300">
                     →
                   </span>
@@ -193,12 +202,20 @@ export const PipelineHealthStrip: React.FC<PipelineHealthStripProps> = ({
             </div>
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <span className="text-[#334155]">{activeHop.check.reason}</span>
-            {activeHop.check.action !== 'None' && (
-              <span className="font-bold text-[#E11D48]">
-                Fix: {activeHop.check.action}
-              </span>
+          <div className="mt-2 space-y-1.5 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[#334155]">{activeHop.check.reason}</span>
+              {activeHop.check.action !== 'None' && (
+                <span className="font-bold text-[#E11D48]">
+                  Fix: {activeHop.check.action}
+                </span>
+              )}
+            </div>
+            {activeHop.check.possible_cause && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-[10px] text-amber-950">
+                <strong className="font-extrabold">Possible Cause:</strong>{' '}
+                {activeHop.check.possible_cause}
+              </div>
             )}
           </div>
         </div>

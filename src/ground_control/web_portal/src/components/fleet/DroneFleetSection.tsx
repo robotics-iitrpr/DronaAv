@@ -625,7 +625,10 @@ export const DroneFleetSection: React.FC = () => {
     (fleetViewOverride === 'auto' && drones.length > 4);
 
   return (
-    <section className="mx-auto max-w-[1920px] px-3.5 pb-5 pt-3">
+    <section
+      data-tour="fleet-section"
+      className="mx-auto max-w-[1920px] px-3.5 pb-5 pt-3"
+    >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Radio className="h-4 w-4 text-[#0284C7]" />

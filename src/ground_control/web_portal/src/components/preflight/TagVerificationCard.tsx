@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCheck, QrCode, Ruler } from 'lucide-react';
+import { SAFETY_THRESHOLDS } from '../../config/constants';
 import { useSwarmStore } from '../../store/swarmStore';
 import type { PreFlightStatusSnapshot } from '../../types/validator';
 
@@ -42,7 +43,10 @@ export const TagVerificationCard: React.FC<TagVerificationCardProps> = ({
   };
 
   return (
-    <div className="rounded-xl border border-[#D6E6F7] bg-white p-3.5 shadow-2xs">
+    <div
+      data-tour="tag-verification"
+      className="rounded-xl border border-[#D6E6F7] bg-white p-3.5 shadow-2xs"
+    >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           <QrCode className="h-4 w-4 text-[#0284C7]" />
@@ -82,7 +86,7 @@ export const TagVerificationCard: React.FC<TagVerificationCardProps> = ({
         </div>
         <div>
           <div className="font-sans text-[9px] font-bold uppercase text-[#475569]">
-            Origin ID 100
+            Origin ID {SAFETY_THRESHOLDS.originArucoTagId}
           </div>
           <div
             className={`font-extrabold ${
@@ -196,7 +200,7 @@ export const TagVerificationCard: React.FC<TagVerificationCardProps> = ({
           },
           {
             key: 'arena_clear' as const,
-            label: '4. Is Origin ID 100 flat, props tight, and arena clear?',
+            label: `4. Is Origin ID ${SAFETY_THRESHOLDS.originArucoTagId} flat, props tight, and arena clear?`,
           },
         ].map((item) => (
           <label

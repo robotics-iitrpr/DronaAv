@@ -23,15 +23,16 @@ export const MotorTestWorkbench: React.FC<MotorTestWorkbenchProps> = ({
   snapshot,
 }) => {
   const drones = useSwarmStore((s) => s.drones);
+  const configuredDrones = useSwarmStore((s) => s.topicConfig.drones);
   const sourceMode = useSwarmStore((s) => s.sourceMode);
   const dispatchMotorTest = useSwarmStore((s) => s.dispatchMotorTest);
   const stopAllMotors = useSwarmStore((s) => s.stopAllMotors);
   const setMotorClearance = useSwarmStore((s) => s.setMotorClearance);
 
   const activeDrones = drones.filter((d) => d.selfHealingStatus !== 'EVICTED');
-  const [selectedDroneNs, setSelectedDroneNs] = useState<string>(
-    activeDrones[0]?.namespace ?? 'X3_1'
-  );
+  const defaultNs =
+    activeDrones[0]?.namespace ?? configuredDrones[0]?.namespace ?? '';
+  const [selectedDroneNs, setSelectedDroneNs] = useState<string>(defaultNs);
   const [pwm, setPwm] = useState<number>(MOTOR_TEST_LIMITS.defaultPwm);
   const [durationMs, setDurationMs] = useState<number>(
     MOTOR_TEST_LIMITS.defaultDurationMs
@@ -44,12 +45,24 @@ export const MotorTestWorkbench: React.FC<MotorTestWorkbenchProps> = ({
     (d) => d.namespace === selectedDroneNs
   )
     ? selectedDroneNs
-    : (activeDrones[0]?.namespace ?? 'X3_1');
+    : defaultNs;
+
+  if (activeDrones.length === 0 || !effectiveSelected) {
+    return (
+      <div className="rounded-xl border border-[#D6E6F7] bg-[#F8FBFF] p-6 text-center text-xs font-semibold text-[#475569]">
+        No active non-evicted drones available for motor bench testing. Check
+        Drone Fleet configuration or self-healing eviction state.
+      </div>
+    );
+  }
 
   const anyArmedLive =
     sourceMode === 'live' && activeDrones.some((d) => d.armed === true);
   const pulse = snapshot.operator_state.motor_active_pulse;
   const clearances = snapshot.operator_state.motor_clearances;
+  const pulsedList =
+    snapshot.operator_state.pulsed_motors?.[effectiveSelected] ?? [];
+  const motorLayout = snapshot.motor_layout ?? PRIMUS_V5_MOTOR_LAYOUT;
 
   const isMotorSpinning = (motorId: string): boolean => {
     if (!pulse || !pulse.active) return false;
@@ -64,7 +77,7 @@ export const MotorTestWorkbench: React.FC<MotorTestWorkbenchProps> = ({
       ? Math.max(0, Math.min(100, (pulse.remaining_ms / pulse.duration_ms) * 100))
       : 0;
 
-  // Coordinates for Primus V5 M5..M8 pods in 280x250 SVG
+  // Coordinates for quadcopter motor pods in 280x250 SVG
   const podCoords: Record<'FL' | 'RL' | 'RR' | 'FR', { cx: number; cy: number }> =
     {
       FL: { cx: 68, cy: 64 },
@@ -88,12 +101,25 @@ export const MotorTestWorkbench: React.FC<MotorTestWorkbenchProps> = ({
         </div>
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D6E6F7] bg-[#F8FBFF] px-3.5 py-2 text-[11px] text-[#334155]">
-          <span>
-            <strong className="text-[#0F172A]">Primus V5 / MagisV2 Bench Test:</strong>{' '}
-            Holds <code className="font-mono">AUX4=1200</code> (disarmed), caps{' '}
-            <code className="font-mono">PWM &lt;= 1300</code>, auto-cutoffs in{' '}
-            <code className="font-mono">&lt;= 2.0 s</code>.
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span>
+              <strong className="text-[#0F172A]">Primus V5 / MagisV2 Bench Test:</strong>{' '}
+              Holds <code className="font-mono">AUX4=1200</code> (disarmed), caps{' '}
+              <code className="font-mono">
+                PWM &lt;= {MOTOR_TEST_LIMITS.hardBackendCeilingPwm}
+              </code>
+              , auto-cutoffs in{' '}
+              <code className="font-mono">
+                &lt;= {(MOTOR_TEST_LIMITS.maxDurationMs / 1000).toFixed(1)} s
+              </code>
+              .
+            </span>
+            {sourceMode === 'mock' && (
+              <span className="rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-900">
+                SIMULATED BENCH PULSE (MOCK)
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => void setMotorClearance('ALL', 'PASS')}
@@ -228,10 +254,11 @@ export const MotorTestWorkbench: React.FC<MotorTestWorkbenchProps> = ({
               Click Pod to Spin
             </text>
 
-            {/* 4 Interactive Motor Pods (M5 FL, M8 FR, M6 RL, M7 RR) */}
-            {PRIMUS_V5_MOTOR_LAYOUT.map((m) => {
+            {/* Interactive Motor Pods rendered from active layout */}
+            {motorLayout.map((m) => {
               const { cx, cy } = podCoords[m.quadrant];
               const spinning = isMotorSpinning(m.id);
+              const pulsed = pulsedList.includes(m.id);
               const rRing = 34;
               const circumference = 2 * Math.PI * rRing;
               const dashOffset =
@@ -258,10 +285,36 @@ export const MotorTestWorkbench: React.FC<MotorTestWorkbenchProps> = ({
                     cx={cx}
                     cy={cy}
                     r={rRing}
-                    fill={spinning ? '#ECFDF5' : '#FFFFFF'}
-                    stroke={spinning ? '#059669' : '#94A3B8'}
-                    strokeWidth={spinning ? 3.5 : 2}
+                    fill={
+                      spinning ? '#ECFDF5' : pulsed ? '#F0FDF4' : '#FFFFFF'
+                    }
+                    stroke={
+                      spinning ? '#059669' : pulsed ? '#10B981' : '#94A3B8'
+                    }
+                    strokeWidth={spinning ? 3.5 : pulsed ? 2.5 : 2}
                   />
+                  {/* Smooth CW / CCW Spin Ring Animation while pulsing */}
+                  {spinning && (
+                    <g
+                      style={{
+                        transformOrigin: `${cx}px ${cy}px`,
+                        animation: `spin 0.55s linear infinite ${
+                          m.direction === 'CCW' ? 'reverse' : 'normal'
+                        }`,
+                      }}
+                    >
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r={rRing - 6}
+                        fill="none"
+                        stroke="#0284C7"
+                        strokeWidth="2.5"
+                        strokeDasharray="16 12"
+                        strokeLinecap="round"
+                      />
+                    </g>
+                  )}
                   {/* Radial Countdown Progress Ring when pulsing */}
                   {spinning && (
                     <circle
@@ -309,6 +362,29 @@ export const MotorTestWorkbench: React.FC<MotorTestWorkbenchProps> = ({
                       ? `${pulse.pwm}us (${(pulse.remaining_ms / 1000).toFixed(1)}s)`
                       : `MSP[${m.mspSlotIndex}]`}
                   </text>
+                  {/* Crisp Emerald PULSED Checkmark Badge */}
+                  {pulsed && !spinning && (
+                    <g transform={`translate(${cx + 18}, ${cy - 34})`}>
+                      <rect
+                        x="-18"
+                        y="-8"
+                        width="44"
+                        height="14"
+                        rx="7"
+                        fill="#059669"
+                      />
+                      <text
+                        x="4"
+                        y="1.5"
+                        textAnchor="middle"
+                        fontSize="7"
+                        fontWeight="800"
+                        fill="#FFFFFF"
+                      >
+                        ✓ PULSED
+                      </text>
+                    </g>
+                  )}
                 </g>
               );
             })}
@@ -336,7 +412,9 @@ export const MotorTestWorkbench: React.FC<MotorTestWorkbenchProps> = ({
                   className="accent-[#0284C7]"
                 />
                 <span className="font-mono text-[9px] text-slate-400">
-                  Safe range 1080–1250 (hard cap 1300)
+                  Safe range {MOTOR_TEST_LIMITS.minSpinPwm}–
+                  {MOTOR_TEST_LIMITS.maxSafeUiPwm} (hard cap{' '}
+                  {MOTOR_TEST_LIMITS.hardBackendCeilingPwm})
                 </span>
               </label>
 
@@ -358,7 +436,9 @@ export const MotorTestWorkbench: React.FC<MotorTestWorkbenchProps> = ({
                   className="accent-[#0284C7]"
                 />
                 <span className="font-mono text-[9px] text-slate-400">
-                  Auto-cutoff &lt;= 2.0 s guaranteed
+                  Auto-cutoff &lt;={' '}
+                  {(MOTOR_TEST_LIMITS.maxDurationMs / 1000).toFixed(1)} s
+                  guaranteed
                 </span>
               </label>
             </div>
@@ -430,7 +510,9 @@ export const MotorTestWorkbench: React.FC<MotorTestWorkbenchProps> = ({
               className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#E11D48] px-3 py-2 text-xs font-extrabold tracking-wide text-white shadow-sm ring-2 ring-rose-200 hover:bg-rose-700 active:scale-[0.99] transition"
             >
               <OctagonAlert className="h-4 w-4" />
-              <span>STOP ALL MOTORS (1000 us IDLE)</span>
+              <span>
+                STOP ALL MOTORS ({MOTOR_TEST_LIMITS.idlePwm} us IDLE)
+              </span>
             </button>
           </div>
 
@@ -440,8 +522,8 @@ export const MotorTestWorkbench: React.FC<MotorTestWorkbenchProps> = ({
               <span className="font-bold text-[#0F172A]">
                 Operator Sign-Off for {effectiveSelected}:
               </span>
-              <span className="text-[10px] text-[#475569]">
-                Auto-resets if tilted &gt; 25°
+              <span className="font-mono tabular-nums text-[10px] text-[#475569]">
+                Auto-resets if tilted &gt; {MOTOR_TEST_LIMITS.invalidateTiltDeg}°
               </span>
             </div>
             <div className="grid grid-cols-3 gap-1.5">

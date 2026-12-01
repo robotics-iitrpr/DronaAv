@@ -1,4 +1,10 @@
+import { SAFETY_THRESHOLDS } from '../config/constants';
+import { resolveTopicTemplate } from '../config/topicConfig';
 import {
+  enrichPreFlightSnapshot,
+  getCheckImportance,
+  MOTOR_TEST_LIMITS,
+  PRIMUS_V5_MOTOR_LAYOUT,
   PROFILE_CAMERA_DEFAULTS,
   VALIDATOR_THRESHOLDS,
 } from '../config/validatorConfig';
@@ -9,6 +15,7 @@ import type {
   FormationParams,
   ProfileId,
   SwarmTaskMode,
+  TopicConfig,
   VideoHealthSnapshot,
   WsTopicEntry,
 } from '../types/swarm';
@@ -24,8 +31,10 @@ import type {
   PipelineHopReport,
   PreFlightStatusSnapshot,
   SwarmVerdict,
+  TopBarGateSummary,
   ValidatorCheckItem,
   ValidatorWarningEntry,
+  ValidatorWorkspaceTab,
 } from '../types/validator';
 
 const SEVERITY_RANK: Record<CheckStatus, number> = {
@@ -580,12 +589,161 @@ export interface ClientValidatorContext {
   physicalChecks: PhysicalChecklistState;
   motorClearances: Record<string, MotorClearanceStatus>;
   motorPulse: MotorPulseState | null;
+  pulsedMotors?: Record<string, string[]>;
+  topicConfig?: TopicConfig;
   configuredTagSizeM: number;
   originTagSizeM: number;
   mockScenario: MockValidatorScenario;
   warmupStartedMs: number;
   nowMs: number;
   overrideCount: number;
+}
+
+/**
+ * Evaluates the synchronized 3-color Top-Bar & Footer gate summary from any snapshot.
+ */
+export function evaluateTopBarGateSummary(
+  snapshot: PreFlightStatusSnapshot,
+  fallbackProfileId?: ProfileId
+): TopBarGateSummary {
+  const pid = snapshot.profile_id ?? fallbackProfileId ?? 'sim_circular_x3';
+  const profDef =
+    PROFILE_CAMERA_DEFAULTS[pid] ?? PROFILE_CAMERA_DEFAULTS.sim_circular_x3;
+
+  const activeIds =
+    snapshot.active_drone_ids.length > 0
+      ? snapshot.active_drone_ids.filter(
+          (ns) => !snapshot.drones[ns]?.evicted
+        )
+      : Object.values(snapshot.drones ?? {})
+          .filter((d) => !d.evicted)
+          .map((d) => d.drone_id);
+
+  let requiredIssues = 0;
+  let optionalIssues = 0;
+  let requiredPassed = 0;
+  let requiredTotal = 0;
+  let hasSensorsRequiredIssue = false;
+  let hasSensorsOptionalIssue = false;
+  let hasMotorsIssue = false;
+  let hasAlgoRequiredIssue = false;
+  let hasAlgoOptionalIssue = false;
+
+  const tally = (
+    key: string,
+    item: ValidatorCheckItem | undefined,
+    bucket: 'sensors' | 'algo',
+    isPipe = false
+  ) => {
+    if (!item || item.status === 'N/A') return;
+    const imp =
+      item.importance ?? getCheckImportance(key, profDef, item.status, isPipe);
+    if (imp === 'REQUIRED') {
+      requiredTotal += 1;
+      if (item.status === 'NOMINAL') {
+        requiredPassed += 1;
+      } else {
+        requiredIssues += 1;
+        if (bucket === 'sensors') hasSensorsRequiredIssue = true;
+        else hasAlgoRequiredIssue = true;
+      }
+    } else if (item.status !== 'NOMINAL') {
+      optionalIssues += 1;
+      if (bucket === 'sensors') hasSensorsOptionalIssue = true;
+      else hasAlgoOptionalIssue = true;
+    }
+  };
+
+  for (const [hid, hop] of Object.entries(
+    snapshot.pipeline_health?.hops ?? {}
+  )) {
+    tally(hid, hop.check, 'sensors', true);
+  }
+  for (const [k, v] of Object.entries(snapshot.camera_checks ?? {})) {
+    tally(k, v, 'sensors', false);
+  }
+  if (snapshot.swarm_checks?.floor_spacing) {
+    tally('floor_spacing', snapshot.swarm_checks.floor_spacing, 'sensors');
+  }
+  if (snapshot.swarm_checks?.battery_spread) {
+    tally('battery_spread', snapshot.swarm_checks.battery_spread, 'sensors');
+  }
+  for (const ns of activeIds) {
+    const dSnap = snapshot.drones?.[ns];
+    if (!dSnap) continue;
+    for (const [k, v] of Object.entries(dSnap.checks ?? {})) {
+      tally(k, v, 'sensors', false);
+    }
+  }
+  for (const [k, v] of Object.entries(
+    snapshot.algo_validation?.checks ?? {}
+  )) {
+    tally(k, v, 'algo', false);
+  }
+
+  const physKeys = [
+    'tags_mounted',
+    'tag_size_verified',
+    'tag_nose_orientation',
+    'arena_clear',
+  ] as const;
+  let physicalVerified = 0;
+  for (const pk of physKeys) {
+    requiredTotal += 1;
+    if (snapshot.operator_state?.physical_checks?.[pk]) {
+      physicalVerified += 1;
+      requiredPassed += 1;
+    } else {
+      requiredIssues += 1;
+      hasSensorsRequiredIssue = true;
+    }
+  }
+
+  let motorsVerified = 0;
+  const motorsTotal = activeIds.length;
+  for (const ns of activeIds) {
+    requiredTotal += 1;
+    const mc =
+      snapshot.drones?.[ns]?.motor_clearance ??
+      snapshot.operator_state?.motor_clearances?.[ns] ??
+      'PENDING';
+    if (mc === 'PASS') {
+      motorsVerified += 1;
+      requiredPassed += 1;
+    } else {
+      requiredIssues += 1;
+      hasMotorsIssue = true;
+    }
+  }
+
+  const tone: TopBarGateSummary['tone'] =
+    snapshot.swarm_verdict === 'OFFLINE' ||
+    snapshot.swarm_verdict === 'INITIALIZING' ||
+    requiredIssues > 0
+      ? 'RED'
+      : optionalIssues > 0
+        ? 'YELLOW'
+        : 'GREEN';
+
+  let firstFailingTab: ValidatorWorkspaceTab = 'sensors';
+  if (hasSensorsRequiredIssue) firstFailingTab = 'sensors';
+  else if (hasMotorsIssue) firstFailingTab = 'motors';
+  else if (hasAlgoRequiredIssue) firstFailingTab = 'algo';
+  else if (hasSensorsOptionalIssue) firstFailingTab = 'sensors';
+  else if (hasAlgoOptionalIssue) firstFailingTab = 'algo';
+
+  return {
+    tone,
+    requiredIssues,
+    optionalIssues,
+    requiredPassed,
+    requiredTotal,
+    motorsVerified,
+    motorsTotal,
+    physicalVerified,
+    physicalTotal: physKeys.length,
+    firstFailingTab,
+  };
 }
 
 /**
@@ -644,16 +802,25 @@ export function resolveUnifiedPreFlightStatus(
       else verdict = 'FLIGHT_READY';
     }
 
-    return {
-      ...snap,
-      task_mode: ctx.activeMode,
-      swarm_verdict: verdict,
-      recommended_go: verdict === 'FLIGHT_READY',
-      algo_validation: clientAlgo,
-      warnings: mergedWarnings,
-      source: 'live_ros',
-      validator_node_online: true,
-    };
+    return enrichPreFlightSnapshot(
+      {
+        ...snap,
+        task_mode: ctx.activeMode,
+        swarm_verdict: verdict,
+        recommended_go: verdict === 'FLIGHT_READY',
+        algo_validation: clientAlgo,
+        warnings: mergedWarnings,
+        operator_state: {
+          ...snap.operator_state,
+          pulsed_motors:
+            snap.operator_state.pulsed_motors ?? ctx.pulsedMotors ?? {},
+        },
+        motor_layout: snap.motor_layout ?? [...PRIMUS_V5_MOTOR_LAYOUT],
+        source: 'live_ros',
+        validator_node_online: true,
+      },
+      ctx.profileId
+    );
   }
 
   // 2. Mock Mode OR Live Client Fallback (when validator ROS node is offline)
@@ -661,6 +828,7 @@ export function resolveUnifiedPreFlightStatus(
   const scen = ctx.mockScenario;
   const profDefaults = PROFILE_CAMERA_DEFAULTS[ctx.profileId];
   const batReq = isMock ? true : profDefaults.batteryRequired;
+  const rcReq = isMock ? true : profDefaults.rcNeutralRequired;
 
   const activeDrones = ctx.drones.filter((d) => d.selfHealingStatus !== 'EVICTED');
   const evictedDrones = ctx.drones.filter((d) => d.selfHealingStatus === 'EVICTED');
@@ -694,20 +862,33 @@ export function resolveUnifiedPreFlightStatus(
 
   const anyArmed = activeDrones.some((d) => d.armed === true);
 
-  // Build Pipeline Health Hops
+  // Build Pipeline Health Hops dynamically from TopicConfig templates
   const brokenPipe = isMock ? scen === 'pipeline_broken' : !ctx.wsConnected;
   const anyFreshOdom = activeDrones.some((d) => d.hasOdom && !d.locLost);
+  const repSlot = ctx.topicConfig?.drones[0];
+  const odomTpl = ctx.topicConfig?.telemetryTemplates.odometry ?? '/{ns}/odometry';
+  const odomTopic =
+    isMock && repSlot
+      ? resolveTopicTemplate(odomTpl, repSlot, 0)
+      : odomTpl;
+  const fsmTopic =
+    ctx.topicConfig?.telemetryTemplates.fsmState ?? '/swarm/state';
+  const targetTpl =
+    ctx.topicConfig?.telemetryTemplates.targetPose ?? '/{ns}/target_pose';
+  const estopTopic =
+    ctx.topicConfig?.commands.estop.targetTemplate ?? '/swarm/emergency_stop';
+  const fcTpl = ctx.topicConfig?.validatorTopics?.fcStatusTemplate ?? '';
   const estopPub =
     isMock ||
     ctx.discoveredTopics.some(
-      (t) => t.name === '/swarm/emergency_stop' && t.publishable
+      (t) => t.name === estopTopic && t.publishable
     );
 
   const hop1: PipelineHopReport = {
     label: 'Vision -> Traj',
     edge_type: 'continuous',
     status: brokenPipe || !anyFreshOdom ? 'CRITICAL' : 'NOMINAL',
-    topic: isMock ? '/X3_1/odometry' : '/{ns}/odometry',
+    topic: odomTopic,
     publisher_nodes: brokenPipe ? [] : ['aruco_odometry_bridge'],
     subscriber_nodes: ['unified_healing_swarm'],
     pub_count: brokenPipe ? 0 : 1,
@@ -722,7 +903,7 @@ export function resolveUnifiedPreFlightStatus(
       brokenPipe || !anyFreshOdom ? 'CRITICAL' : 'NOMINAL',
       brokenPipe ? 0 : 30.0,
       'Hz',
-      '>= 20 Hz, < 250 ms',
+      `>= ${VALIDATOR_THRESHOLDS.visionHzNominal} Hz, < ${VALIDATOR_THRESHOLDS.cameraFrameAgeCriticalMs} ms`,
       'ros_graph',
       brokenPipe || !anyFreshOdom
         ? 'Vision/odometry publisher down or stale (> 250 ms).'
@@ -735,7 +916,7 @@ export function resolveUnifiedPreFlightStatus(
     label: 'Traj -> Ctrl',
     edge_type: 'continuous',
     status: !isMock && !ctx.wsConnected ? 'CRITICAL' : 'NOMINAL',
-    topic: '/swarm/state + /{ns}/target_pose',
+    topic: `${fsmTopic} + ${targetTpl}`,
     publisher_nodes: ['unified_healing_swarm'],
     subscriber_nodes: [
       ctx.profileId === 'hardware_pluto'
@@ -769,7 +950,7 @@ export function resolveUnifiedPreFlightStatus(
     status: !isMock && !ctx.wsConnected ? 'CRITICAL' : 'NOMINAL',
     topic:
       ctx.profileId === 'hardware_pluto'
-        ? '/dN_drone_command + /dN_fc_status'
+        ? `${ctx.topicConfig?.telemetryTemplates.rcCommand ?? '/{ns}_drone_command'}${fcTpl ? ` + ${fcTpl}` : ''}`
         : '/{ns}/gazebo/command/twist',
     publisher_nodes: [
       ctx.profileId === 'hardware_pluto'
@@ -801,7 +982,7 @@ export function resolveUnifiedPreFlightStatus(
     label: 'GCS & E-Stop',
     edge_type: 'command',
     status: !estopPub || (!isMock && !ctx.wsConnected) ? 'CRITICAL' : 'NOMINAL',
-    topic: '/swarm/emergency_stop',
+    topic: estopTopic,
     publisher_nodes: ['ground_control_websocket_server'],
     subscriber_nodes: ['unified_healing_swarm', 'x3_swarm_gazebo_controller'],
     pub_count: 1,
@@ -985,13 +1166,13 @@ export function resolveUnifiedPreFlightStatus(
     );
 
     const rcCheck = makeCheck(
-      ctx.profileId === 'hardware_pluto' || isMock ? 'NOMINAL' : 'N/A',
-      ctx.profileId === 'hardware_pluto' || isMock ? 1500 : 'N/A',
+      rcReq ? 'NOMINAL' : 'N/A',
+      rcReq ? VALIDATOR_THRESHOLDS.rcNeutralPwm : 'N/A',
       'us',
-      '1500±10, T<=1050',
+      `${VALIDATOR_THRESHOLDS.rcNeutralPwm}±${VALIDATOR_THRESHOLDS.rcNeutralTolNominal}, T<=${VALIDATOR_THRESHOLDS.rcIdleThrottleMax}`,
       'rc',
-      ctx.profileId === 'hardware_pluto' || isMock
-        ? 'Pre-arm RC sticks neutral (1500 us) and throttle idle (1000 us).'
+      rcReq
+        ? `Pre-arm RC sticks neutral (${VALIDATOR_THRESHOLDS.rcNeutralPwm} us) and throttle idle (${MOTOR_TEST_LIMITS.idlePwm} us).`
         : 'Gazebo Twist mode (MSP RC N/A).'
     );
 
@@ -1141,7 +1322,9 @@ export function resolveUnifiedPreFlightStatus(
       '%',
       '>= 90%',
       'camera',
-      brokenPipe ? 'Origin Tag ID 100 unlocked.' : 'Origin Tag ID 100 locked (100%, 0 duplicates).'
+      brokenPipe
+        ? `Origin Tag ID ${SAFETY_THRESHOLDS.originArucoTagId} unlocked.`
+        : `Origin Tag ID ${SAFETY_THRESHOLDS.originArucoTagId} locked (100%, 0 duplicates).`
     ),
     tag_size_sync: makeCheck(
       'NOMINAL',
@@ -1230,8 +1413,8 @@ export function resolveUnifiedPreFlightStatus(
       'Confirmed',
       'operator',
       phys.arena_clear
-        ? 'Origin ID 100, propellers & arena clearance confirmed.'
-        : 'Confirm Origin ID 100 flat, props tight, and arena clear.',
+        ? `Origin ID ${SAFETY_THRESHOLDS.originArucoTagId}, propellers & arena clearance confirmed.`
+        : `Confirm Origin ID ${SAFETY_THRESHOLDS.originArucoTagId} flat, props tight, and arena clear.`,
       phys.arena_clear ? 'None' : 'Complete arena physical walkthrough.'
     ),
     motors_verified: makeCheck(
@@ -1308,43 +1491,48 @@ export function resolveUnifiedPreFlightStatus(
     swarmVerdict = 'FLIGHT_READY';
   }
 
-  return {
-    schema_version: '2.0',
-    timestamp: Number((ctx.nowMs * 0.001).toFixed(3)),
-    profile_id: ctx.profileId,
-    task_mode: ctx.activeMode,
-    swarm_verdict: swarmVerdict,
-    recommended_go: swarmVerdict === 'FLIGHT_READY',
-    latched: anyArmed && !isMock,
-    warmup_pct: warmupPct,
-    active_drone_ids: activeDrones.map((d) => d.namespace),
-    evicted_drone_ids: evictedDrones.map((d) => d.namespace),
-    configured_tag_size_m: ctx.configuredTagSizeM,
-    origin_tag_size_m: ctx.originTagSizeM,
-    reported_tag_size_m: ctx.configuredTagSizeM,
-    warnings,
-    pipeline_health: {
-      overall_status: worstStatus(Object.values(hops).map((h) => h.status)),
-      hops,
+  return enrichPreFlightSnapshot(
+    {
+      schema_version: '2.0',
+      timestamp: Number((ctx.nowMs * 0.001).toFixed(3)),
+      profile_id: ctx.profileId,
+      task_mode: ctx.activeMode,
+      swarm_verdict: swarmVerdict,
+      recommended_go: swarmVerdict === 'FLIGHT_READY',
+      latched: anyArmed && !isMock,
+      warmup_pct: warmupPct,
+      active_drone_ids: activeDrones.map((d) => d.namespace),
+      evicted_drone_ids: evictedDrones.map((d) => d.namespace),
+      configured_tag_size_m: ctx.configuredTagSizeM,
+      origin_tag_size_m: ctx.originTagSizeM,
+      reported_tag_size_m: ctx.configuredTagSizeM,
+      warnings,
+      pipeline_health: {
+        overall_status: worstStatus(Object.values(hops).map((h) => h.status)),
+        hops,
+      },
+      algo_validation: effAlgo,
+      camera_checks: cameraChecks,
+      swarm_checks: {
+        floor_spacing: floorSpCheck,
+        battery_spread: batSpreadCheck,
+        fleet_readiness: fleetCheck,
+      },
+      operator_checks: operatorChecks,
+      operator_state: {
+        physical_checks: phys,
+        motor_clearances: effMotorMap,
+        motor_active_pulse: ctx.motorPulse,
+        override_count: ctx.overrideCount,
+        pulsed_motors: ctx.pulsedMotors ?? {},
+      },
+      motor_layout: [...PRIMUS_V5_MOTOR_LAYOUT],
+      drones: dronesOut,
+      source: isMock ? 'mock_sim' : 'client_fallback',
+      validator_node_online: isMock,
+      mock_mode: isMock,
+      mock_scenario: isMock ? scen : null,
     },
-    algo_validation: effAlgo,
-    camera_checks: cameraChecks,
-    swarm_checks: {
-      floor_spacing: floorSpCheck,
-      battery_spread: batSpreadCheck,
-      fleet_readiness: fleetCheck,
-    },
-    operator_checks: operatorChecks,
-    operator_state: {
-      physical_checks: phys,
-      motor_clearances: effMotorMap,
-      motor_active_pulse: ctx.motorPulse,
-      override_count: ctx.overrideCount,
-    },
-    drones: dronesOut,
-    source: isMock ? 'mock_sim' : 'client_fallback',
-    validator_node_online: isMock,
-    mock_mode: isMock,
-    mock_scenario: isMock ? scen : null,
-  };
+    ctx.profileId
+  );
 }

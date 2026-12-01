@@ -178,6 +178,15 @@ export interface FieldPathMapping {
   fsmStateText: string;
 }
 
+export interface ValidatorTopicConfig {
+  preflightStatus: string;
+  preflightAck: string;
+  preflightDryrun: string;
+  motorTest: string;
+  arucoDiagnostics: string;
+  fcStatusTemplate: string;
+}
+
 export interface TopicConfig {
   profileId: ProfileId;
   wsUrl: string;
@@ -187,6 +196,7 @@ export interface TopicConfig {
   mockFaultTopic: string;
   drones: DroneSlotConfig[];
   telemetryTemplates: TelemetryTopicTemplates;
+  validatorTopics: ValidatorTopicConfig;
   fieldPaths: FieldPathMapping;
   commands: Record<CommandActionKey, CommandBinding>;
 }
@@ -441,14 +451,46 @@ export interface TopicRuntimeStats {
   lastPayload: Record<string, unknown> | null;
 }
 
+export interface ContinuousDronePoint {
+  droneId: string;
+  namespace: string;
+  color: string;
+  active: boolean;
+  x: number | null;
+  y: number | null;
+  z: number | null;
+  tx?: number | null;
+  ty?: number | null;
+  tz: number | null;
+  driftCm: number | null;
+  rollDeg: number | null;
+  pitchDeg: number | null;
+  yawDeg: number | null;
+  speedMps: number | null;
+  batteryV: number | null;
+  locHz: number | null;
+  rcThrottle: number | null;
+}
+
+export interface ContinuousTelemetrySample {
+  tSec: number;
+  minSepM: number | null;
+  rmsDriftCm: number | null;
+  drones: ContinuousDronePoint[];
+}
+
 export interface FlightSampleRow {
   tSec: number;
   mode: SwarmTaskMode;
   fsmStage: string;
+  fsmShState: string | null;
   droneId: string;
   droneStatus: DroneSelfHealingStatus;
   targetRadiusM: number | null;
   targetLineLengthM: number | null;
+  slotAngleDeg: number | null;
+  slotLineOffsetM: number | null;
+  wavePhaseDeg: number | null;
   x: number | null;
   y: number | null;
   z: number | null;
@@ -459,10 +501,28 @@ export interface FlightSampleRow {
   dy: number | null;
   dz: number | null;
   err3d: number | null;
+  swarmRmsDriftCm: number | null;
+  vx: number | null;
+  vy: number | null;
+  vz: number | null;
+  speedMps: number | null;
+  rollDeg: number | null;
+  pitchDeg: number | null;
   yawDeg: number | null;
+  cmdVx: number | null;
+  cmdVy: number | null;
+  cmdVz: number | null;
+  rcRoll: number | null;
+  rcPitch: number | null;
+  rcThrottle: number | null;
+  rcYaw: number | null;
   batteryV: number | null;
+  batteryPct: number | null;
+  locHz: number | null;
+  odomAgeMs: number | null;
   minSepM: number | null;
   locOk: number;
+  preflightVerdict: string | null;
   preflightOverride?: number;
 }
 

@@ -1,4 +1,5 @@
 import { DRONE_IDENTITY_PALETTE } from './constants';
+import { VALIDATOR_TOPICS } from './validatorConfig';
 import type {
   CommandActionKey,
   CommandBinding,
@@ -6,7 +7,19 @@ import type {
   FieldPathMapping,
   ProfileId,
   TopicConfig,
+  ValidatorTopicConfig,
 } from '../types/swarm';
+
+function buildValidatorTopics(fcStatusTemplate: string): ValidatorTopicConfig {
+  return {
+    preflightStatus: VALIDATOR_TOPICS.preflightStatus,
+    preflightAck: VALIDATOR_TOPICS.preflightAck,
+    preflightDryrun: VALIDATOR_TOPICS.preflightDryrun,
+    motorTest: VALIDATOR_TOPICS.motorTest,
+    arucoDiagnostics: VALIDATOR_TOPICS.arucoDiagnostics,
+    fcStatusTemplate,
+  };
+}
 
 export function buildDroneSlots(
   count: number,
@@ -177,6 +190,7 @@ export const PRESET_PROFILES: Record<Exclude<ProfileId, 'custom'>, TopicConfig> 
       fsmState: '/swarm/state',
       originLocked: '/aruco/origin_locked',
     },
+    validatorTopics: buildValidatorTopics(''),
     fieldPaths: { ...STANDARD_ODOM_POSE_FIELDS },
     commands: {
       ...createBaseCommands('/{ns}/arm', 'topic', 'std_msgs/msg/Bool'),
@@ -215,6 +229,7 @@ export const PRESET_PROFILES: Record<Exclude<ProfileId, 'custom'>, TopicConfig> 
       fsmState: '/swarm/status_text',
       originLocked: '/aruco/origin_locked',
     },
+    validatorTopics: buildValidatorTopics(''),
     fieldPaths: {
       ...STANDARD_ODOM_POSE_FIELDS,
       targetX: 'pose.pose.position.x',
@@ -262,6 +277,7 @@ export const PRESET_PROFILES: Record<Exclude<ProfileId, 'custom'>, TopicConfig> 
       fsmState: '/swarm/state',
       originLocked: '/aruco/origin_locked',
     },
+    validatorTopics: buildValidatorTopics('/{ns}_fc_status'),
     fieldPaths: {
       ...STANDARD_ODOM_POSE_FIELDS,
       targetX: 'pose.pose.position.x',

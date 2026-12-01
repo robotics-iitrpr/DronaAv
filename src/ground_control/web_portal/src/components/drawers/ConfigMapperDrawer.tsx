@@ -10,6 +10,7 @@ import type {
   ProfileId,
   TelemetryTopicTemplates,
   TopicConfig,
+  ValidatorTopicConfig,
 } from '../../types/swarm';
 
 export const ConfigMapperDrawer: React.FC = () => {
@@ -92,6 +93,17 @@ export const ConfigMapperDrawer: React.FC = () => {
       ...d,
       profileId: 'custom',
       fieldPaths: { ...d.fieldPaths, [key]: value },
+    }));
+  };
+
+  const updateValidatorTopic = (
+    key: keyof ValidatorTopicConfig,
+    value: string
+  ) => {
+    setDraft((d) => ({
+      ...d,
+      profileId: 'custom',
+      validatorTopics: { ...d.validatorTopics, [key]: value },
     }));
   };
 
@@ -419,6 +431,41 @@ export const ConfigMapperDrawer: React.FC = () => {
                     value={draft.fieldPaths[key]}
                     onChange={(e) => updateFieldPath(key, e.target.value)}
                     className="rounded border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-1 font-mono text-[11px]"
+                  />
+                </label>
+              ))}
+            </div>
+          </section>
+
+          {/* 7. Pre-Flight Validator Endpoints */}
+          <section className="space-y-2">
+            <h3 className="font-bold uppercase tracking-wider text-[#475569]">
+              7. Pre-Flight Validator Endpoints ({'{ns}'} expands per drone)
+            </h3>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {(
+                [
+                  ['preflightStatus', 'Pre-Flight Status Topic'],
+                  ['preflightAck', 'Operator ACK Topic'],
+                  ['preflightDryrun', 'Algo Dry-Run Topic'],
+                  ['motorTest', 'Motor Test Command Topic'],
+                  ['arucoDiagnostics', 'ArUco Diagnostics Topic'],
+                  ['fcStatusTemplate', 'FC Status Template (Hardware)'],
+                ] as [keyof ValidatorTopicConfig, string][]
+              ).map(([key, label]) => (
+                <label key={key} className="flex flex-col gap-1">
+                  <span className="text-[11px] font-semibold text-[#475569]">
+                    {label}
+                  </span>
+                  <input
+                    type="text"
+                    list="discovered-ros-topics"
+                    value={draft.validatorTopics?.[key] ?? ''}
+                    placeholder={
+                      key === 'fcStatusTemplate' ? 'e.g. /{ns}_fc_status' : ''
+                    }
+                    onChange={(e) => updateValidatorTopic(key, e.target.value)}
+                    className="rounded-lg border border-[#D6E6F7] bg-[#F8FBFF] px-2.5 py-1.5 font-mono text-xs"
                   />
                 </label>
               ))}

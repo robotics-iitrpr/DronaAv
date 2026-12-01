@@ -23,6 +23,7 @@ import { ConfigurableTopicAdapter } from '../services/topicAdapter';
 import { RosWebSocketClient } from '../services/wsClient';
 import {
   MOTOR_TEST_LIMITS,
+  PRIMUS_V5_MOTOR_LAYOUT,
   PROFILE_CAMERA_DEFAULTS,
   VALIDATOR_THRESHOLDS,
   VALIDATOR_TOPICS,
@@ -33,7 +34,10 @@ import {
   runPreFlightValidation,
 } from './analytics';
 import { telemetryBuffer } from './telemetryBuffer';
-import { resolveUnifiedPreFlightStatus } from './validatorEngine';
+import {
+  evaluateTopBarGateSummary,
+  resolveUnifiedPreFlightStatus,
+} from './validatorEngine';
 import type {
   ArmedSafetyGuardState,
   CommandActionKey,
@@ -74,6 +78,7 @@ import type {
   PreFlightAckPayload,
   PreFlightOverrideModalState,
   PreFlightStatusSnapshot,
+  ValidatorWorkspaceTab,
 } from '../types/validator';
 
 function formatClockNow(): string {
@@ -174,6 +179,7 @@ export interface SwarmStoreState {
   preflightSnapshot: PreFlightStatusSnapshot;
   physicalChecks: PhysicalChecklistState;
   motorClearances: Record<string, MotorClearanceStatus>;
+  pulsedMotors: Record<string, string[]>;
   motorPulse: MotorPulseState | null;
   configuredTagSizeM: number;
   originTagSizeM: number;
@@ -197,6 +203,8 @@ export interface SwarmStoreState {
   postFlightSummary: PostFlightSummary | null;
 
   preFlightOpen: boolean;
+  preferredValidatorTab: ValidatorWorkspaceTab;
+  liveGraphsModalOpen: boolean;
   configDrawerOpen: boolean;
   topicsDrawerOpen: boolean;
   postFlightModalOpen: boolean;
@@ -244,6 +252,9 @@ export interface SwarmStoreState {
   setInspectorPaused: (paused: boolean) => void;
 
   setPreFlightOpen: (open: boolean) => void;
+  openPreFlightToTab: (tab: ValidatorWorkspaceTab) => void;
+  openPreFlightToFirstFailure: () => void;
+  setLiveGraphsModalOpen: (open: boolean) => void;
   setConfigDrawerOpen: (open: boolean) => void;
   setTopicsDrawerOpen: (open: boolean) => void;
   setPostFlightModalOpen: (open: boolean) => void;
@@ -662,6 +673,8 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     physicalChecks: initialPhysChecks,
     motorClearances: {},
     motorPulse: null,
+    pulsedMotors: {},
+    topicConfig: initialConfig,
     configuredTagSizeM: initialTagSizeM,
     originTagSizeM: VALIDATOR_THRESHOLDS.defaultOriginTagSizeM,
     mockScenario: 'all_pass',
@@ -673,12 +686,15 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
   const publishPreflightAckIfLive = async (payload: PreFlightAckPayload) => {
     const cur = get();
     if (cur.sourceMode !== 'live' || !runtimeWsClient?.isConnected()) return;
+    const ackTopic =
+      cur.topicConfig.validatorTopics?.preflightAck ||
+      VALIDATOR_TOPICS.preflightAck;
     const canPub = cur.discoveredTopics.some(
-      (t) => t.name === VALIDATOR_TOPICS.preflightAck && t.publishable
+      (t) => t.name === ackTopic && t.publishable
     );
     if (!canPub) return;
     await runtimeWsClient.dispatchRawPublish(
-      VALIDATOR_TOPICS.preflightAck,
+      ackTopic,
       'std_msgs/msg/String',
       { data: JSON.stringify(payload) },
       700
@@ -726,6 +742,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     preflightSnapshot: initialPreflightSnapshot,
     physicalChecks: initialPhysChecks,
     motorClearances: {},
+    pulsedMotors: {},
     motorPulse: null,
     configuredTagSizeM: initialTagSizeM,
     originTagSizeM: VALIDATOR_THRESHOLDS.defaultOriginTagSizeM,
@@ -756,6 +773,8 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     postFlightSummary: null,
 
     preFlightOpen: false,
+    preferredValidatorTab: 'sensors',
+    liveGraphsModalOpen: false,
     configDrawerOpen: false,
     topicsDrawerOpen: false,
     postFlightModalOpen: false,
@@ -1085,6 +1104,30 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
             ? nowMs - telemetryBuffer.lastPreflightMs
             : Infinity;
 
+        // Auto-clear motor clearance & pulsed badges if a grounded drone tilts beyond limit
+        let nextMotorClearances = cur.motorClearances;
+        let nextPulsedMotors = cur.pulsedMotors;
+        let motorStateChanged = false;
+        if (!cur.preflightSnapshot.latched) {
+          for (const d of drones) {
+            const tiltMag = Math.hypot(d.rollDeg ?? 0, d.pitchDeg ?? 0);
+            if (tiltMag > MOTOR_TEST_LIMITS.invalidateTiltDeg) {
+              if (
+                nextMotorClearances[d.namespace] === 'PASS' ||
+                (nextPulsedMotors[d.namespace]?.length ?? 0) > 0
+              ) {
+                if (!motorStateChanged) {
+                  nextMotorClearances = { ...nextMotorClearances };
+                  nextPulsedMotors = { ...nextPulsedMotors };
+                  motorStateChanged = true;
+                }
+                nextMotorClearances[d.namespace] = 'PENDING';
+                delete nextPulsedMotors[d.namespace];
+              }
+            }
+          }
+        }
+
         const preflightSnapshot = resolveUnifiedPreFlightStatus({
           sourceMode: cur.sourceMode,
           profileId: cur.topicConfig.profileId,
@@ -1097,8 +1140,10 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           liveRosSnapshot: liveRosSnap,
           liveRosAgeMs,
           physicalChecks: cur.physicalChecks,
-          motorClearances: cur.motorClearances,
+          motorClearances: nextMotorClearances,
           motorPulse: updatedPulse,
+          pulsedMotors: nextPulsedMotors,
+          topicConfig: cur.topicConfig,
           configuredTagSizeM: cur.configuredTagSizeM,
           originTagSizeM: cur.originTagSizeM,
           mockScenario: cur.mockValidatorScenario,
@@ -1106,6 +1151,8 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           nowMs,
           overrideCount: cur.overrideHistory.length,
         });
+
+        telemetryBuffer.pushContinuousSample(drones, kpis, nowMs);
 
         if (flightRecorder.isRecording()) {
           flightRecorder.sampleTick(
@@ -1115,7 +1162,10 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
             kpis,
             latestSwarmSnap?.formation?.target_radius ?? null,
             latestSwarmSnap?.formation?.target_line_length_m ?? null,
-            cur.flightLaunchedWithOverride
+            cur.flightLaunchedWithOverride,
+            latestSwarmSnap?.fsm_state ?? null,
+            preflightSnapshot.swarm_verdict,
+            nowMs
           );
         }
 
@@ -1144,6 +1194,12 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           swarmState: latestSwarmSnap,
           preFlightReport,
           preflightSnapshot,
+          ...(motorStateChanged
+            ? {
+                motorClearances: nextMotorClearances,
+                pulsedMotors: nextPulsedMotors,
+              }
+            : {}),
           motorPulse: updatedPulse,
           flightElapsedSec: nextFlightSec,
           recordingElapsedSec: flightRecorder.elapsedSec(),
@@ -1727,6 +1783,20 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     setInspectorPaused: (paused) => set({ inspectorPaused: paused }),
 
     setPreFlightOpen: (open) => set({ preFlightOpen: open }),
+    openPreFlightToTab: (tab) =>
+      set({ preFlightOpen: true, preferredValidatorTab: tab }),
+    openPreFlightToFirstFailure: () => {
+      const cur = get();
+      const summary = evaluateTopBarGateSummary(
+        cur.preflightSnapshot,
+        cur.topicConfig.profileId
+      );
+      set({
+        preFlightOpen: true,
+        preferredValidatorTab: summary.firstFailingTab,
+      });
+    },
+    setLiveGraphsModalOpen: (open) => set({ liveGraphsModalOpen: open }),
     setConfigDrawerOpen: (open) => set({ configDrawerOpen: open }),
     setTopicsDrawerOpen: (open) =>
       set({
@@ -1826,16 +1896,22 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       const activeIds = cur.drones
         .filter((d) => d.selfHealingStatus !== 'EVICTED')
         .map((d) => d.namespace);
+      const fallbackNs = cur.topicConfig.drones[0]?.namespace ?? '';
       const targetDrones =
         req.scope === 'swarm'
           ? activeIds
-          : [req.drone_id ?? activeIds[0] ?? 'X3_1'];
+          : [req.drone_id ?? activeIds[0] ?? fallbackNs].filter(Boolean);
+      if (targetDrones.length === 0) return;
+
+      const layoutMotorIds = (
+        cur.preflightSnapshot.motor_layout ?? PRIMUS_V5_MOTOR_LAYOUT
+      ).map((m) => m.id);
       const targetMotors =
         req.scope === 'motor'
-          ? [req.motor_id ?? 'M5']
+          ? [req.motor_id ?? layoutMotorIds[0] ?? 'M5']
           : req.motors && req.motors.length > 0
             ? req.motors
-            : ['M5', 'M6', 'M7', 'M8'];
+            : [...layoutMotorIds];
 
       if (localPulseTimer !== null) {
         window.clearTimeout(localPulseTimer);
@@ -1847,7 +1923,15 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           ? safeDur * targetDrones.length + 200 * Math.max(0, targetDrones.length - 1)
           : safeDur;
 
+      const nextPulsed: Record<string, string[]> = { ...cur.pulsedMotors };
+      for (const ns of targetDrones) {
+        const existing = new Set(nextPulsed[ns] ?? []);
+        for (const mId of targetMotors) existing.add(mId);
+        nextPulsed[ns] = Array.from(existing);
+      }
+
       set({
+        pulsedMotors: nextPulsed,
         motorPulse: {
           active: true,
           scope: req.scope,
@@ -1864,13 +1948,15 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         localPulseTimer = null;
       }, totalUiMs + 60);
 
+      const motorTestTopic =
+        cur.topicConfig.validatorTopics?.motorTest || VALIDATOR_TOPICS.motorTest;
       if (cur.sourceMode === 'live' && runtimeWsClient?.isConnected()) {
         const canMotorTopic = cur.discoveredTopics.some(
-          (t) => t.name === VALIDATOR_TOPICS.motorTest && t.publishable
+          (t) => t.name === motorTestTopic && t.publishable
         );
         if (canMotorTopic) {
           await runtimeWsClient.dispatchRawPublish(
-            VALIDATOR_TOPICS.motorTest,
+            motorTestTopic,
             'std_msgs/msg/String',
             {
               data: JSON.stringify({
@@ -1899,20 +1985,22 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       }
       set({ motorPulse: null });
       const cur = get();
+      const motorTestTopic =
+        cur.topicConfig.validatorTopics?.motorTest || VALIDATOR_TOPICS.motorTest;
       if (cur.sourceMode === 'live' && runtimeWsClient?.isConnected()) {
         const canMotorTopic = cur.discoveredTopics.some(
-          (t) => t.name === VALIDATOR_TOPICS.motorTest && t.publishable
+          (t) => t.name === motorTestTopic && t.publishable
         );
         if (canMotorTopic) {
           await runtimeWsClient.dispatchRawPublish(
-            VALIDATOR_TOPICS.motorTest,
+            motorTestTopic,
             'std_msgs/msg/String',
             {
               data: JSON.stringify({
                 scope: 'stop_all',
                 action: 'STOP_ALL',
                 stop: true,
-                pwm: 1000,
+                pwm: MOTOR_TEST_LIMITS.idlePwm,
               }),
             },
             700
@@ -1923,7 +2011,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         'COMMANDS',
         'warn',
         'STOP ALL MOTORS Dispatched',
-        'Zeroed all 8 MSP motor slots (1000 us) across fleet.'
+        `Zeroed all 8 MSP motor slots (${MOTOR_TEST_LIMITS.idlePwm} us) across fleet.`
       );
     },
 
@@ -1940,6 +2028,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       set({
         physicalChecks: resetPhys,
         motorClearances: {},
+        pulsedMotors: {},
         motorPulse: null,
         flightLaunchedWithOverride: false,
       });
@@ -1989,7 +2078,8 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     requestGuardedFlightAction: async (action) => {
       const cur = get();
       const snap = cur.preflightSnapshot;
-      if (snap.swarm_verdict === 'FLIGHT_READY' && snap.warnings.length === 0) {
+      const summary = evaluateTopBarGateSummary(snap, cur.topicConfig.profileId);
+      if (summary.tone === 'GREEN') {
         set({ flightLaunchedWithOverride: false });
         await get().executeCommand(action);
         return;

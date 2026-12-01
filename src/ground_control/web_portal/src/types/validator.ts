@@ -14,6 +14,10 @@ export type CheckStatus =
   | 'PENDING'
   | 'N/A';
 
+export type CheckImportance = 'REQUIRED' | 'OPTIONAL';
+
+export type ValidatorWorkspaceTab = 'sensors' | 'motors' | 'algo';
+
 export type MotorClearanceStatus = 'PASS' | 'FAIL' | 'PENDING' | 'N/A';
 
 export type MockValidatorScenario =
@@ -25,7 +29,7 @@ export type MockValidatorScenario =
   | 'pipeline_broken'
   | 'warmup';
 
-/** Uniform 7-key check contract matching preflight_validator_core.py */
+/** Uniform 7-key check contract matching preflight_validator_core.py (with client diagnostic enrichments) */
 export interface ValidatorCheckItem {
   status: CheckStatus;
   value: string | number | boolean | null;
@@ -34,6 +38,8 @@ export interface ValidatorCheckItem {
   source: string;
   reason: string;
   action: string;
+  importance?: CheckImportance;
+  possible_cause?: string;
 }
 
 export interface ValidatorWarningEntry {
@@ -45,6 +51,8 @@ export interface ValidatorWarningEntry {
   limit: string;
   reason: string;
   action: string;
+  importance?: CheckImportance;
+  possible_cause?: string;
 }
 
 export interface PipelineHopReport {
@@ -193,12 +201,27 @@ export interface PreFlightStatusSnapshot {
     motor_clearances: Record<string, MotorClearanceStatus>;
     motor_active_pulse: MotorPulseState | null;
     override_count: number;
+    pulsed_motors?: Record<string, string[]>;
   };
+  motor_layout?: MotorLayoutItem[];
   drones: Record<string, DroneValidationSnapshot>;
   source?: 'live_ros' | 'client_fallback' | 'mock_sim';
   validator_node_online?: boolean;
   mock_mode?: boolean;
   mock_scenario?: MockValidatorScenario | null;
+}
+
+export interface TopBarGateSummary {
+  tone: 'GREEN' | 'YELLOW' | 'RED';
+  requiredIssues: number;
+  optionalIssues: number;
+  requiredPassed: number;
+  requiredTotal: number;
+  motorsVerified: number;
+  motorsTotal: number;
+  physicalVerified: number;
+  physicalTotal: number;
+  firstFailingTab: ValidatorWorkspaceTab;
 }
 
 export interface MotorLayoutItem {

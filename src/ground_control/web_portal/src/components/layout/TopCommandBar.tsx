@@ -1,10 +1,12 @@
 import React, { useEffect } from 'react';
 import {
   Activity,
+  AlertTriangle,
   CheckCircle2,
   CircleDot,
   Clock,
   Disc,
+  LineChart,
   ListTree,
   OctagonAlert,
   Radio,
@@ -16,6 +18,7 @@ import {
 } from 'lucide-react';
 import { FSM_STAGE_ORDER } from '../../config/constants';
 import { useSwarmStore } from '../../store/swarmStore';
+import { evaluateTopBarGateSummary } from '../../store/validatorEngine';
 
 function formatClockOrNa(totalSeconds: number | null): string {
   if (totalSeconds === null) return 'N/A';
@@ -38,6 +41,7 @@ export const TopCommandBar: React.FC = () => {
   const totalCycles = useSwarmStore((s) => s.formationParams.totalCycles);
   const flightElapsedSec = useSwarmStore((s) => s.flightElapsedSec);
   const preflightSnapshot = useSwarmStore((s) => s.preflightSnapshot);
+  const profileId = useSwarmStore((s) => s.topicConfig.profileId);
   const isRecordingCsv = useSwarmStore((s) => s.isRecordingCsv);
   const recordingElapsedSec = useSwarmStore((s) => s.recordingElapsedSec);
   const discoveredTopicsCount = useSwarmStore((s) => s.discoveredTopics.length);
@@ -46,6 +50,9 @@ export const TopCommandBar: React.FC = () => {
   const requestSourceSwitch = useSwarmStore((s) => s.requestSourceSwitch);
   const requestModeSwitch = useSwarmStore((s) => s.requestModeSwitch);
   const setPreFlightOpen = useSwarmStore((s) => s.setPreFlightOpen);
+  const setLiveGraphsModalOpen = useSwarmStore(
+    (s) => s.setLiveGraphsModalOpen
+  );
   const toggleCsvRecording = useSwarmStore((s) => s.toggleCsvRecording);
   const setTopicsDrawerOpen = useSwarmStore((s) => s.setTopicsDrawerOpen);
   const setConfigDrawerOpen = useSwarmStore((s) => s.setConfigDrawerOpen);
@@ -64,10 +71,23 @@ export const TopCommandBar: React.FC = () => {
 
   const currentStageIdx = fsmStage ? FSM_STAGE_ORDER.indexOf(fsmStage) : -1;
 
-  const isPreFlightPassed =
-    preflightSnapshot.swarm_verdict === 'FLIGHT_READY' &&
-    preflightSnapshot.warnings.length === 0;
-  const warningCount = preflightSnapshot.warnings.length;
+  const gateSummary = evaluateTopBarGateSummary(preflightSnapshot, profileId);
+  const pillStyle =
+    gateSummary.tone === 'GREEN'
+      ? 'bg-emerald-600 ring-2 ring-emerald-200 hover:bg-emerald-700 text-white'
+      : gateSummary.tone === 'YELLOW'
+        ? 'bg-amber-500 ring-2 ring-amber-200 hover:bg-amber-600 text-white'
+        : 'bg-[#E11D48] ring-2 ring-rose-200 hover:bg-rose-700 text-white';
+  const pillLabel =
+    gateSummary.tone === 'GREEN'
+      ? 'PRE-FLIGHT READY'
+      : gateSummary.tone === 'YELLOW'
+        ? `PRE-FLIGHT CAUTION (${gateSummary.optionalIssues})`
+        : preflightSnapshot.swarm_verdict === 'INITIALIZING'
+          ? `WARMUP ${Math.round(preflightSnapshot.warmup_pct)}%`
+          : gateSummary.requiredIssues > 0
+            ? `PRE-FLIGHT WARNING (${gateSummary.requiredIssues})`
+            : 'VALIDATION REQUIRED';
 
   return (
     <header className="sticky top-0 z-30 border-b border-[#D6E6F7] bg-white/95 backdrop-blur-md shadow-studio">
@@ -90,6 +110,7 @@ export const TopCommandBar: React.FC = () => {
 
           {/* Data Source Switcher */}
           <div
+            data-tour="source-switcher"
             className="inline-flex rounded-lg border border-[#D6E6F7] bg-[#F1F6FC] p-0.5"
             role="group"
             aria-label="Telemetry Source Mode"
@@ -167,6 +188,7 @@ export const TopCommandBar: React.FC = () => {
         {/* Center: SINGLE ACTIVE SWARM MODE SWITCHER + FSM Stepper */}
         <div className="flex flex-wrap items-center gap-2">
           <div
+            data-tour="mode-switcher"
             className="inline-flex rounded-lg border border-[#CBE0F5] bg-[#F1F6FC] p-0.5"
             role="tablist"
             aria-label="Active Swarm Formation Mode"
@@ -204,7 +226,10 @@ export const TopCommandBar: React.FC = () => {
           </div>
 
           {/* 5-Stage FSM Stepper */}
-          <div className="hidden xl:flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-1">
+          <div
+            data-tour="fsm-stepper"
+            className="hidden xl:flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-1"
+          >
             {fsmStage === null ? (
               <span className="rounded bg-slate-100 px-2 py-0.2 font-mono text-[10px] font-bold text-[#475569]">
                 FSM: N/A
@@ -251,30 +276,40 @@ export const TopCommandBar: React.FC = () => {
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
+            data-tour="preflight-pill"
             onClick={() => setPreFlightOpen(true)}
             title="Open Pre-Flight Hardware, Pipeline & Formation Validator"
-            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-extrabold tracking-wide text-white shadow-sm transition ${
-              isPreFlightPassed
-                ? 'bg-emerald-600 ring-2 ring-emerald-200 hover:bg-emerald-700'
-                : 'bg-[#E11D48] ring-2 ring-rose-200 hover:bg-rose-700'
-            }`}
+            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-extrabold tracking-wide shadow-sm transition ${pillStyle}`}
           >
-            {isPreFlightPassed ? (
+            {gateSummary.tone === 'GREEN' ? (
               <CheckCircle2 className="h-3.5 w-3.5" />
+            ) : gateSummary.tone === 'YELLOW' ? (
+              <AlertTriangle className="h-3.5 w-3.5" />
             ) : (
               <ShieldAlert className="h-3.5 w-3.5" />
             )}
-            <span>
-              {isPreFlightPassed
-                ? 'PRE-FLIGHT VALIDATED'
-                : warningCount > 0
-                  ? `PRE-FLIGHT WARNING (${warningCount})`
-                  : 'VALIDATION REQUIRED'}
-            </span>
+            <span className="font-mono tabular-nums">{pillLabel}</span>
+            {preflightSnapshot.latched && (
+              <span className="rounded bg-white/25 px-1.5 py-0.2 font-mono text-[9px] font-extrabold">
+                LATCHED
+              </span>
+            )}
           </button>
 
           <button
             type="button"
+            data-tour="live-graphs-btn"
+            onClick={() => setLiveGraphsModalOpen(true)}
+            title="Open Continuous Real-Time Telemetry Line Graphs"
+            className="flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-[#F1F6FC] transition"
+          >
+            <LineChart className="h-3.5 w-3.5 text-[#0284C7]" />
+            <span>Live Graphs</span>
+          </button>
+
+          <button
+            type="button"
+            data-tour="csv-btn"
             onClick={toggleCsvRecording}
             className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
               isRecordingCsv
@@ -296,6 +331,7 @@ export const TopCommandBar: React.FC = () => {
 
           <button
             type="button"
+            data-tour="topics-btn"
             onClick={() => setTopicsDrawerOpen(true)}
             className="flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-[#F1F6FC] transition"
           >
@@ -308,6 +344,7 @@ export const TopCommandBar: React.FC = () => {
 
           <button
             type="button"
+            data-tour="config-btn"
             onClick={() => setConfigDrawerOpen(true)}
             className="flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-[#F1F6FC] transition"
             title="Config & Topic Mapper"
@@ -318,6 +355,7 @@ export const TopCommandBar: React.FC = () => {
 
           <button
             type="button"
+            data-tour="remote-estop"
             onClick={() => void executeCommand('estop')}
             title="Immediate Emergency Disarm across all drones (Shortcut: Alt+Shift+X)"
             className="flex items-center gap-1 rounded-lg bg-[#E11D48] px-3 py-1 text-[11px] font-extrabold tracking-wide text-white shadow-sm ring-2 ring-rose-200 hover:bg-rose-700 active:scale-[0.98] transition"

@@ -24,7 +24,9 @@ export const PreFlightOverrideModal: React.FC = () => {
   const confirmPreFlightOverrideAndProceed = useSwarmStore(
     (s) => s.confirmPreFlightOverrideAndProceed
   );
-  const setPreFlightOpen = useSwarmStore((s) => s.setPreFlightOpen);
+  const openPreFlightToFirstFailure = useSwarmStore(
+    (s) => s.openPreFlightToFirstFailure
+  );
 
   const [riskAccepted, setRiskAccepted] = useState(false);
   const returnBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -54,7 +56,7 @@ export const PreFlightOverrideModal: React.FC = () => {
 
   const handleReturnToPreFlight = () => {
     cancelPreFlightOverride();
-    setPreFlightOpen(true);
+    openPreFlightToFirstFailure();
   };
 
   return (
@@ -148,6 +150,12 @@ export const PreFlightOverrideModal: React.FC = () => {
                   <div className="mt-1 text-[11px] text-[#334155]">
                     {w.reason}
                   </div>
+                  {w.possible_cause && (
+                    <div className="mt-1 rounded border border-amber-200 bg-amber-50/70 px-2 py-1 text-[10px] text-amber-950">
+                      <strong className="font-extrabold">Possible Cause:</strong>{' '}
+                      {w.possible_cause}
+                    </div>
+                  )}
                 </div>
               ))
             )}

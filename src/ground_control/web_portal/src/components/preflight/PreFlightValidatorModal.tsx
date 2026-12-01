@@ -1,36 +1,47 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Camera,
   Check,
   CheckCircle2,
   ClipboardCopy,
   Cpu,
   Download,
   Eye,
+  LineChart,
   Lock,
   Play,
   RotateCcw,
+  Scan,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Wrench,
   X,
   XCircle,
 } from 'lucide-react';
-import { MOCK_SCENARIO_OPTIONS } from '../../config/validatorConfig';
+import { PROFILE_META } from '../../config/profiles';
+import {
+  MOCK_SCENARIO_OPTIONS,
+  PROFILE_CAMERA_DEFAULTS,
+  VALIDATOR_THRESHOLDS,
+} from '../../config/validatorConfig';
 import { buildRosLaunchCommandString } from '../../store/analytics';
 import { useSwarmStore } from '../../store/swarmStore';
+import { evaluateTopBarGateSummary } from '../../store/validatorEngine';
 import type { ProfileId } from '../../types/swarm';
 import type {
   CheckStatus,
   MockValidatorScenario,
   SwarmVerdict,
   ValidatorCheckItem,
+  ValidatorWarningEntry,
+  ValidatorWorkspaceTab,
 } from '../../types/validator';
+import { CameraViewport } from '../camera/CameraPanel';
 import { MotorTestWorkbench } from './MotorTestWorkbench';
 import { PipelineHealthStrip } from './PipelineHealthStrip';
 import { TagVerificationCard } from './TagVerificationCard';
-
-type WorkspaceTab = 'sensors' | 'motors' | 'algo';
 
 function verdictHeaderStyle(verdict: SwarmVerdict): {
   badge: string;
@@ -104,16 +115,79 @@ const CHECK_LABELS: Record<string, string> = {
   rc_neutral: 'RC Neutral Trim',
 };
 
+function formatAspectLabel(aspectRatio: number): string {
+  if (Math.abs(aspectRatio - 4 / 3) < 0.05) return '4:3';
+  if (Math.abs(aspectRatio - 16 / 9) < 0.05) return '16:9';
+  return aspectRatio.toFixed(2);
+}
+
+const ExpandedCheckCard: React.FC<{
+  title: string;
+  item: ValidatorCheckItem;
+}> = ({ title, item }) => {
+  const chip = checkChipStyle(item.status);
+  const imp = item.importance ?? 'REQUIRED';
+  return (
+    <div className={`col-span-2 rounded-xl border p-2.5 text-[11px] ${chip.cls}`}>
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 font-extrabold">
+          {chip.icon}
+          <span>{title}</span>
+          <span
+            className={`rounded px-1.5 py-0.2 font-mono text-[9px] font-extrabold ${
+              imp === 'REQUIRED'
+                ? 'bg-rose-100 text-[#E11D48] border border-rose-200'
+                : 'bg-amber-100 text-amber-800 border border-amber-200'
+            }`}
+          >
+            {imp === 'REQUIRED' ? 'REQ' : 'OPT'}
+          </span>
+        </div>
+        <span className="rounded bg-white/90 px-2 py-0.5 font-mono tabular-nums text-[10px] font-bold text-[#0F172A]">
+          Measured: {String(item.value ?? 'N/A')}{' '}
+          {item.unit && item.unit !== 'fov' && item.unit !== 'ack'
+            ? item.unit
+            : ''}{' '}
+          | Limit: {item.limit}
+        </span>
+      </div>
+      <p className="mt-1.5 text-[11px] leading-snug text-[#1E293B]">
+        {item.reason}
+      </p>
+      {item.possible_cause && (
+        <div className="mt-1.5 rounded-lg border border-amber-200/90 bg-white/80 px-2.5 py-1.5 text-[10px] leading-snug text-[#334155]">
+          <strong className="font-extrabold text-[#0F172A]">
+            Possible Cause:{' '}
+          </strong>
+          <span>{item.possible_cause}</span>
+        </div>
+      )}
+      {item.action && item.action !== 'None' && (
+        <div className="mt-1 text-[10px] font-extrabold text-[#0F172A]">
+          Fix: <span className="text-[#0284C7]">{item.action}</span>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const PreFlightValidatorModal: React.FC = () => {
   const open = useSwarmStore((s) => s.preFlightOpen);
+  const preferredValidatorTab = useSwarmStore((s) => s.preferredValidatorTab);
   const sourceMode = useSwarmStore((s) => s.sourceMode);
   const activeMode = useSwarmStore((s) => s.activeMode);
   const profileId = useSwarmStore((s) => s.topicConfig.profileId);
+  const droneSlots = useSwarmStore((s) => s.topicConfig.drones);
+  const liveDrones = useSwarmStore((s) => s.drones);
   const params = useSwarmStore((s) => s.formationParams);
   const snapshot = useSwarmStore((s) => s.preflightSnapshot);
   const mockScenario = useSwarmStore((s) => s.mockValidatorScenario);
+  const cameraFps = useSwarmStore((s) => s.cameraFps);
 
   const setPreFlightOpen = useSwarmStore((s) => s.setPreFlightOpen);
+  const setLiveGraphsModalOpen = useSwarmStore(
+    (s) => s.setLiveGraphsModalOpen
+  );
   const setActiveMode = useSwarmStore((s) => s.setActiveMode);
   const selectProfilePreset = useSwarmStore((s) => s.selectProfilePreset);
   const updateFormationParams = useSwarmStore((s) => s.updateFormationParams);
@@ -127,14 +201,26 @@ export const PreFlightValidatorModal: React.FC = () => {
   const exportPreFlightCertificateJson = useSwarmStore(
     (s) => s.exportPreFlightCertificateJson
   );
+  const requestGuardedFlightAction = useSwarmStore(
+    (s) => s.requestGuardedFlightAction
+  );
 
-  const [tab, setTab] = useState<WorkspaceTab>('sensors');
+  const [tab, setTab] = useState<ValidatorWorkspaceTab>(preferredValidatorTab);
   const [expandedRowNs, setExpandedRowNs] = useState<string | null>(null);
+  const [forcedHopKey, setForcedHopKey] = useState<string | null>(null);
+  const [preview80Fov, setPreview80Fov] = useState(true);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setTab(preferredValidatorTab);
+    }
+  }, [open, preferredValidatorTab]);
 
   if (!open) return null;
 
   const vMeta = verdictHeaderStyle(snapshot.swarm_verdict);
+  const gateSummary = evaluateTopBarGateSummary(snapshot, profileId);
   const droneEntries = Object.values(snapshot.drones);
   const activeCount = snapshot.active_drone_ids.length;
   const useCompactTable = droneEntries.length > 4;
@@ -177,12 +263,208 @@ export const PreFlightValidatorModal: React.FC = () => {
     </label>
   );
 
-  // Compact 2D Top-Down SVG coordinates (scale 1m -> 44px inside 220x160 viewport)
-  const svgScale = 36;
-  const gfW = Math.min(100, params.geofenceHalfX * svgScale);
-  const gfH = Math.min(72, params.geofenceHalfY * svgScale);
-  const fovW = Math.min(105, algoMetrics.fov_half_x_m * svgScale);
-  const fovH = Math.min(75, algoMetrics.fov_half_y_m * svgScale);
+  // Per-tab status badge computation
+  const activeIds = snapshot.active_drone_ids.filter(
+    (ns) => !snapshot.drones[ns]?.evicted
+  );
+  const sensorCheckItems: ValidatorCheckItem[] = [
+    ...Object.values(snapshot.pipeline_health?.hops ?? {}).map((h) => h.check),
+    ...Object.values(snapshot.camera_checks ?? {}),
+    snapshot.swarm_checks.floor_spacing,
+    snapshot.swarm_checks.battery_spread,
+    ...activeIds.flatMap((ns) =>
+      Object.values(snapshot.drones[ns]?.checks ?? {})
+    ),
+    snapshot.operator_checks.tags_mounted,
+    snapshot.operator_checks.tag_size_verified,
+    snapshot.operator_checks.tag_nose_orientation,
+    snapshot.operator_checks.arena_clear,
+  ];
+  const sensorReqIssues = sensorCheckItems.filter(
+    (c) =>
+      c.status !== 'NOMINAL' &&
+      c.status !== 'N/A' &&
+      (c.importance ?? 'REQUIRED') === 'REQUIRED'
+  ).length;
+  const sensorOptIssues = sensorCheckItems.filter(
+    (c) =>
+      c.status !== 'NOMINAL' &&
+      c.status !== 'N/A' &&
+      c.importance === 'OPTIONAL'
+  ).length;
+  const sensorBadge =
+    sensorReqIssues > 0
+      ? {
+          cls: 'bg-[#E11D48] text-white',
+          label: `CRIT (${sensorReqIssues})`,
+        }
+      : sensorOptIssues > 0
+        ? {
+            cls: 'bg-amber-500 text-white',
+            label: `OPT (${sensorOptIssues})`,
+          }
+        : { cls: 'bg-emerald-600 text-white', label: 'OK' };
+
+  const motorStatuses = activeIds.map(
+    (ns) =>
+      snapshot.drones[ns]?.motor_clearance ??
+      snapshot.operator_state.motor_clearances[ns] ??
+      'PENDING'
+  );
+  const anyMotorFail = motorStatuses.some((s) => s === 'FAIL');
+  const allMotorPass =
+    activeIds.length > 0 && motorStatuses.every((s) => s === 'PASS');
+  const motorBadge = anyMotorFail
+    ? { cls: 'bg-[#E11D48] text-white', label: 'FAIL' }
+    : allMotorPass
+      ? { cls: 'bg-emerald-600 text-white', label: 'PASS' }
+      : { cls: 'bg-[#E11D48] text-white', label: 'PENDING' };
+
+  const algoChecksArr = Object.values(algo.checks);
+  const algoReqIssues = algoChecksArr.filter(
+    (c) =>
+      c.status !== 'NOMINAL' &&
+      c.status !== 'N/A' &&
+      (c.importance ?? 'REQUIRED') === 'REQUIRED'
+  ).length;
+  const algoOptIssues = algoChecksArr.filter(
+    (c) =>
+      c.status !== 'NOMINAL' &&
+      c.status !== 'N/A' &&
+      c.importance === 'OPTIONAL'
+  ).length;
+  const algoBadge =
+    algoReqIssues > 0
+      ? { cls: 'bg-[#E11D48] text-white', label: `CRIT (${algoReqIssues})` }
+      : algoOptIssues > 0
+        ? { cls: 'bg-amber-500 text-white', label: `OPT (${algoOptIssues})` }
+        : { cls: 'bg-emerald-600 text-white', label: 'OK' };
+
+  const handleWarningClick = (w: ValidatorWarningEntry) => {
+    const hopKeys = Object.keys(snapshot.pipeline_health?.hops ?? {});
+    if (w.scope.startsWith('pipeline:')) {
+      const hk = w.scope.slice('pipeline:'.length);
+      setTab('sensors');
+      setForcedHopKey(hk);
+      return;
+    }
+    if (hopKeys.includes(w.check_id)) {
+      setTab('sensors');
+      setForcedHopKey(w.check_id);
+      return;
+    }
+    if (w.check_id === 'motors_verified' || w.check_id === 'motor_clearance') {
+      setTab('motors');
+      return;
+    }
+    if (w.scope === 'algo') {
+      setTab('algo');
+      return;
+    }
+    setTab('sensors');
+  };
+
+  // 1-Click Corrective Action for Fit Crest to FOV
+  const handleFitCrestToFov = () => {
+    const marginGuard = 0.03;
+    const minSpan = Math.max(
+      0.2,
+      Math.min(algoMetrics.fov_half_x_m, algoMetrics.fov_half_y_m) - marginGuard
+    );
+    if (activeMode === 'circle_wave') {
+      if (minSpan >= algoMetrics.recommended_min_radius_m) {
+        updateFormationParams({
+          circleRadius: Number(minSpan.toFixed(2)),
+        });
+      } else {
+        const aspect = Math.max(0.5, params.cameraAspectRatio ?? 4 / 3);
+        const tanH = Math.tan((params.cameraHfovDeg * 0.5 * Math.PI) / 180);
+        const tanV = tanH / aspect;
+        const needClearance =
+          (algoMetrics.recommended_min_radius_m +
+            VALIDATOR_THRESHOLDS.fovMarginM +
+            marginGuard) /
+          Math.max(1e-3, Math.min(tanH, tanV));
+        const maxZCrest = params.ceilingHeight - needClearance;
+        const maxAmp = Math.max(0, maxZCrest - params.zBase);
+        updateFormationParams({
+          circleRadius: Number(algoMetrics.recommended_min_radius_m.toFixed(2)),
+          amplitude: Number(Math.min(params.amplitude, maxAmp).toFixed(2)),
+        });
+      }
+    } else {
+      const spanLimit =
+        params.lineAxis === 'Y'
+          ? algoMetrics.fov_half_y_m
+          : algoMetrics.fov_half_x_m;
+      const safeHalf = Math.max(0.2, spanLimit - marginGuard);
+      const maxSpacing =
+        params.numDrones > 1
+          ? Math.max(0.2, (2 * safeHalf) / (params.numDrones - 1))
+          : params.lineSpacing;
+      updateFormationParams({
+        lineSpacing: Number(maxSpacing.toFixed(2)),
+      });
+    }
+  };
+
+  // Isotropic 1:1 Meter-to-Pixel Top-Down (X-Y) & Side-Elevation (X-Z) geometry
+  const plotW = 240;
+  const plotH = 190;
+  const formationHalfSpan =
+    activeMode === 'circle_wave'
+      ? params.circleRadius
+      : Math.max(0, ((params.numDrones - 1) * params.lineSpacing) * 0.5);
+  const maxExtentXY =
+    Math.max(
+      params.geofenceHalfX,
+      params.geofenceHalfY,
+      algoMetrics.fov_half_x_m,
+      algoMetrics.fov_half_y_m,
+      formationHalfSpan,
+      1.2
+    ) * 1.15;
+  const pxPerMeterXY = Math.min(
+    (plotW - 20) / (2 * maxExtentXY),
+    (plotH - 20) / (2 * maxExtentXY)
+  );
+  const cxXY = plotW * 0.5;
+  const cyXY = plotH * 0.5;
+  const gfHalfPxX = params.geofenceHalfX * pxPerMeterXY;
+  const gfHalfPxY = params.geofenceHalfY * pxPerMeterXY;
+  const fovHalfPxX = algoMetrics.fov_half_x_m * pxPerMeterXY;
+  const fovHalfPxY = algoMetrics.fov_half_y_m * pxPerMeterXY;
+
+  // Side-Elevation (X-Z) isotropic mapping
+  const floorFootprintHalfX =
+    params.ceilingHeight *
+    Math.tan((params.cameraHfovDeg * 0.5 * Math.PI) / 180);
+  const maxExtentXZ_X =
+    Math.max(
+      params.geofenceHalfX,
+      floorFootprintHalfX,
+      formationHalfSpan,
+      1.2
+    ) * 1.15;
+  const maxHeightZ = Math.max(params.ceilingHeight + 0.25, params.geofenceMaxZ + 0.3, 3.2);
+  const pxPerMeterXZ = Math.min(
+    (plotW - 24) / (2 * maxExtentXZ_X),
+    (plotH - 26) / maxHeightZ
+  );
+  const cxXZ = plotW * 0.5;
+  const floorY_XZ = plotH - 14;
+  const zToY = (z: number) => floorY_XZ - z * pxPerMeterXZ;
+  const zMin = Math.max(0, params.zBase - Math.abs(params.amplitude));
+  const zMax = params.zBase + Math.abs(params.amplitude);
+
+  const lockedTagCount = activeIds.filter((ns) => {
+    const d = snapshot.drones[ns];
+    return d && d.checks.comms_heartbeat.status === 'NOMINAL';
+  }).length;
+
+  const profilePresetIds = (Object.keys(PROFILE_META) as ProfileId[]).filter(
+    (pid) => pid !== 'custom'
+  );
 
   return (
     <div
@@ -191,7 +473,10 @@ export const PreFlightValidatorModal: React.FC = () => {
       aria-modal="true"
       aria-label="Pre-Flight Hardware, Pipeline & Formation Validator"
     >
-      <div className="flex max-h-[93vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-2xl border border-[#D6E6F7] bg-[#F4F9FF] shadow-2xl">
+      <div
+        data-tour="preflight-modal"
+        className="flex max-h-[94vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-2xl border border-[#D6E6F7] bg-[#F4F9FF] shadow-2xl"
+      >
         {/* Top Verdict & Controls Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D6E6F7] bg-white px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -244,25 +529,34 @@ export const PreFlightValidatorModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Right Header Controls: Profile, Mock Scenario, Reset, Export, Close */}
+          {/* Right Header Controls: Profile, Mock Scenario, Reset, Live Graphs, Export, Close */}
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* Profile Selector */}
             <select
               aria-label="Validator Hardware Profile"
-              value={profileId === 'custom' ? 'sim_circular_x3' : profileId}
-              onChange={(e) =>
-                selectProfilePreset(
-                  e.target.value as Exclude<ProfileId, 'custom'>
-                )
-              }
+              value={profileId}
+              onChange={(e) => {
+                const val = e.target.value as ProfileId;
+                if (val !== 'custom') {
+                  selectProfilePreset(val);
+                }
+              }}
               className="rounded-lg border border-[#D6E6F7] bg-[#F8FBFF] px-2.5 py-1.5 text-[11px] font-bold text-[#0F172A] focus:border-[#0284C7] focus:outline-none"
             >
-              <option value="sim_circular_x3">Profile: Sim Gazebo X3 (4:3)</option>
-              <option value="hardware_pluto">Profile: Hardware Pluto 1.2 (16:9)</option>
-              <option value="sim_aruco_line">Profile: Sim Overhead ArUco</option>
+              {profilePresetIds.map((pid) => {
+                const ar = PROFILE_CAMERA_DEFAULTS[pid].aspectRatio;
+                return (
+                  <option key={pid} value={pid}>
+                    Profile: {PROFILE_META[pid].name} ({formatAspectLabel(ar)})
+                  </option>
+                );
+              })}
+              {profileId === 'custom' && (
+                <option value="custom" disabled>
+                  Profile: {PROFILE_META.custom.name}
+                </option>
+              )}
             </select>
 
-            {/* Mock Scenario Picker (visible in Mock Mode) */}
             {sourceMode === 'mock' && (
               <select
                 aria-label="Mock Pre-Flight Scenario"
@@ -294,6 +588,16 @@ export const PreFlightValidatorModal: React.FC = () => {
 
             <button
               type="button"
+              onClick={() => setLiveGraphsModalOpen(true)}
+              className="flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#0F172A] hover:bg-[#F1F6FC] transition"
+              title="Open Continuous Real-Time Telemetry Line Graphs"
+            >
+              <LineChart className="h-3.5 w-3.5 text-[#0284C7]" />
+              <span>Live Graphs</span>
+            </button>
+
+            <button
+              type="button"
               onClick={exportPreFlightCertificateJson}
               className="flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#0F172A] hover:bg-[#F1F6FC] transition"
               title="Download timestamped JSON Pre-Flight Readiness Certificate"
@@ -314,14 +618,21 @@ export const PreFlightValidatorModal: React.FC = () => {
         </div>
 
         {/* Pinned 4-Layer ROS 2 Pipeline Health Strip */}
-        <PipelineHealthStrip pipeline={snapshot.pipeline_health} />
+        <PipelineHealthStrip
+          pipeline={snapshot.pipeline_health}
+          forcedHopKey={forcedHopKey}
+          onSelectHop={() => setForcedHopKey(null)}
+        />
 
         {/* Main 2-Column Workspace (~66% Left Tabbed | ~34% Right Pinned) */}
         <div className="grid flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 lg:grid-cols-12">
           {/* LEFT COLUMN: Tabbed Sensors / Motor Workbench / Algo Dry-Run */}
           <div className="flex flex-col gap-3 lg:col-span-8">
             {/* Workspace Tab Switcher */}
-            <div className="inline-flex rounded-xl border border-[#D6E6F7] bg-white p-1 shadow-2xs">
+            <div
+              data-tour="preflight-tabs"
+              className="inline-flex rounded-xl border border-[#D6E6F7] bg-white p-1 shadow-2xs"
+            >
               <button
                 type="button"
                 onClick={() => setTab('sensors')}
@@ -333,6 +644,11 @@ export const PreFlightValidatorModal: React.FC = () => {
               >
                 <Cpu className="h-3.5 w-3.5" />
                 <span>1. Sensors, Surface &amp; Spacing</span>
+                <span
+                  className={`rounded px-1.5 py-0.2 font-mono text-[9px] font-extrabold ${sensorBadge.cls}`}
+                >
+                  {sensorBadge.label}
+                </span>
               </button>
               <button
                 type="button"
@@ -344,7 +660,12 @@ export const PreFlightValidatorModal: React.FC = () => {
                 }`}
               >
                 <Wrench className="h-3.5 w-3.5" />
-                <span>2. Motor Test Workbench (M5–M8)</span>
+                <span>2. Motor Test Workbench</span>
+                <span
+                  className={`rounded px-1.5 py-0.2 font-mono text-[9px] font-extrabold ${motorBadge.cls}`}
+                >
+                  {motorBadge.label}
+                </span>
               </button>
               <button
                 type="button"
@@ -357,6 +678,11 @@ export const PreFlightValidatorModal: React.FC = () => {
               >
                 <Eye className="h-3.5 w-3.5" />
                 <span>3. Algo &amp; 2D FOV Dry-Run</span>
+                <span
+                  className={`rounded px-1.5 py-0.2 font-mono text-[9px] font-extrabold ${algoBadge.cls}`}
+                >
+                  {algoBadge.label}
+                </span>
               </button>
             </div>
 
@@ -380,6 +706,7 @@ export const PreFlightValidatorModal: React.FC = () => {
                     },
                   ].map((card) => {
                     const st = checkChipStyle(card.item.status);
+                    const imp = card.item.importance ?? 'REQUIRED';
                     return (
                       <div
                         key={card.title}
@@ -389,6 +716,9 @@ export const PreFlightValidatorModal: React.FC = () => {
                           <div className="flex items-center gap-1.5 text-xs font-extrabold">
                             {st.icon}
                             <span>{card.title}</span>
+                            <span className="rounded bg-white/80 px-1 py-0.2 font-mono text-[8px] font-extrabold text-[#475569]">
+                              {imp === 'REQUIRED' ? 'REQ' : 'OPT'}
+                            </span>
                           </div>
                           <span className="rounded bg-white/85 px-1.5 py-0.2 font-mono tabular-nums text-[10px] font-extrabold">
                             {String(card.item.value ?? 'N/A')} {card.item.unit}
@@ -397,6 +727,12 @@ export const PreFlightValidatorModal: React.FC = () => {
                         <p className="mt-1 text-[10px] leading-snug opacity-90">
                           {card.item.reason}
                         </p>
+                        {card.item.possible_cause && (
+                          <div className="mt-1.5 rounded border border-amber-200 bg-white/80 px-2 py-1 text-[10px] text-[#334155]">
+                            <strong>Possible Cause:</strong>{' '}
+                            {card.item.possible_cause}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -405,84 +741,162 @@ export const PreFlightValidatorModal: React.FC = () => {
                 {/* Per-Drone Fleet Cards (N <= 4) OR Compact Expandable Table (N = 5..10) */}
                 {!useCompactTable ? (
                   <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-                    {droneEntries.map((d) => (
-                      <div
-                        key={d.drone_id}
-                        className={`rounded-xl border bg-white p-3 shadow-2xs ${
-                          d.verdict === 'NO_GO'
-                            ? 'border-rose-300'
-                            : d.verdict === 'FLIGHT_READY'
-                              ? 'border-emerald-200'
-                              : 'border-[#D6E6F7]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between border-b border-[#E8F1FB] pb-2">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-xs font-extrabold text-[#0F172A]">
-                              {d.drone_id}
-                            </span>
-                            {d.evicted && (
-                              <span className="rounded bg-slate-200 px-1.5 py-0.2 font-mono text-[9px] font-bold text-slate-700">
-                                EVICTED (MASKED)
-                              </span>
-                            )}
-                            {d.yaw_offset_deg !== null && (
-                              <span className="rounded bg-[#F1F6FC] px-1.5 py-0.2 font-mono tabular-nums text-[10px] font-semibold text-[#0284C7]">
-                                ψ_off: {d.yaw_offset_deg >= 0 ? '+' : ''}
-                                {d.yaw_offset_deg.toFixed(1)}°
-                              </span>
-                            )}
-                          </div>
-                          <span
-                            className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-extrabold ${
-                              d.verdict === 'FLIGHT_READY'
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : d.verdict === 'NO_GO'
-                                  ? 'bg-rose-50 text-[#E11D48]'
-                                  : 'bg-amber-50 text-amber-800'
-                            }`}
-                          >
-                            {d.verdict}
-                          </span>
-                        </div>
+                    {droneEntries.map((d) => {
+                      const slotMeta = droneSlots.find(
+                        (s) => s.namespace === d.drone_id
+                      );
+                      const liveMeta = liveDrones.find(
+                        (ld) => ld.namespace === d.drone_id
+                      );
+                      const linkDisplay =
+                        liveMeta?.locHz !== null && liveMeta?.locHz !== undefined
+                          ? `${liveMeta.locHz.toFixed(0)} Hz`
+                          : `${String(d.checks.comms_heartbeat.value ?? 'N/A')} ${d.checks.comms_heartbeat.unit}`;
 
-                        <div className="mt-2 grid grid-cols-2 gap-1.5">
-                          {(
-                            Object.entries(d.checks) as [
-                              string,
-                              ValidatorCheckItem,
-                            ][]
-                          ).map(([ckey, cval]) => {
-                            const chip = checkChipStyle(cval.status);
-                            return (
-                              <div
-                                key={ckey}
-                                className={`rounded-lg border px-2 py-1.5 text-[10px] ${chip.cls}`}
-                                title={cval.reason}
+                      return (
+                        <div
+                          key={d.drone_id}
+                          className={`rounded-xl border bg-white p-3 shadow-2xs ${
+                            d.verdict === 'NO_GO'
+                              ? 'border-rose-300'
+                              : d.verdict === 'FLIGHT_READY'
+                                ? 'border-emerald-200'
+                                : 'border-[#D6E6F7]'
+                          }`}
+                        >
+                          {/* Per-Drone Summary Header */}
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#E8F1FB] pb-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {slotMeta && (
+                                <span
+                                  className="h-2.5 w-2.5 rounded-full"
+                                  style={{ backgroundColor: slotMeta.color }}
+                                />
+                              )}
+                              <span className="font-mono text-xs font-extrabold text-[#0F172A]">
+                                {d.drone_id}
+                              </span>
+                              {slotMeta && (
+                                <span className="rounded bg-[#F1F6FC] px-1.5 py-0.2 font-mono text-[10px] font-bold text-[#475569]">
+                                  Tag #{slotMeta.arucoId}
+                                </span>
+                              )}
+                              {d.evicted && (
+                                <span className="rounded bg-slate-200 px-1.5 py-0.2 font-mono text-[9px] font-bold text-slate-700">
+                                  EVICTED
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`rounded px-1.5 py-0.2 font-mono text-[9px] font-extrabold ${
+                                  d.motor_clearance === 'PASS'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : d.motor_clearance === 'FAIL'
+                                      ? 'bg-rose-100 text-[#E11D48]'
+                                      : 'bg-amber-100 text-amber-800'
+                                }`}
                               >
-                                <div className="flex items-center justify-between gap-1 font-bold">
-                                  <span className="truncate">
-                                    {CHECK_LABELS[ckey] ?? ckey}
-                                  </span>
-                                  <span className="font-mono tabular-nums">
-                                    {String(cval.value ?? '--')}{' '}
-                                    {cval.unit !== 'fov' ? cval.unit : ''}
-                                  </span>
+                                Motor: {d.motor_clearance}
+                              </span>
+                              <span
+                                className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-extrabold ${
+                                  d.verdict === 'FLIGHT_READY'
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : d.verdict === 'NO_GO'
+                                      ? 'bg-rose-50 text-[#E11D48]'
+                                      : 'bg-amber-50 text-amber-800'
+                                }`}
+                              >
+                                {d.verdict}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Compact Numeric Telemetry Subheader */}
+                          <div className="mt-1.5 grid grid-cols-4 gap-1 rounded-lg bg-[#F8FBFF] px-2 py-1 font-mono tabular-nums text-[9px] text-[#475569]">
+                            <div>
+                              Tilt:{' '}
+                              <strong className="text-[#0F172A]">
+                                {d.checks.imu_level.value !== null
+                                  ? `${d.checks.imu_level.value}°`
+                                  : 'N/A'}
+                              </strong>
+                            </div>
+                            <div>
+                              Bat:{' '}
+                              <strong className="text-[#0F172A]">
+                                {d.checks.battery_1s.value !== null &&
+                                d.checks.battery_1s.value !== 'N/A'
+                                  ? `${d.checks.battery_1s.value}V`
+                                  : 'N/A'}
+                              </strong>
+                            </div>
+                            <div>
+                              Link:{' '}
+                              <strong className="text-[#0F172A]">
+                                {linkDisplay}
+                              </strong>
+                            </div>
+                            <div>
+                              Yaw:{' '}
+                              <strong className="text-[#0284C7]">
+                                {d.yaw_offset_deg !== null
+                                  ? `${d.yaw_offset_deg >= 0 ? '+' : ''}${d.yaw_offset_deg.toFixed(1)}°`
+                                  : 'N/A'}
+                              </strong>
+                            </div>
+                          </div>
+
+                          {/* Checks: NOMINAL/N/A compact chips; non-nominal auto-expanded untruncated */}
+                          <div className="mt-2 grid grid-cols-2 gap-1.5">
+                            {(
+                              Object.entries(d.checks) as [
+                                string,
+                                ValidatorCheckItem,
+                              ][]
+                            ).map(([ckey, cval]) => {
+                              const label = CHECK_LABELS[ckey] ?? ckey;
+                              if (
+                                cval.status !== 'NOMINAL' &&
+                                cval.status !== 'N/A'
+                              ) {
+                                return (
+                                  <ExpandedCheckCard
+                                    key={ckey}
+                                    title={label}
+                                    item={cval}
+                                  />
+                                );
+                              }
+                              const chip = checkChipStyle(cval.status);
+                              const imp = cval.importance ?? 'REQUIRED';
+                              return (
+                                <div
+                                  key={ckey}
+                                  className={`rounded-lg border px-2 py-1.5 text-[10px] ${chip.cls}`}
+                                  title={cval.reason}
+                                >
+                                  <div className="flex items-center justify-between gap-1 font-bold">
+                                    <span className="flex items-center gap-1">
+                                      <span>{label}</span>
+                                      <span className="rounded bg-white/80 px-1 text-[8px] font-extrabold text-[#475569]">
+                                        {imp === 'REQUIRED' ? 'REQ' : 'OPT'}
+                                      </span>
+                                    </span>
+                                    <span className="font-mono tabular-nums">
+                                      {String(cval.value ?? '--')}{' '}
+                                      {cval.unit !== 'fov' ? cval.unit : ''}
+                                    </span>
+                                  </div>
                                 </div>
-                                {cval.status !== 'NOMINAL' &&
-                                  cval.status !== 'N/A' && (
-                                    <div className="mt-0.5 truncate text-[9px] font-semibold">
-                                      {cval.action !== 'None'
-                                        ? cval.action
-                                        : cval.reason}
-                                    </div>
-                                  )}
-                              </div>
-                            );
-                          })}
+                              );
+                            })}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="overflow-hidden rounded-xl border border-[#D6E6F7] bg-white shadow-2xs">
@@ -548,28 +962,37 @@ export const PreFlightValidatorModal: React.FC = () => {
                               {isExp && (
                                 <tr className="bg-[#F8FBFF]">
                                   <td colSpan={7} className="p-3 font-sans">
-                                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                                    <div className="grid grid-cols-2 gap-2">
                                       {(
                                         Object.entries(d.checks) as [
                                           string,
                                           ValidatorCheckItem,
                                         ][]
-                                      ).map(([ckey, cval]) => (
-                                        <div
-                                          key={ckey}
-                                          className={`rounded-lg border p-2 text-[10px] ${
-                                            checkChipStyle(cval.status).cls
-                                          }`}
-                                        >
-                                          <div className="font-bold">
-                                            {CHECK_LABELS[ckey] ?? ckey}:{' '}
-                                            {String(cval.value)} {cval.unit}
+                                      ).map(([ckey, cval]) =>
+                                        cval.status !== 'NOMINAL' &&
+                                        cval.status !== 'N/A' ? (
+                                          <ExpandedCheckCard
+                                            key={ckey}
+                                            title={CHECK_LABELS[ckey] ?? ckey}
+                                            item={cval}
+                                          />
+                                        ) : (
+                                          <div
+                                            key={ckey}
+                                            className={`rounded-lg border p-2 text-[10px] ${
+                                              checkChipStyle(cval.status).cls
+                                            }`}
+                                          >
+                                            <div className="font-bold">
+                                              {CHECK_LABELS[ckey] ?? ckey}:{' '}
+                                              {String(cval.value)} {cval.unit}
+                                            </div>
+                                            <div className="mt-0.5">
+                                              {cval.reason}
+                                            </div>
                                           </div>
-                                          <div className="mt-0.5">
-                                            {cval.reason}
-                                          </div>
-                                        </div>
-                                      ))}
+                                        )
+                                      )}
                                     </div>
                                   </td>
                                 </tr>
@@ -584,17 +1007,17 @@ export const PreFlightValidatorModal: React.FC = () => {
               </div>
             )}
 
-            {/* TAB 2: PRIMUS V5 MOTOR TEST WORKBENCH */}
+            {/* TAB 2: MOTOR TEST WORKBENCH */}
             {tab === 'motors' && (
               <div className="rounded-xl border border-[#D6E6F7] bg-white p-3.5 shadow-2xs">
                 <MotorTestWorkbench snapshot={snapshot} />
               </div>
             )}
 
-            {/* TAB 3: UPGRADED ALGO & 2D RECTANGULAR FOV DRY-RUN */}
+            {/* TAB 3: UPGRADED ALGO & ISOTROPIC 2D RECTANGULAR FOV DRY-RUN */}
             {tab === 'algo' && (
               <div className="space-y-3 rounded-xl border border-[#D6E6F7] bg-white p-3.5 shadow-2xs">
-                {/* Mode Toggle + Quick Fleet Presets */}
+                {/* Mode Toggle + Aspect Ratio + 1-Click Corrective Actions */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="inline-flex rounded-lg border border-[#D6E6F7] bg-[#F1F6FC] p-0.5">
                     <button
@@ -621,7 +1044,7 @@ export const PreFlightValidatorModal: React.FC = () => {
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-[11px] font-bold text-[#475569]">
                       Aspect Ratio:
                     </span>
@@ -649,154 +1072,212 @@ export const PreFlightValidatorModal: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Parameter Grid + 2D Rectangular Frustum Preview */}
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:col-span-7">
-                    {numField(
-                      'Drone Count N (1–10)',
-                      params.numDrones,
-                      (v) =>
+                {/* 1-Click Corrective Fix Buttons */}
+                <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-sky-200 bg-[#F0F7FF] px-2.5 py-1.5 text-[11px]">
+                  <span className="flex items-center gap-1 font-extrabold text-[#0284C7]">
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Quick Fixes:
+                  </span>
+                  {activeMode === 'circle_wave' ? (
+                    <button
+                      type="button"
+                      onClick={() =>
                         updateFormationParams({
-                          numDrones: Math.max(1, Math.min(10, Math.round(v))),
-                        }),
-                      1,
-                      1,
-                      10
-                    )}
-                    {activeMode === 'circle_wave'
-                      ? numField(
-                          `Orbit Radius R (min ${algoMetrics.recommended_min_radius_m.toFixed(2)}m)`,
-                          params.circleRadius,
-                          (v) =>
-                            updateFormationParams({
-                              circleRadius: Math.max(0.2, v),
-                            }),
-                          0.05,
-                          0.2,
-                          3.0
-                        )
-                      : numField(
-                          `Line Spacing d (min ${algoMetrics.recommended_min_spacing_m.toFixed(2)}m)`,
-                          params.lineSpacing,
-                          (v) =>
-                            updateFormationParams({
-                              lineSpacing: Math.max(0.2, v),
-                            }),
-                          0.05,
-                          0.2,
-                          2.5
-                        )}
-                    {activeMode === 'circle_wave' ? (
-                      numField(
-                        'Orbit Period T_rot (s)',
-                        params.tRot,
-                        (v) => updateFormationParams({ tRot: Math.max(2.0, v) }),
-                        0.5,
-                        2.0,
-                        60
-                      )
-                    ) : (
-                      <label className="flex flex-col gap-0.5">
-                        <span className="text-[10px] font-bold text-[#475569]">
-                          Line Axis
-                        </span>
-                        <select
-                          value={params.lineAxis}
-                          onChange={(e) =>
-                            updateFormationParams({
-                              lineAxis: e.target.value as 'X' | 'Y',
-                            })
-                          }
-                          className="rounded-lg border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-1 font-mono text-xs font-semibold text-[#0F172A]"
-                        >
-                          <option value="X">X-Axis (0°)</option>
-                          <option value="Y">Y-Axis (90°)</option>
-                        </select>
-                      </label>
-                    )}
-                    {numField(
-                      'Base Alt z_base (m)',
-                      params.zBase,
-                      (v) => updateFormationParams({ zBase: v }),
-                      0.05,
-                      0.3,
-                      2.6
-                    )}
-                    {numField(
-                      `Wave Amp A (max ${algoMetrics.recommended_max_amplitude_m.toFixed(2)}m)`,
-                      params.amplitude,
-                      (v) => updateFormationParams({ amplitude: Math.max(0, v) }),
-                      0.02,
-                      0,
-                      1.2
-                    )}
-                    {numField(
-                      'Wave Period T_wave (s)',
-                      params.tWave,
-                      (v) => updateFormationParams({ tWave: Math.max(1.0, v) }),
-                      0.5,
-                      1.0,
-                      30
-                    )}
-                    {numField(
-                      'Safe Dist d_safe (m)',
-                      params.dSafe,
-                      (v) => updateFormationParams({ dSafe: Math.max(0.15, v) }),
-                      0.05,
-                      0.15,
-                      1.5
-                    )}
-                    {numField(
-                      'Ceiling Cam Z (m)',
-                      params.ceilingHeight,
-                      (v) =>
+                          circleRadius: algoMetrics.recommended_min_radius_m,
+                        })
+                      }
+                      className="rounded-md border border-[#CBE0F5] bg-white px-2.5 py-1 font-mono text-[10px] font-extrabold text-[#0F172A] hover:bg-sky-100 transition"
+                    >
+                      Use R_min ({algoMetrics.recommended_min_radius_m.toFixed(2)} m)
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
                         updateFormationParams({
-                          ceilingHeight: Math.max(1.5, v),
-                        }),
-                      0.05,
-                      1.5,
-                      6.0
-                    )}
-                    {numField(
-                      'Camera HFOV (deg)',
-                      params.cameraHfovDeg,
-                      (v) =>
-                        updateFormationParams({
-                          cameraHfovDeg: Math.max(40, Math.min(120, v)),
-                        }),
-                      1,
-                      40,
-                      120
-                    )}
-                  </div>
+                          lineSpacing: algoMetrics.recommended_min_spacing_m,
+                        })
+                      }
+                      className="rounded-md border border-[#CBE0F5] bg-white px-2.5 py-1 font-mono text-[10px] font-extrabold text-[#0F172A] hover:bg-sky-100 transition"
+                    >
+                      Use d_min ({algoMetrics.recommended_min_spacing_m.toFixed(2)} m)
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateFormationParams({
+                        amplitude: algoMetrics.recommended_max_amplitude_m,
+                      })
+                    }
+                    className="rounded-md border border-[#CBE0F5] bg-white px-2.5 py-1 font-mono text-[10px] font-extrabold text-[#0F172A] hover:bg-sky-100 transition"
+                  >
+                    Use A_max ({algoMetrics.recommended_max_amplitude_m.toFixed(2)} m)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleFitCrestToFov}
+                    className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 font-mono text-[10px] font-extrabold text-emerald-800 hover:bg-emerald-100 transition"
+                  >
+                    Fit Crest to FOV
+                  </button>
+                </div>
 
-                  {/* Compact 2D Rectangular Crest FOV vs Geofence SVG Preview */}
-                  <div className="flex flex-col items-center justify-center rounded-xl border border-[#E2EDF8] bg-[#F6FBFF] p-2.5 md:col-span-5">
-                    <div className="mb-1 font-mono text-[10px] font-bold text-[#0F172A]">
-                      2D Crest FOV (±{algoMetrics.fov_half_x_m.toFixed(2)}×
-                      {algoMetrics.fov_half_y_m.toFixed(2)}m, VFOV{' '}
-                      {algoMetrics.vfov_deg.toFixed(1)}°)
+                {/* Parameter Inputs */}
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5">
+                  {numField(
+                    'Drone Count N (1–10)',
+                    params.numDrones,
+                    (v) =>
+                      updateFormationParams({
+                        numDrones: Math.max(1, Math.min(10, Math.round(v))),
+                      }),
+                    1,
+                    1,
+                    10
+                  )}
+                  {activeMode === 'circle_wave'
+                    ? numField(
+                        `Orbit Radius R (min ${algoMetrics.recommended_min_radius_m.toFixed(2)}m)`,
+                        params.circleRadius,
+                        (v) =>
+                          updateFormationParams({
+                            circleRadius: Math.max(0.2, v),
+                          }),
+                        0.05,
+                        0.2,
+                        3.0
+                      )
+                    : numField(
+                        `Line Spacing d (min ${algoMetrics.recommended_min_spacing_m.toFixed(2)}m)`,
+                        params.lineSpacing,
+                        (v) =>
+                          updateFormationParams({
+                            lineSpacing: Math.max(0.2, v),
+                          }),
+                        0.05,
+                        0.2,
+                        2.5
+                      )}
+                  {activeMode === 'circle_wave' ? (
+                    numField(
+                      'Orbit Period T_rot (s)',
+                      params.tRot,
+                      (v) => updateFormationParams({ tRot: Math.max(2.0, v) }),
+                      0.5,
+                      2.0,
+                      60
+                    )
+                  ) : (
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-[10px] font-bold text-[#475569]">
+                        Line Axis
+                      </span>
+                      <select
+                        value={params.lineAxis}
+                        onChange={(e) =>
+                          updateFormationParams({
+                            lineAxis: e.target.value as 'X' | 'Y',
+                          })
+                        }
+                        className="rounded-lg border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-1 font-mono text-xs font-semibold text-[#0F172A]"
+                      >
+                        <option value="X">X-Axis (0°)</option>
+                        <option value="Y">Y-Axis (90°)</option>
+                      </select>
+                    </label>
+                  )}
+                  {numField(
+                    'Base Alt z_base (m)',
+                    params.zBase,
+                    (v) => updateFormationParams({ zBase: v }),
+                    0.05,
+                    0.3,
+                    2.6
+                  )}
+                  {numField(
+                    `Wave Amp A (max ${algoMetrics.recommended_max_amplitude_m.toFixed(2)}m)`,
+                    params.amplitude,
+                    (v) => updateFormationParams({ amplitude: Math.max(0, v) }),
+                    0.02,
+                    0,
+                    1.2
+                  )}
+                  {numField(
+                    'Wave Period T_wave (s)',
+                    params.tWave,
+                    (v) => updateFormationParams({ tWave: Math.max(1.0, v) }),
+                    0.5,
+                    1.0,
+                    30
+                  )}
+                  {numField(
+                    'Safe Dist d_safe (m)',
+                    params.dSafe,
+                    (v) => updateFormationParams({ dSafe: Math.max(0.15, v) }),
+                    0.05,
+                    0.15,
+                    1.5
+                  )}
+                  {numField(
+                    'Ceiling Cam Z (m)',
+                    params.ceilingHeight,
+                    (v) =>
+                      updateFormationParams({
+                        ceilingHeight: Math.max(1.5, v),
+                      }),
+                    0.05,
+                    1.5,
+                    6.0
+                  )}
+                  {numField(
+                    'Camera HFOV (deg)',
+                    params.cameraHfovDeg,
+                    (v) =>
+                      updateFormationParams({
+                        cameraHfovDeg: Math.max(40, Math.min(120, v)),
+                      }),
+                    1,
+                    40,
+                    120
+                  )}
+                </div>
+
+                {/* Coordinated Isotropic 1:1 Meter-to-Pixel Top-Down (X-Y) & Side-Elevation (X-Z) Diagrams */}
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {/* Diagram 1: Isotropic Top-Down (X-Y) */}
+                  <div className="flex flex-col items-center rounded-xl border border-[#E2EDF8] bg-[#F6FBFF] p-2.5">
+                    <div className="mb-1 flex w-full items-center justify-between font-mono text-[10px] font-bold text-[#0F172A]">
+                      <span>Top-Down (X-Y) · 1:1 Isotropic</span>
+                      <span className="text-[#0284C7]">
+                        Crest ±{algoMetrics.fov_half_x_m.toFixed(2)}×
+                        {algoMetrics.fov_half_y_m.toFixed(2)}m
+                      </span>
                     </div>
-                    <svg viewBox="0 0 230 165" className="h-36 w-full">
-                      {/* Geofence Box */}
+                    <svg
+                      viewBox={`0 0 ${plotW} ${plotH}`}
+                      className="h-44 w-full"
+                      aria-label="Isotropic top-down X-Y FOV and geofence preview"
+                    >
+                      {/* Geofence */}
                       <rect
-                        x={115 - gfW}
-                        y={82 - gfH}
-                        width={gfW * 2}
-                        height={gfH * 2}
+                        x={cxXY - gfHalfPxX}
+                        y={cyXY - gfHalfPxY}
+                        width={gfHalfPxX * 2}
+                        height={gfHalfPxY * 2}
                         fill="#EFF6FF"
                         stroke="#94A3B8"
                         strokeDasharray="4 3"
                         strokeWidth="1.5"
                       />
-                      {/* 2D Rectangular Camera FOV at Wave Crest */}
+                      {/* Rectangular Camera FOV at Wave Crest */}
                       <rect
-                        x={115 - fovW}
-                        y={82 - fovH}
-                        width={fovW * 2}
-                        height={fovH * 2}
+                        x={cxXY - fovHalfPxX}
+                        y={cyXY - fovHalfPxY}
+                        width={fovHalfPxX * 2}
+                        height={fovHalfPxY * 2}
                         fill="#E0F2FE"
-                        fillOpacity={0.55}
+                        fillOpacity={0.6}
                         stroke={
                           algo.checks.camera_frustum.status === 'CRITICAL'
                             ? '#E11D48'
@@ -804,12 +1285,12 @@ export const PreFlightValidatorModal: React.FC = () => {
                         }
                         strokeWidth="2"
                       />
-                      {/* Formation Footprint */}
+                      {/* True-Scale Formation */}
                       {activeMode === 'circle_wave' ? (
                         <circle
-                          cx={115}
-                          cy={82}
-                          r={Math.min(105, params.circleRadius * svgScale)}
+                          cx={cxXY}
+                          cy={cyXY}
+                          r={Math.max(2, params.circleRadius * pxPerMeterXY)}
                           fill="none"
                           stroke="#2563EB"
                           strokeWidth="2.5"
@@ -818,59 +1299,31 @@ export const PreFlightValidatorModal: React.FC = () => {
                         <line
                           x1={
                             params.lineAxis === 'X'
-                              ? 115 -
-                                Math.max(
-                                  0,
-                                  ((params.numDrones - 1) *
-                                    params.lineSpacing *
-                                    svgScale) /
-                                    2
-                                )
-                              : 115
+                              ? cxXY - formationHalfSpan * pxPerMeterXY
+                              : cxXY
                           }
                           y1={
                             params.lineAxis === 'Y'
-                              ? 82 -
-                                Math.max(
-                                  0,
-                                  ((params.numDrones - 1) *
-                                    params.lineSpacing *
-                                    svgScale) /
-                                    2
-                                )
-                              : 82
+                              ? cyXY - formationHalfSpan * pxPerMeterXY
+                              : cyXY
                           }
                           x2={
                             params.lineAxis === 'X'
-                              ? 115 +
-                                Math.max(
-                                  0,
-                                  ((params.numDrones - 1) *
-                                    params.lineSpacing *
-                                    svgScale) /
-                                    2
-                                )
-                              : 115
+                              ? cxXY + formationHalfSpan * pxPerMeterXY
+                              : cxXY
                           }
                           y2={
                             params.lineAxis === 'Y'
-                              ? 82 +
-                                Math.max(
-                                  0,
-                                  ((params.numDrones - 1) *
-                                    params.lineSpacing *
-                                    svgScale) /
-                                    2
-                                )
-                              : 82
+                              ? cyXY + formationHalfSpan * pxPerMeterXY
+                              : cyXY
                           }
                           stroke="#2563EB"
                           strokeWidth="3"
                         />
                       )}
-                      <circle cx={115} cy={82} r="3" fill="#0F172A" />
+                      <circle cx={cxXY} cy={cyXY} r="3" fill="#0F172A" />
                     </svg>
-                    <div className="flex flex-wrap justify-center gap-1 font-mono text-[9px] text-[#475569]">
+                    <div className="mt-1 flex flex-wrap justify-center gap-1 font-mono text-[9px] text-[#475569]">
                       {algoMetrics.degraded_formations.map((df) => (
                         <span
                           key={df.n_active}
@@ -888,6 +1341,120 @@ export const PreFlightValidatorModal: React.FC = () => {
                       ))}
                     </div>
                   </div>
+
+                  {/* Diagram 2: Isotropic Side-Elevation (X-Z) */}
+                  <div className="flex flex-col items-center rounded-xl border border-[#E2EDF8] bg-[#F6FBFF] p-2.5">
+                    <div className="mb-1 flex w-full items-center justify-between font-mono text-[10px] font-bold text-[#0F172A]">
+                      <span>Side-Elevation (X-Z) · 1:1 Isotropic</span>
+                      <span className="text-[#0284C7]">
+                        Z [{zMin.toFixed(2)}, {zMax.toFixed(2)}]m
+                      </span>
+                    </div>
+                    <svg
+                      viewBox={`0 0 ${plotW} ${plotH}`}
+                      className="h-44 w-full"
+                      aria-label="Isotropic side-elevation X-Z wave envelope and camera frustum"
+                    >
+                      {/* Camera Frustum Cone from Ceiling */}
+                      <polygon
+                        points={`${cxXZ},${zToY(params.ceilingHeight)} ${cxXZ - floorFootprintHalfX * pxPerMeterXZ},${floorY_XZ} ${cxXZ + floorFootprintHalfX * pxPerMeterXZ},${floorY_XZ}`}
+                        fill="#E0F2FE"
+                        fillOpacity={0.5}
+                        stroke="#0284C7"
+                        strokeWidth="1.2"
+                        strokeDasharray="3 3"
+                      />
+                      {/* Shaded Wave Band [z_base - A, z_base + A] */}
+                      <rect
+                        x={cxXZ - formationHalfSpan * pxPerMeterXZ}
+                        y={zToY(zMax)}
+                        width={Math.max(8, formationHalfSpan * 2 * pxPerMeterXZ)}
+                        height={Math.max(2, (zMax - zMin) * pxPerMeterXZ)}
+                        fill="#2563EB"
+                        fillOpacity={0.18}
+                        stroke="#2563EB"
+                        strokeWidth="1.5"
+                      />
+                      {/* z_base centerline */}
+                      <line
+                        x1={16}
+                        y1={zToY(params.zBase)}
+                        x2={plotW - 16}
+                        y2={zToY(params.zBase)}
+                        stroke="#2563EB"
+                        strokeWidth="1"
+                        strokeDasharray="3 3"
+                      />
+                      {/* minFloorZ guard */}
+                      <line
+                        x1={16}
+                        y1={zToY(params.minFloorZ)}
+                        x2={plotW - 16}
+                        y2={zToY(params.minFloorZ)}
+                        stroke="#D97706"
+                        strokeWidth="1.2"
+                        strokeDasharray="4 3"
+                      />
+                      {/* geofenceMaxZ cap */}
+                      <line
+                        x1={16}
+                        y1={zToY(params.geofenceMaxZ)}
+                        x2={plotW - 16}
+                        y2={zToY(params.geofenceMaxZ)}
+                        stroke="#E11D48"
+                        strokeWidth="1.2"
+                        strokeDasharray="4 3"
+                      />
+                      {/* z = 0 floor */}
+                      <line
+                        x1={10}
+                        y1={floorY_XZ}
+                        x2={plotW - 10}
+                        y2={floorY_XZ}
+                        stroke="#475569"
+                        strokeWidth="2"
+                      />
+                      {/* Overhead Camera Marker */}
+                      <circle
+                        cx={cxXZ}
+                        cy={zToY(params.ceilingHeight)}
+                        r="4"
+                        fill="#0284C7"
+                      />
+                      <text
+                        x={cxXZ + 7}
+                        y={zToY(params.ceilingHeight) + 3}
+                        fontSize="8"
+                        fontWeight="800"
+                        fill="#0F172A"
+                      >
+                        CAM ({params.ceilingHeight.toFixed(2)}m)
+                      </text>
+                      <text
+                        x={16}
+                        y={zToY(params.geofenceMaxZ) - 3}
+                        fontSize="7.5"
+                        fontWeight="700"
+                        fill="#E11D48"
+                      >
+                        MaxZ {params.geofenceMaxZ.toFixed(2)}m
+                      </text>
+                      <text
+                        x={16}
+                        y={zToY(params.minFloorZ) - 3}
+                        fontSize="7.5"
+                        fontWeight="700"
+                        fill="#D97706"
+                      >
+                        FloorGuard {params.minFloorZ.toFixed(2)}m
+                      </text>
+                    </svg>
+                    <div className="mt-1 font-mono text-[9px] text-[#475569]">
+                      HFOV {algoMetrics.hfov_deg.toFixed(0)}° / VFOV{' '}
+                      {algoMetrics.vfov_deg.toFixed(1)}° (AR{' '}
+                      {formatAspectLabel(algoMetrics.aspect_ratio)})
+                    </div>
+                  </div>
                 </div>
 
                 {/* 6 Quantitative Algo Check Cards */}
@@ -895,14 +1462,30 @@ export const PreFlightValidatorModal: React.FC = () => {
                   {(
                     [
                       ['1. Separation (N -> N-1 -> 2)', algo.checks.separation],
-                      ['2. Vertical Envelope [z_min, z_max]', algo.checks.vertical_envelope],
-                      ['3. 2D Crest Camera Frustum (HFOV+VFOV)', algo.checks.camera_frustum],
-                      ['4. Arena Geofence Clearance', algo.checks.arena_geofence],
-                      ['5. Kinematics & Tag Bank Angle', algo.checks.kinematics_bank],
-                      ['6. Takeoff-to-Slot Alignment', algo.checks.slot_alignment],
+                      [
+                        '2. Vertical Envelope [z_min, z_max]',
+                        algo.checks.vertical_envelope,
+                      ],
+                      [
+                        '3. 2D Crest Camera Frustum (HFOV+VFOV)',
+                        algo.checks.camera_frustum,
+                      ],
+                      [
+                        '4. Arena Geofence Clearance',
+                        algo.checks.arena_geofence,
+                      ],
+                      [
+                        '5. Kinematics & Tag Bank Angle',
+                        algo.checks.kinematics_bank,
+                      ],
+                      [
+                        '6. Takeoff-to-Slot Alignment',
+                        algo.checks.slot_alignment,
+                      ],
                     ] as [string, ValidatorCheckItem][]
                   ).map(([title, item]) => {
                     const st = checkChipStyle(item.status);
+                    const imp = item.importance ?? 'REQUIRED';
                     return (
                       <div
                         key={title}
@@ -912,6 +1495,9 @@ export const PreFlightValidatorModal: React.FC = () => {
                           <div className="flex items-center gap-1.5">
                             {st.icon}
                             <span>{title}</span>
+                            <span className="rounded bg-white/80 px-1 text-[8px] font-extrabold text-[#475569]">
+                              {imp === 'REQUIRED' ? 'REQ' : 'OPT'}
+                            </span>
                           </div>
                           <span className="rounded bg-white/85 px-1.5 py-0.2 font-mono tabular-nums text-[10px]">
                             {String(item.value ?? '--')} {item.unit}
@@ -920,6 +1506,17 @@ export const PreFlightValidatorModal: React.FC = () => {
                         <p className="mt-1 text-[10px] leading-snug opacity-90">
                           {item.reason}
                         </p>
+                        {item.possible_cause && (
+                          <div className="mt-1.5 rounded border border-amber-200 bg-white/80 px-2 py-1 text-[10px] text-[#334155]">
+                            <strong>Possible Cause:</strong>{' '}
+                            {item.possible_cause}
+                          </div>
+                        )}
+                        {item.action && item.action !== 'None' && (
+                          <div className="mt-1 text-[10px] font-bold text-[#0284C7]">
+                            Fix: {item.action}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -957,21 +1554,72 @@ export const PreFlightValidatorModal: React.FC = () => {
             )}
           </div>
 
-          {/* RIGHT COLUMN: Pinned Tag Verification Card + Actionable Warnings Feed */}
+          {/* RIGHT COLUMN: Embedded Camera Preview + Tag Verification + Clickable Warnings Feed */}
           <div className="flex flex-col gap-3 lg:col-span-4">
+            {/* Embedded Live Camera & Placement Preview */}
+            <div
+              data-tour="preflight-camera-preview"
+              className="rounded-xl border border-[#D6E6F7] bg-white p-3 shadow-2xs"
+            >
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5">
+                  <Camera className="h-4 w-4 text-[#0284C7]" />
+                  <h3 className="text-xs font-extrabold text-[#0F172A]">
+                    Live Overhead Camera &amp; Placement
+                  </h3>
+                </div>
+                <div className="flex items-center gap-1 font-mono tabular-nums text-[9px] font-bold">
+                  <span className="rounded border border-[#D6E6F7] bg-[#F1F6FC] px-1.5 py-0.5 text-[#0F172A]">
+                    {sourceMode === 'mock'
+                      ? `${cameraFps} FPS`
+                      : `${String(snapshot.camera_checks.stream_fps_age.value ?? 'N/A')} FPS`}
+                  </span>
+                  <span
+                    className={`rounded border px-1.5 py-0.5 ${
+                      snapshot.camera_checks.origin_lock.status === 'NOMINAL'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : 'border-rose-200 bg-rose-50 text-[#E11D48]'
+                    }`}
+                  >
+                    Origin:{' '}
+                    {snapshot.camera_checks.origin_lock.status === 'NOMINAL'
+                      ? 'LOCKED'
+                      : 'UNLOCKED'}
+                  </span>
+                  <span className="rounded border border-[#D6E6F7] bg-[#F8FBFF] px-1.5 py-0.5 text-[#0284C7]">
+                    Tags: {lockedTagCount}/{activeIds.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPreview80Fov((v) => !v)}
+                    className={`flex items-center gap-0.5 rounded border px-1.5 py-0.5 transition ${
+                      preview80Fov
+                        ? 'border-emerald-500 bg-emerald-600 text-white'
+                        : 'border-[#D6E6F7] bg-[#F8FBFF] text-[#475569]'
+                    }`}
+                  >
+                    <Scan className="h-2.5 w-2.5" />
+                    80%
+                  </button>
+                </div>
+              </div>
+              <CameraViewport show80Fov={preview80Fov} scaleMode="fit" />
+            </div>
+
             <TagVerificationCard snapshot={snapshot} />
 
+            {/* Clickable Actionable Warnings Feed */}
             <div className="flex flex-1 flex-col rounded-xl border border-[#D6E6F7] bg-white p-3.5 shadow-2xs">
               <div className="flex items-center justify-between border-b border-[#E8F1FB] pb-2">
                 <h3 className="text-xs font-extrabold text-[#0F172A]">
-                  Actionable Warnings Feed
+                  Actionable Warnings Feed (Click to Inspect)
                 </h3>
                 <span className="rounded-full bg-[#F1F6FC] px-2 py-0.5 font-mono tabular-nums text-[10px] font-extrabold text-[#0284C7]">
                   {snapshot.warnings.length} Active
                 </span>
               </div>
 
-              <div className="mt-2 max-h-64 flex-1 space-y-1.5 overflow-y-auto pr-0.5 text-[11px]">
+              <div className="mt-2 max-h-60 flex-1 space-y-1.5 overflow-y-auto pr-0.5 text-[11px]">
                 {snapshot.warnings.length === 0 ? (
                   <div className="flex flex-col items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-center text-emerald-900">
                     <CheckCircle2 className="h-6 w-6 text-emerald-600" />
@@ -986,14 +1634,22 @@ export const PreFlightValidatorModal: React.FC = () => {
                 ) : (
                   snapshot.warnings.map((w, idx) => {
                     const chip = checkChipStyle(w.status);
+                    const imp = w.importance ?? 'REQUIRED';
                     return (
-                      <div
+                      <button
                         key={`${w.scope}_${w.check_id}_${idx}`}
-                        className={`rounded-lg border p-2 ${chip.cls}`}
+                        type="button"
+                        onClick={() => handleWarningClick(w)}
+                        className={`w-full rounded-lg border p-2 text-left transition hover:ring-2 hover:ring-[#0284C7] ${chip.cls}`}
                       >
                         <div className="flex items-center justify-between gap-1 font-mono text-[10px] font-extrabold">
-                          <span>
-                            [{w.status}] {w.scope}.{w.check_id}
+                          <span className="flex items-center gap-1">
+                            <span>
+                              [{w.status}] {w.scope}.{w.check_id}
+                            </span>
+                            <span className="rounded bg-white/80 px-1 text-[8px] font-extrabold text-[#475569]">
+                              {imp === 'REQUIRED' ? 'REQ' : 'OPT'}
+                            </span>
                           </span>
                           <span>
                             {String(w.value ?? '--')}{' '}
@@ -1003,18 +1659,90 @@ export const PreFlightValidatorModal: React.FC = () => {
                         <div className="mt-0.5 text-[10px] leading-snug">
                           {w.reason}
                         </div>
+                        {w.possible_cause && (
+                          <div className="mt-0.5 text-[9.5px] leading-snug opacity-90">
+                            <strong>Cause:</strong> {w.possible_cause}
+                          </div>
+                        )}
                         {w.action !== 'None' && (
                           <div className="mt-0.5 text-[10px] font-bold">
                             Fix: {w.action}
                           </div>
                         )}
-                      </div>
+                      </button>
                     );
                   })
                 )}
               </div>
             </div>
           </div>
+        </div>
+
+        {/* Pinned Readiness Gate Footer */}
+        <div
+          data-tour="preflight-gate-footer"
+          className="flex flex-wrap items-center justify-between gap-3 border-t border-[#D6E6F7] bg-white px-4 py-2.5"
+        >
+          <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-[11px]">
+            <span
+              className={`rounded-lg border px-2.5 py-1 font-extrabold ${
+                gateSummary.requiredIssues === 0
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-rose-200 bg-rose-50 text-[#E11D48]'
+              }`}
+            >
+              Required Gates: {gateSummary.requiredPassed}/
+              {gateSummary.requiredTotal}
+            </span>
+            <span
+              className={`rounded-lg border px-2.5 py-1 font-extrabold ${
+                gateSummary.optionalIssues === 0
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-amber-200 bg-amber-50 text-amber-800'
+              }`}
+            >
+              Optional Advisories: {gateSummary.optionalIssues}
+            </span>
+            <span
+              className={`rounded-lg border px-2.5 py-1 font-extrabold ${
+                gateSummary.motorsVerified === gateSummary.motorsTotal &&
+                gateSummary.motorsTotal > 0
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-rose-200 bg-rose-50 text-[#E11D48]'
+              }`}
+            >
+              Motors Verified: {gateSummary.motorsVerified}/
+              {gateSummary.motorsTotal}
+            </span>
+            <span
+              className={`rounded-lg border px-2.5 py-1 font-extrabold ${
+                gateSummary.physicalVerified === gateSummary.physicalTotal
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-rose-200 bg-rose-50 text-[#E11D48]'
+              }`}
+            >
+              Physical Sign-Offs: {gateSummary.physicalVerified}/
+              {gateSummary.physicalTotal}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setPreFlightOpen(false);
+              void requestGuardedFlightAction('arm');
+            }}
+            className={`flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold text-white shadow-sm transition ${
+              gateSummary.tone === 'GREEN'
+                ? 'bg-emerald-600 ring-2 ring-emerald-200 hover:bg-emerald-700'
+                : gateSummary.tone === 'YELLOW'
+                  ? 'bg-amber-500 ring-2 ring-amber-200 hover:bg-amber-600'
+                  : 'bg-[#0284C7] hover:bg-[#0369A1]'
+            }`}
+          >
+            <Play className="h-3.5 w-3.5" />
+            <span>Proceed to Flight / Arm Swarm</span>
+          </button>
         </div>
       </div>
     </div>

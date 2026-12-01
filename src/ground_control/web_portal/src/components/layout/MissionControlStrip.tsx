@@ -112,7 +112,10 @@ export const MissionControlStrip: React.FC = () => {
     <section className="mx-auto max-w-[1920px] px-3.5 pt-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#D6E6F7] bg-white px-3.5 py-2 shadow-studio">
         {/* Tier 1 + 2: Guarded Arming + Mission Execution + Soft Safety Hold */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          data-tour="mission-controls"
+          className="flex flex-wrap items-center gap-2"
+        >
           {/* Guarded 2-Step Global ARM / DISARM */}
           <button
             type="button"
@@ -217,7 +220,10 @@ export const MissionControlStrip: React.FC = () => {
 
         {/* Tier 3: Mock Mode Self-Healing & Fault Injectors (ONLY visible in Mock Mode) */}
         {sourceMode === 'mock' ? (
-          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1">
+          <div
+            data-tour="mock-fault-injectors"
+            className="flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1"
+          >
             <span className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-amber-800 pr-1">
               <Flame className="h-3.5 w-3.5 text-amber-600" />
               Self-Healing Sim:

@@ -3,6 +3,10 @@ import {
   extractNumberByPath,
   resolveTopicTemplate,
 } from '../config/topicConfig';
+import {
+  enrichPreFlightSnapshot,
+  VALIDATOR_TOPICS,
+} from '../config/validatorConfig';
 import { telemetryBuffer } from '../store/telemetryBuffer';
 import type {
   FsmStage,
@@ -305,8 +309,9 @@ export class ConfigurableTopicAdapter {
         }
       });
 
-      // Route /d{id}_fc_status un-truncated MagisV2 hardware status
-      const fcTopic = `/d${idx + 1}_fc_status`;
+      // Route configured FC status template (e.g. /{ns}_fc_status) for hardware telemetry
+      const fcTpl = this.config.validatorTopics?.fcStatusTemplate ?? '';
+      const fcTopic = resolveTopicTemplate(fcTpl, slot, idx);
       this.addRoute(fcTopic, (msg, nowMs) => {
         const rawStr = extractByFieldPath(msg, 'data');
         if (typeof rawStr !== 'string' || !rawStr.trim().startsWith('{')) return;
@@ -382,17 +387,24 @@ export class ConfigurableTopicAdapter {
       }
     });
 
-    this.addRoute('/swarm/preflight_status', (msg, nowMs) => {
+    const preflightStatusTopic = resolveTopicTemplate(
+      this.config.validatorTopics?.preflightStatus ??
+        VALIDATOR_TOPICS.preflightStatus
+    );
+    this.addRoute(preflightStatusTopic, (msg, nowMs) => {
       const rawStr = extractByFieldPath(msg, 'data');
       if (typeof rawStr !== 'string' || !rawStr.trim().startsWith('{')) return;
       try {
         const parsed = JSON.parse(rawStr) as PreFlightStatusSnapshot;
         if (parsed && parsed.schema_version === '2.0') {
-          telemetryBuffer.preflightStatus = {
-            ...parsed,
-            source: 'live_ros',
-            validator_node_online: true,
-          };
+          telemetryBuffer.preflightStatus = enrichPreFlightSnapshot(
+            {
+              ...parsed,
+              source: 'live_ros',
+              validator_node_online: true,
+            },
+            this.config.profileId
+          );
           telemetryBuffer.lastPreflightMs = nowMs;
         }
       } catch {
@@ -400,7 +412,11 @@ export class ConfigurableTopicAdapter {
       }
     });
 
-    this.addRoute('/aruco/diagnostics', (msg, nowMs) => {
+    const arucoDiagTopic = resolveTopicTemplate(
+      this.config.validatorTopics?.arucoDiagnostics ??
+        VALIDATOR_TOPICS.arucoDiagnostics
+    );
+    this.addRoute(arucoDiagTopic, (msg, nowMs) => {
       const rawStr = extractByFieldPath(msg, 'data');
       if (typeof rawStr !== 'string' || !rawStr.trim().startsWith('{')) return;
       try {
