@@ -174,6 +174,7 @@ const ExpandedCheckCard: React.FC<{
 export const PreFlightValidatorModal: React.FC = () => {
   const open = useSwarmStore((s) => s.preFlightOpen);
   const preferredValidatorTab = useSwarmStore((s) => s.preferredValidatorTab);
+  const validatorTabSyncNonce = useSwarmStore((s) => s.validatorTabSyncNonce);
   const sourceMode = useSwarmStore((s) => s.sourceMode);
   const activeMode = useSwarmStore((s) => s.activeMode);
   const profileId = useSwarmStore((s) => s.topicConfig.profileId);
@@ -208,6 +209,7 @@ export const PreFlightValidatorModal: React.FC = () => {
   const [tab, setTab] = useState<ValidatorWorkspaceTab>(preferredValidatorTab);
   const [expandedRowNs, setExpandedRowNs] = useState<string | null>(null);
   const [forcedHopKey, setForcedHopKey] = useState<string | null>(null);
+  const [forcedHopSeq, setForcedHopSeq] = useState(0);
   const [preview80Fov, setPreview80Fov] = useState(true);
   const [copied, setCopied] = useState(false);
 
@@ -215,7 +217,7 @@ export const PreFlightValidatorModal: React.FC = () => {
     if (open) {
       setTab(preferredValidatorTab);
     }
-  }, [open, preferredValidatorTab]);
+  }, [open, preferredValidatorTab, validatorTabSyncNonce]);
 
   if (!open) return null;
 
@@ -342,15 +344,23 @@ export const PreFlightValidatorModal: React.FC = () => {
 
   const handleWarningClick = (w: ValidatorWarningEntry) => {
     const hopKeys = Object.keys(snapshot.pipeline_health?.hops ?? {});
-    if (w.scope.startsWith('pipeline:')) {
-      const hk = w.scope.slice('pipeline:'.length);
+    const jumpToPipelineHop = (hk: string) => {
       setTab('sensors');
       setForcedHopKey(hk);
+      setForcedHopSeq((n) => n + 1);
+      window.setTimeout(() => {
+        document
+          .querySelector('[data-tour="pipeline-strip"]')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 30);
+    };
+
+    if (w.scope.startsWith('pipeline:')) {
+      jumpToPipelineHop(w.scope.slice('pipeline:'.length));
       return;
     }
     if (hopKeys.includes(w.check_id)) {
-      setTab('sensors');
-      setForcedHopKey(w.check_id);
+      jumpToPipelineHop(w.check_id);
       return;
     }
     if (w.check_id === 'motors_verified' || w.check_id === 'motor_clearance') {
@@ -621,6 +631,7 @@ export const PreFlightValidatorModal: React.FC = () => {
         <PipelineHealthStrip
           pipeline={snapshot.pipeline_health}
           forcedHopKey={forcedHopKey}
+          forcedHopSeq={forcedHopSeq}
           onSelectHop={() => setForcedHopKey(null)}
         />
 
@@ -731,6 +742,11 @@ export const PreFlightValidatorModal: React.FC = () => {
                           <div className="mt-1.5 rounded border border-amber-200 bg-white/80 px-2 py-1 text-[10px] text-[#334155]">
                             <strong>Possible Cause:</strong>{' '}
                             {card.item.possible_cause}
+                          </div>
+                        )}
+                        {card.item.action && card.item.action !== 'None' && (
+                          <div className="mt-1 rounded border border-sky-200 bg-sky-50/80 px-2 py-1 text-[10px] text-sky-900">
+                            <strong>Fix:</strong> {card.item.action}
                           </div>
                         )}
                       </div>

@@ -204,6 +204,7 @@ export interface SwarmStoreState {
 
   preFlightOpen: boolean;
   preferredValidatorTab: ValidatorWorkspaceTab;
+  validatorTabSyncNonce: number;
   liveGraphsModalOpen: boolean;
   configDrawerOpen: boolean;
   topicsDrawerOpen: boolean;
@@ -777,6 +778,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
 
     preFlightOpen: false,
     preferredValidatorTab: 'sensors',
+    validatorTabSyncNonce: 0,
     liveGraphsModalOpen: false,
     configDrawerOpen: false,
     topicsDrawerOpen: false,
@@ -1792,17 +1794,22 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
 
     setPreFlightOpen: (open) => set({ preFlightOpen: open }),
     openPreFlightToTab: (tab) =>
-      set({ preFlightOpen: true, preferredValidatorTab: tab }),
+      set((s) => ({
+        preFlightOpen: true,
+        preferredValidatorTab: tab,
+        validatorTabSyncNonce: s.validatorTabSyncNonce + 1,
+      })),
     openPreFlightToFirstFailure: () => {
       const cur = get();
       const summary = evaluateTopBarGateSummary(
         cur.preflightSnapshot,
         cur.topicConfig.profileId
       );
-      set({
+      set((s) => ({
         preFlightOpen: true,
         preferredValidatorTab: summary.firstFailingTab,
-      });
+        validatorTabSyncNonce: s.validatorTabSyncNonce + 1,
+      }));
     },
     setLiveGraphsModalOpen: (open) => set({ liveGraphsModalOpen: open }),
     setConfigDrawerOpen: (open) => set({ configDrawerOpen: open }),

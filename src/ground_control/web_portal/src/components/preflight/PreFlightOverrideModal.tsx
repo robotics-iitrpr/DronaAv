@@ -156,6 +156,12 @@ export const PreFlightOverrideModal: React.FC = () => {
                       {w.possible_cause}
                     </div>
                   )}
+                  {w.action && w.action !== 'None' && (
+                    <div className="mt-1 rounded border border-sky-200 bg-sky-50/80 px-2 py-1 text-[10px] text-sky-950">
+                      <strong className="font-extrabold">Fix:</strong>{' '}
+                      {w.action}
+                    </div>
+                  )}
                 </div>
               ))
             )}

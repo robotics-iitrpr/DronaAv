@@ -13,6 +13,7 @@ import type { CheckStatus, PipelineHealthSnapshot } from '../../types/validator'
 interface PipelineHealthStripProps {
   pipeline: PipelineHealthSnapshot;
   forcedHopKey?: string | null;
+  forcedHopSeq?: number;
   onSelectHop?: (hopKey: string | null) => void;
 }
 
@@ -52,6 +53,7 @@ function hopStyle(status: CheckStatus): {
 export const PipelineHealthStrip: React.FC<PipelineHealthStripProps> = ({
   pipeline,
   forcedHopKey,
+  forcedHopSeq,
   onSelectHop,
 }) => {
   const [selectedHopKey, setSelectedHopKey] = useState<string | null>(null);
@@ -60,7 +62,7 @@ export const PipelineHealthStrip: React.FC<PipelineHealthStripProps> = ({
     if (forcedHopKey) {
       setSelectedHopKey(forcedHopKey);
     }
-  }, [forcedHopKey]);
+  }, [forcedHopKey, forcedHopSeq]);
 
   const hops = pipeline.hops ?? {};
   const hopEntries = Object.entries(hops);

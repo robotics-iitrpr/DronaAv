@@ -295,14 +295,15 @@ export const MotorTestWorkbench: React.FC<MotorTestWorkbenchProps> = ({
                   />
                   {/* Smooth CW / CCW Spin Ring Animation while pulsing */}
                   {spinning && (
-                    <g
-                      style={{
-                        transformOrigin: `${cx}px ${cy}px`,
-                        animation: `spin 0.55s linear infinite ${
-                          m.direction === 'CCW' ? 'reverse' : 'normal'
-                        }`,
-                      }}
-                    >
+                    <g>
+                      <animateTransform
+                        attributeName="transform"
+                        type="rotate"
+                        from={`0 ${cx} ${cy}`}
+                        to={`${m.direction === 'CCW' ? -360 : 360} ${cx} ${cy}`}
+                        dur="0.55s"
+                        repeatCount="indefinite"
+                      />
                       <circle
                         cx={cx}
                         cy={cy}
