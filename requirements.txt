@@ -1,0 +1,28 @@
+# Python runtime & verification dependencies for the Multi-Drone Swarm ROS 2 Stack
+# Compatible with ROS 2 Jazzy (Ubuntu 24.04, Python 3.12) and ROS 2 Humble (Ubuntu 22.04, Python 3.10).
+#
+# Recommended installation (preserves access to /opt/ros/$ROS_DISTRO rclpy packages):
+#   python3 -m venv --system-site-packages .venv
+#   source .venv/bin/activate
+#   pip install -r requirements.txt
+#
+# Or user-space / system installation:
+#   pip install --break-system-packages -r requirements.txt
+
+# Pin NumPy < 2.0 to maintain C-ABI compatibility with ROS 2 cv_bridge & sensor_msgs
+numpy>=1.23.0,<2.0.0
+
+# Offline pre-flight trajectory & safety curve plotting
+matplotlib>=3.5.0
+
+# ArUco fiducial detection (cv2.aruco DICT_4X4_50, solvePnPGeneric, solvePnPRefineLM)
+opencv-contrib-python>=4.6.0,<4.11.0
+
+# Asynchronous RFC-6455 WebSocket server & E2E verification client for Ground Control
+websockets>=10.4
+
+# Bridge & configuration YAML parsing
+PyYAML>=6.0
+
+# Automated unit & integration test runner
+pytest>=7.0.0
