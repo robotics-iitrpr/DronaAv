@@ -38,6 +38,13 @@ import {
   evaluateTopBarGateSummary,
   resolveUnifiedPreFlightStatus,
 } from './validatorEngine';
+import { TOUR_TRACKS } from '../config/tourConfig';
+import type {
+  TourAutoPanel,
+  TourRuntimeState,
+  TourStepConfig,
+  TourTrackId,
+} from '../types/tour';
 import type {
   ArmedSafetyGuardState,
   CommandActionKey,
@@ -129,6 +136,50 @@ const CLOSED_SAFETY_GUARD: ArmedSafetyGuardState = {
   intent: null,
 };
 
+const INITIAL_TOUR_STATE: TourRuntimeState = {
+  active: false,
+  trackId: 'cockpit',
+  stepIndex: 0,
+  openedPanel: null,
+};
+
+function computeTourPanelPatch(
+  prevOpenedPanel: Exclude<TourAutoPanel, 'none'> | null,
+  nextStep: TourStepConfig | undefined
+): {
+  openedPanel: Exclude<TourAutoPanel, 'none'> | null;
+  preFlightOpen?: boolean;
+  configDrawerOpen?: boolean;
+} {
+  const patch: {
+    openedPanel: Exclude<TourAutoPanel, 'none'> | null;
+    preFlightOpen?: boolean;
+    configDrawerOpen?: boolean;
+  } = { openedPanel: null };
+
+  if (
+    prevOpenedPanel === 'preflight' &&
+    nextStep?.autoOpenPanel !== 'preflight'
+  ) {
+    patch.preFlightOpen = false;
+  }
+  if (prevOpenedPanel === 'config' && nextStep?.autoOpenPanel !== 'config') {
+    patch.configDrawerOpen = false;
+  }
+
+  if (nextStep?.autoOpenPanel === 'preflight') {
+    patch.preFlightOpen = true;
+    patch.configDrawerOpen = false;
+    patch.openedPanel = 'preflight';
+  } else if (nextStep?.autoOpenPanel === 'config') {
+    patch.configDrawerOpen = true;
+    patch.preFlightOpen = false;
+    patch.openedPanel = 'config';
+  }
+
+  return patch;
+}
+
 function describeTransitionTarget(
   intent: GuardedTransitionIntent,
   currentMode: SwarmTaskMode
@@ -209,6 +260,7 @@ export interface SwarmStoreState {
   configDrawerOpen: boolean;
   topicsDrawerOpen: boolean;
   postFlightModalOpen: boolean;
+  tour: TourRuntimeState;
 
   initializeRuntime: () => () => void;
   setSourceMode: (mode: DataSourceMode) => void;
@@ -260,6 +312,12 @@ export interface SwarmStoreState {
   setTopicsDrawerOpen: (open: boolean) => void;
   setPostFlightModalOpen: (open: boolean) => void;
   getWavePhaseRad: () => number;
+
+  startTour: (trackId?: TourTrackId) => void;
+  stopTour: () => void;
+  jumpToTourStep: (index: number) => void;
+  nextTourStep: () => void;
+  prevTourStep: () => void;
 
   setPhysicalChecks: (
     patch: Partial<PhysicalChecklistState>,
@@ -353,6 +411,9 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
   ): Promise<void> => {
     const startSnap = get();
     if (startSnap.transitionState.active) return;
+    if (startSnap.tour.active) {
+      get().stopTour();
+    }
 
     const prevSource = startSnap.sourceMode;
     const nextSource: DataSourceMode =
@@ -616,6 +677,9 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     if (intent.kind === 'switch_source' && intent.nextSource === cur.sourceMode) {
       return;
     }
+    if (cur.tour.active) {
+      get().stopTour();
+    }
 
     if (cur.sourceMode === 'live') {
       const armedDrones = cur.drones.filter((d) => d.armed === true);
@@ -783,6 +847,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     configDrawerOpen: false,
     topicsDrawerOpen: false,
     postFlightModalOpen: false,
+    tour: INITIAL_TOUR_STATE,
 
     initializeRuntime: () => {
       const state = get();
@@ -1437,6 +1502,9 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         droneIndex
       );
       const isEStop = action === 'estop';
+      if (isEStop && cur.tour.active) {
+        get().stopTour();
+      }
 
       if (cur.sourceMode === 'mock') {
         const res = runtimeMockSim?.executeMockCommand(action, droneIndex) ?? {
@@ -1821,6 +1889,96 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           : get().topicStats,
       }),
     setPostFlightModalOpen: (open) => set({ postFlightModalOpen: open }),
+
+    startTour: (trackId = 'cockpit') => {
+      const cur = get();
+      if (
+        cur.sourceMode !== 'mock' ||
+        cur.transitionState.active ||
+        cur.safetyGuard.open ||
+        cur.overrideModal.open
+      ) {
+        return;
+      }
+      const track = TOUR_TRACKS[trackId];
+      if (!track || track.steps.length === 0) return;
+
+      const { openedPanel, ...panelPatch } = computeTourPanelPatch(
+        cur.tour.openedPanel,
+        track.steps[0]
+      );
+      set({
+        ...panelPatch,
+        topicsDrawerOpen: false,
+        postFlightModalOpen: false,
+        liveGraphsModalOpen: false,
+        tour: {
+          active: true,
+          trackId,
+          stepIndex: 0,
+          openedPanel,
+        },
+      });
+    },
+
+    stopTour: () => {
+      const cur = get();
+      if (!cur.tour.active) return;
+      const closePatch: Partial<SwarmStoreState> = {};
+      if (cur.tour.openedPanel === 'preflight') {
+        closePatch.preFlightOpen = false;
+      } else if (cur.tour.openedPanel === 'config') {
+        closePatch.configDrawerOpen = false;
+      }
+      set({
+        ...closePatch,
+        tour: INITIAL_TOUR_STATE,
+      });
+    },
+
+    jumpToTourStep: (index) => {
+      const cur = get();
+      if (!cur.tour.active) return;
+      const track = TOUR_TRACKS[cur.tour.trackId];
+      if (!track || track.steps.length === 0) {
+        get().stopTour();
+        return;
+      }
+      const clamped = Math.max(
+        0,
+        Math.min(track.steps.length - 1, Math.floor(index))
+      );
+      const nextStep = track.steps[clamped];
+      const { openedPanel, ...panelPatch } = computeTourPanelPatch(
+        cur.tour.openedPanel,
+        nextStep
+      );
+      set({
+        ...panelPatch,
+        tour: {
+          ...cur.tour,
+          stepIndex: clamped,
+          openedPanel,
+        },
+      });
+    },
+
+    nextTourStep: () => {
+      const cur = get();
+      if (!cur.tour.active) return;
+      const track = TOUR_TRACKS[cur.tour.trackId];
+      if (!track || cur.tour.stepIndex >= track.steps.length - 1) {
+        get().stopTour();
+        return;
+      }
+      get().jumpToTourStep(cur.tour.stepIndex + 1);
+    },
+
+    prevTourStep: () => {
+      const cur = get();
+      if (!cur.tour.active || cur.tour.stepIndex <= 0) return;
+      get().jumpToTourStep(cur.tour.stepIndex - 1);
+    },
 
     getWavePhaseRad: () =>
       get().sourceMode === 'mock' ? (runtimeMockSim?.getWavePhaseRad() ?? 0) : 0,
