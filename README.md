@@ -1,6 +1,6 @@
-# Autonomous Multi-UAV Swarm Platform — Foundational MagisV2 Stack, Vision, Self-Healing Waves, Pre-Flight Validator & Offline GCS
+# Autonomous Multi-UAV Swarm Platform — Foundational MagisV2 Stack, Vision, Self-Healing Waves, Pre-Flight Validator, Continuous Graphs & Interactive Offline GCS
 
-An end-to-end **ROS 2 Humble (Ubuntu 22.04, Python 3.10 Airlink) & ROS 2 Jazzy (Ubuntu 24.04)** autonomous multi-quadrotor platform giving equal engineering depth to **foundational physical hardware & Gazebo simulation infrastructure** and **fault-tolerant self-healing swarm execution, hardware/pipeline Pre-Flight Validation, and a 100% offline Ground Control Station (GCS)**.
+An end-to-end **ROS 2 Humble (Ubuntu 22.04, Python 3.10 Airlink) & ROS 2 Jazzy (Ubuntu 24.04)** autonomous multi-quadrotor platform spanning **foundational Pluto 1.2 / Primus V5 hardware & Gazebo Harmonic simulation**, **fault-tolerant self-healing Line & Circular wave formations**, **hardware/pipeline Pre-Flight Validation**, **real-time 5-tab telemetry graphing & 44-column flight logging**, and a **100% offline Ground Control Station (GCS) with an interactive toggle-only walkthrough**.
 
 ---
 
@@ -9,8 +9,8 @@ An end-to-end **ROS 2 Humble (Ubuntu 22.04, Python 3.10 Airlink) & ROS 2 Jazzy (
 1. [End-to-End Architecture Overview](#1-end-to-end-architecture-overview)
 2. [Foundational Stack: Pluto 1.2 Hardware, Wi-Fi STA, MagisV2 MSP, Vision & Baselines](#2-foundational-stack-pluto-12-hardware-wi-fi-sta-magisv2-msp-vision--baselines)
 3. [Unified Self-Healing Swarm Engine (Task 1 Line Wave & Task 2 Circular Wave)](#3-unified-self-healing-swarm-engine-task-1-line-wave--task-2-circular-wave)
-4. [Pre-Flight Validator, ROS 2 Pipeline Health Strip & Primus V5 Motor Workbench](#4-pre-flight-validator-ros-2-pipeline-health-strip--primus-v5-motor-workbench)
-5. [Two-Lane Localhost GCS Backend & 100% Offline 3D/2D Web Portal](#5-two-lane-localhost-gcs-backend--100-offline-3d2d-web-portal)
+4. [Pre-Flight Validator, 3-Color Readiness Gate, Pipeline Audit & Motor Workbench](#4-pre-flight-validator-3-color-readiness-gate-pipeline-audit--motor-workbench)
+5. [Two-Lane Localhost GCS Backend, 100% Offline 3D/2D Web Portal & Interactive Walkthrough](#5-two-lane-localhost-gcs-backend-100-offline-3d2d-web-portal--interactive-walkthrough)
 6. [Repository Structure & Preserved Baselines](#6-repository-structure--preserved-baselines)
 7. [Prerequisites & Environment Setup](#7-prerequisites--environment-setup)
 8. [Verified Build & Automated Test Suite](#8-verified-build--automated-test-suite)
@@ -53,8 +53,10 @@ All subsystems operate in a single right-handed **ENU (`world`)** coordinate fra
                                                   +---------------------------------------+
                                                   | 5. OFFLINE REACT/3D GCS WEB PORTAL    |
                                                   | - 60 FPS Three.js 3D + 2D Radar/Elev  |
-                                                  | - Pre-Flight Workspace & M5-M8 Bench  |
-                                                  | - Blurred-Red Advisory Override Modal |
+                                                  | - 3-Color Readiness Gate + M5-M8 Bench|
+                                                  | - 5-Tab 30s Live Graphs + 44-Col CSV  |
+                                                  | - 7-Section localStorage Topic Mapper |
+                                                  | - Opt-In Toggle-Only OnboardingTour   |
                                                   +---------------------------------------+
 ```
 
@@ -63,7 +65,7 @@ All subsystems operate in a single right-handed **ENU (`world`)** coordinate fra
 ## 2. Foundational Stack: Pluto 1.2 Hardware, Wi-Fi STA, MagisV2 MSP, Vision & Baselines
 
 ### 2.1 Pluto 1.2 / Primus V5 Hardware & Wi-Fi Station Setup (`src/pluto_ros2_package/`)
-- **Official ROS 2 ABI (`custom_msgs`):** Preserves `PlutoMsg.msg` (`1000..2000 µs` RC channels `rc_roll`, `rc_pitch`, `rc_yaw`, `rc_throttle`, `rc_aux1..4`, trims, command type), `PlutoMsgAP.msg`, `SensorMsg.msg` (`roll`, `pitch`, `yaw`, `acc_x..z`, `gyro_x..z`, `mag_x..z`, `alt`, `battery`, `rssi`), and `PlutoPilot.srv` 100% unchanged.
+- **Official ROS 2 ABI (`custom_msgs`):** Preserves `PlutoMsg.msg` (`1000..2000 µs` RC channels `rc_roll`, `rc_pitch`, `rc_yaw`, `rc_throttle`, `rc_aux1..4`, trims, command type), `PlutoMsgAP.msg`, `SensorMsg.msg` (`roll`, `pitch`, `yaw`, `acc_x..z`, `gyro_x..z`, `mag_x..z`, `alt`, `battery`, `rssi`), and `PlutoPilot.srv` unchanged.
 - **Wi-Fi AP to Multi-Drone Station Mode (`pluto_config_wifi`):** Configures each Pluto 1.2 ESP-based Wi-Fi module from standalone Access Point (`192.168.4.1:23`) into shared router Station (`STA`) mode (`+++AT STA <SSID> <PASS>`, `AT MODE 3`) so $N$ drones receive dedicated static DHCP leases (e.g., `192.168.1.101..104`) over TCP port `23`.
 - **Hardened Multi-Drone MSP v1 Driver (`plutodrone` & `plutoserver`):**
   - Per-instance TCP sockets (`TCP_NODELAY`) and independent `Communication` byte-stream state machines (`$M<` / `$M>`) with signed 16/32-bit little-endian decoding (`read_s16`, `read_u16`, `read_s32`) and MagisV2 extended millivolt battery decoding (`MSP_ANALOG = 110`: `read_u16() / 1000.0`).
@@ -73,7 +75,8 @@ All subsystems operate in a single right-handed **ENU (`world`)** coordinate fra
 ### 2.2 Overhead ArUco Vision Localization & Gazebo Harmonic Simulation
 - **Physical USB Overhead Localizer (`src/pluto_localization/`):** Captures `1280×720` MJPG frames, runs `DICT_4X4_50` sub-pixel detection + `SOLVEPNP_IPPE_SQUARE` + Levenberg-Marquardt refinement + 6-point floor SVD calibration (`calibrate_camera`), and publishes `/d1_odom .. /dN_odom`.
 - **Multi-Mode Vision & Mock Bridge (`aruco_odometry_bridge.py`):** Supports Gazebo `10 ft` (`3.048 m`, `80°` HFOV) single/dual-camera vision (`use_gazebo_vision:=true`), physical USB cameras, and 50 Hz closed-loop mock responder (`use_mock:=true`), publishing `/{ns}/odometry`, `/{ns}/vision/odom`, `/d{id}_odom`, `/aruco/origin_locked`, and **`/aruco/diagnostics`** (configurable `marker_size_m`, FPS, latency, exposure/glare/sharpness, un-zeroed camera R/P/Y, inner-80% FOV bounds, duplicate-ID count).
-- **Preserved Foundational Baselines (`circular_motion/*_baseline.py`):** Retains verbatim `circular_structure_generator_baseline.py`, `circular_self_healing_baseline.py`, `line_wave_generator_baseline.py`, and `virtual_structure_generator_baseline.py` for clean milestone regression benchmarking.
+- **Offboard Trajectory Control (`src/pluto_trajectory_controller/`):** 50 Hz cascaded position/velocity/attitude offboard controller translating `/d{id}_trajectory_setpoint` into safe MagisV2 RC commands, alongside Gazebo Harmonic PID + feedforward + APF control (`x3_swarm_gazebo_controller`) with `/enable` cut and landing latch.
+- **Preserved Foundational Baselines (`circular_motion/*_baseline.py`):** Retains verbatim `circular_structure_generator_baseline.py`, `circular_self_healing_baseline.py`, `line_wave_generator_baseline.py`, and `virtual_structure_generator_baseline.py` for milestone regression benchmarking.
 
 ---
 
@@ -90,24 +93,48 @@ Implemented in `unified_healing_swarm.py` backed by ROS-independent `ring_geomet
 
 ---
 
-## 4. Pre-Flight Validator, ROS 2 Pipeline Health Strip & Primus V5 Motor Workbench
+## 4. Pre-Flight Validator, 3-Color Readiness Gate, Pipeline Audit & Motor Workbench
 
-Recreated cleanly in `src/ground_control/` (`preflight_config.yaml`, `preflight_validator_core.py`, `preflight_validator_node.py`) and `web_portal/src/components/preflight/`:
+Implemented in `src/ground_control/` (`preflight_config.yaml`, `preflight_validator_core.py`, `preflight_validator_node.py`) and `web_portal/src/components/preflight/`:
 
-- **Advisory Gate — Never a Hard Lock:** Highlighted top-bar button displays **Coral-Red (`PRE-FLIGHT WARNING`)** when checks are incomplete/failing and **Emerald-Green (`PRE-FLIGHT VALIDATED`)** when `FLIGHT_READY`. Clicking **`ARM SWARM`** or **`Takeoff`** under any warning opens a **Blurred-Red Advisory Override Modal** with a mandatory risk acknowledgment checkbox and logs `PREFLIGHT_OVERRIDE` to the Event Console and CSV flight log.
-- **4-Layer ROS 2 Pipeline Health Strip (`2 Hz`):** Native `rclpy` graph introspection auditing `[Vision -> Traj]`, `[Traj -> Ctrl]`, `[Ctrl -> FC/Sim]`, and `[GCS & E-Stop]` across Graph Topology, Single-Owner Lock (`pub_count <= 1`), DDS QoS Compatibility, and Continuous Data-Plane Hz/Age (while exempting dormant command edges from false `0 Hz` alarms).
-- **IMU-Primary Surface & Sensor Checks:** `UnitNormalizationAdapter` (`512 LSB = 1g` MagisV2 vs SI Gazebo), `2.0 s` rolling stats, `2.5 s` `INITIALIZING` warmup, arm/takeoff ground latch (`latched: true`), IMU tilt (`<= 3° / 7°`), frozen-bus (`std == 0`) & `NaN` guards, advisory camera-vs-IMU skew, wrapped `yaw_offset_deg`, 1S LiPo hysteresis (`>= 3.90 V / 3.75 V`), and pairwise takeoff floor spacing (`>= 0.50 m / 0.40 m`).
-- **ArUco Tag Verification Card:** Non-hardcoded `marker_size_m` (live-editable in mm, synced against `/aruco/diagnostics`) + top-down checkerboard nose-orientation SVG + 4 physical operator sign-offs.
+- **3-Color Advisory Readiness Gate (`REQUIRED` vs. `OPTIONAL`):**
+  - **Green (`PRE-FLIGHT READY`):** All required and optional checks pass (`FLIGHT_READY`).
+  - **Yellow (`PRE-FLIGHT CAUTION (k)`):** All `REQUIRED` safety gates pass; `k` `OPTIONAL` advisory checks need attention (e.g., optional motor bench clearance or advisory skew).
+  - **Red (`PRE-FLIGHT WARNING (k)` / `VALIDATION REQUIRED` / `WARMUP %`):** One or more `REQUIRED` gates, hardware/motor checks, or physical sign-offs are pending/failing.
+  - Clicking **`ARM SWARM`** or **`Takeoff`** under any active warning opens the **Blurred-Red Advisory Override Modal** (`PreFlightOverrideModal`) with smart routing to the first failing validator tab, a mandatory risk acknowledgment checkbox, and `PREFLIGHT_OVERRIDE` logging to the Event Console and CSV flight log.
+- **4-Layer ROS 2 Pipeline Health Strip (`2 Hz`):** Native `rclpy` graph introspection auditing `[Vision -> Traj]`, `[Traj -> Ctrl]`, `[Ctrl -> FC/Sim]`, and `[GCS & E-Stop]` across Graph Topology, Single-Owner Lock (`pub_count <= 1`), DDS QoS Compatibility, and Continuous Data-Plane Hz/Age (exempting dormant command edges from false `0 Hz` alarms).
+- **"Possible Cause" Diagnostics & Untruncated Sensor Cards:** Every warning/failure card surfaces domain-grounded root-cause hints from `POSSIBLE_CAUSE_CATALOG` alongside live unit-normalized sensor thresholds (`512 LSB = 1g` MagisV2 vs. SI Gazebo), `2.0 s` rolling stats, `2.5 s` `INITIALIZING` warmup, ground latch (`latched: true`), IMU tilt (`<= 3° / 7°`), frozen-bus & `NaN` guards, 1S LiPo hysteresis (`>= 3.90 V / 3.75 V`), and pairwise floor spacing (`>= 0.50 m / 0.40 m`).
+- **Embedded Validator Camera Preview & ArUco Tag Verification:** Live native-aspect camera preview directly inside the validator paired with live-editable `marker_size_m` (synced against `/aruco/diagnostics`), top-down checkerboard nose-orientation SVG, and 4 physical operator sign-offs.
 - **Primus V5 `M5–M8` Motor Test Workbench:** Interactive top-down quadcopter SVG (`M5` FL CW, `M6` RL CCW, `M7` RR CW, `M8` FR CCW), single-pod / selected-drone / sequential-or-simultaneous swarm spin, instant **`STOP ALL MOTORS`**, per-drone `PASS/FAIL/PENDING` clearance, and auto-invalidation on `> 25°` tilt or comms loss.
-- **Upgraded 2D Rectangular Frustum Dry-Run:** Validates Line + Circular Wave (`N -> N-1 -> 2`), vertical bounds, arena geofence, centripetal bank angle $\arctan(\omega_{\text{rot}}^2 R / g)$, and **2D `HFOV + VFOV` crest frustum** (catching `16:9` vertical clipping missed by 1D `HFOV`).
+- **Isotropic 1:1 Meter-to-Pixel 2D Algo Dry-Run Preview:** Interactive 2D rectangular frustum validator checking Line + Circular Wave (`N -> N-1 -> 2`), vertical bounds, arena geofence, centripetal bank angle $\arctan(\omega_{\text{rot}}^2 R / g)$, and **2D `HFOV + VFOV` crest frustum** with uniform `1:1` X/Y scaling (zero distortion), live parameter tuning, and one-click **Apply to Mock Sim**.
 
 ---
 
-## 5. Two-Lane Localhost GCS Backend & 100% Offline 3D/2D Web Portal
+## 5. Two-Lane Localhost GCS Backend, 100% Offline 3D/2D Web Portal & Interactive Walkthrough
 
-- **Lane 1 — `websocket_server` (`ws://127.0.0.1:8765`):** `512`-callback/tick ROS drain, drop-oldest `Queue(2048)`, raw image exclusion, `ping/pong` RTT, and allowlisted `publish` / `call_service` dispatch (including automatic `hardware_pluto` `/d1_arm .. /dN_arm` `SetBool` fan-out).
-- **Lane 2 — `video_server` (`http://127.0.0.1:8080`):** Lazy-subscribed (`0%` idle CPU) multi-threaded `5..30 FPS` MJPEG server with zero-reencode `CompressedImage` passthrough.
-- **100% Offline Web Portal (`web_portal/`):** Vite + React 18 + TypeScript + Three.js + Zustand in a Crisp White & Soft Sky-Blue light palette (`0` external CDN requests), featuring `Arena3D`, `Circle2DView`, `Line2DView`, `ArmedDroneGuardModal`, `TransitionOverlay`, 22-column `10 Hz` CSV Flight Recorder, and Pre-Flight JSON Certificate export.
+### 5.1 Two-Lane Localhost Backend
+- **Lane 1 — `websocket_server` (`ws://127.0.0.1:8765`):** `512`-callback/tick ROS drain, drop-oldest `Queue(2048)`, raw image pixel exclusion, `ping/pong` RTT, and allowlisted `publish` / `call_service` dispatch (including automatic `hardware_pluto` `/d1_arm .. /dN_arm` `SetBool` fan-out).
+- **Lane 2 — `video_server` (`http://127.0.0.1:8080`):** Lazy-subscribed (`0%` idle CPU) multi-threaded `15 / 24 / 30 FPS` MJPEG server with zero-reencode `CompressedImage` passthrough.
+
+### 5.2 Offline React 18 + Three.js + Zustand Cockpit (`src/ground_control/web_portal/`)
+- **Daylight Studio Theme & Zero-CDN Bundle:** Crisp white cards on soft sky-blue canvas (`#F0F7FF` / `#F4F9FF`) with Electric/Royal Blue (`#0284C7` / `#2563EB`), Emerald (`#059669`), Amber (`#D97706`), and Coral (`#E11D48`) accents, `font-mono tabular-nums` readouts, zero `dark:` classes, and zero external CDN requests in `dist/`.
+- **Single Active Swarm Mode & Guarded Lifecycle:** Atomic `Stop -> Flush -> Restart` transition overlay (`TransitionOverlay`) + `ArmedDroneGuardModal` preventing cross-mode metric bleed across **Task 1: Line Wave** and **Task 2: Circular Wave**.
+- **3D Arena & Adaptive 2D Projection:** Three.js `Arena3D` (Isometric / Side / Top-Down) + `Line2DView` / `Circle2DView` displaying expected paths, actual trails, drift tethers, proximity breach beams, geofence bounds, and the 10 ft overhead camera FOV cone.
+- **Native-Aspect Overhead Camera (`CameraPanel`):** Zero-distortion MJPEG / synthetic ArUco viewer with `Fit / 1:1 Native` scaling toggle, ROS image topic & `15 / 24 / 30 FPS` selectors, and toggleable **`80% FOV`** safe floor placement guide.
+- **Scalable Drone Fleet (`N = 1..10`):** Auto-switches from detailed cards (`N <= 4`) to a compact telemetry table (`N = 5..10`) with per-axis `dX/dY/dZ` drift bars, 1S battery status, progressive fault countdown pills, and 2-step Kill / Cancel Fault controls.
+- **5-Tab Continuous Telemetry Live Graphs (`ContinuousTelemetryGraphModal`):** `10 Hz` rolling `30 s` (`300`-sample) canvas plotter across 5 tabs (**1. IMU Attitude (R/P/Y)**, **2. Position & Alt (Z/X/Y)**, **3. Drift & Separation d_min**, **4. 1S LiPo & Vision Hz**, **5. Speed & RC Throttle**) with Pause/Resume freeze inspection, crosshair hover readout, dynamic validator threshold guide lines, and **Export Window CSV**.
+- **44-Column Synchronized CSV Flight Recorder & Post-Flight Report:** Captures 44 telemetry, setpoint, drift, RC PWM, battery, vision Hz, separation, and pre-flight verdict/override fields per sample tick and summarizes flight accuracy on stop.
+- **7-Section Zero-Hardcoding `localStorage` Runtime Config & Topic Mapper (`ConfigMapperDrawer`):** Persists Hardware/Sim Presets, Two-Lane URLs, Dynamic Drone Namespaces & ArUco IDs (`1–10`), `{ns}` Telemetry Templates, Command/Service Bindings, Dot-Notation JSON Extractors, and Pre-Flight Validator Endpoints without hardcoding topics inside UI components.
+
+### 5.3 Strictly Opt-In, Toggle-Only Interactive GCS Walkthrough (`OnboardingTour`)
+Implemented cleanly across `types/tour.ts`, `config/tourConfig.ts`, `components/tour/OnboardingTour.tsx`, `store/swarmStore.ts`, `TopCommandBar.tsx`, `ConfigMapperDrawer.tsx`, and `AppShell.tsx`:
+
+- **Strictly Opt-In & Mock-Only Safety Isolation:** Starts `active: false` on every load (never auto-launches) and renders the **`? Tour` / `Stop Tour`** toggle (`data-tour="tour-toggle"`) in `TopCommandBar` **only in `MOCK` mode** — completely hidden in `LIVE WS` mode. Always starts from Step 1.
+- **Multi-Track Storyboard (`TOUR_TRACKS`):** Active 13-step `cockpit` track covering every subsystem (`source-mode`, `formation-mode`, `fsm-stepper`, `preflight-gate`, `mission-controls`, `fault-sim`, `viz-stage`, `camera-panel`, `health-events`, `fleet-section`, `graphs-csv`, `config-mapper`, `topics-estop`), plus pre-typed `validator` (referencing `pipeline-strip`, `preflight-tabs`, `preflight-camera-preview`, `tag-verification`, `preflight-gate-footer`) and `config` track scaffolds.
+- **3-Cutout `evenodd` SVG `clip-path` Frosted Blur Engine (`z-[45]`):** Cuts crisp rounded holes for the active target(s), `REMOTE E-STOP`, and `Stop Tour` (with strict anchor-ID deduplication on Step 13 so `remote-estop` never inverts under `evenodd`), and places passive click-shields strictly over non-interactive target cutouts while keeping `REMOTE E-STOP` and `Stop Tour` 100% clickable.
+- **`z-40` Panel Coexistence & Live E-Stop Continuity:** Step 4 auto-opens `PreFlightValidatorModal` (`z-40`) with a compact collapsible bottom bar (`Details ▾`, `Re-open Validator` recovery, live coral `E-STOP`, and `Stop Tour`); Step 12 auto-opens `ConfigMapperDrawer` (`z-40`, `data-tour="config-drawer"`) with a single left-docked summary card (`Re-open Config` recovery, live coral `E-STOP`, and `Stop Tour`). Leaving Step 4 or Step 12 auto-closes the tour-opened panel cleanly.
+- **Deterministic `500 ms` Click-Scroll & Background Screen-Hold:** Uses `requestAnimationFrame` cubic ease-in-out scrolling (`TOUR_SCROLL_DURATION_MS = 500`) only on step navigation when the target sits outside the dynamically measured sticky header + viewport bounds, locks background `wheel`/`touchmove`/scroll-keys while allowing internal scrolling inside `[data-tour="preflight-modal"]`, `[data-tour="config-drawer"]`, and `[data-tour="tour-quickjump-menu"]`, cancels previous animations on rapid clicks, and restores 100% of listeners on exit.
+- **Quick-Jump Gate, Responsive Skip & Safety Auto-Exit:** Groups all 13 steps by `TourPhase` (`Setup`, `Flight`, `Viz`, `Telemetry`, `Config & Safety`), auto-skips `fsm-stepper` cleanly below `xl` (`< 1280px`), ignores `ArrowLeft`/`ArrowRight`/`Escape` inside `<input>`/`<select>`/`<textarea>` while never blocking `Alt+Shift+X`, and terminates immediately on `LIVE WS` switch, `REMOTE E-STOP`, or any `z-50` safety modal (`TransitionOverlay`, `ArmedDroneGuardModal`, `PreFlightOverrideModal`).
 
 ---
 
@@ -116,9 +143,9 @@ Recreated cleanly in `src/ground_control/` (`preflight_config.yaml`, `preflight_
 ```text
 .
 ├── requirements.txt                          # Python deps (NumPy, OpenCV-ArUco, WebSockets, Matplotlib, PyYAML, Pytest)
-├── README.md                                 # Project Manual (Foundational + Self-Healing + Pre-Flight + GCS)
+├── README.md                                 # Full Project Manual (Foundational + Self-Healing + Validator + GCS + Tour)
 ├── docs/
-│   ├── TECHNICAL_DOCUMENTATION.md            # Publication-grade end-to-end mathematical & systems reference
+│   ├── TECHNICAL_DOCUMENTATION.md            # Complete mathematical & systems reference
 │   ├── swarm_gcs_documentation.md            # GCS wire protocols, PCA mode gate & UI state machines
 │   ├── system_architecture.md                # MagisV2 MSP <-> ROS 2 hardware data flow
 │   ├── drone_communication_and_control.md    # RC PWM scaling & MSP v1 packet specification
@@ -134,6 +161,20 @@ Recreated cleanly in `src/ground_control/` (`preflight_config.yaml`, `preflight_
     │   │   └── video_server.py               # Lane 2 lazy-subscribed MJPEG video streamer
     │   ├── test/test_preflight_validator.py  # Comprehensive unit suite for core, algo, motor & pipeline checks
     │   └── web_portal/                       # 100% offline React 18 + Three.js + TypeScript GCS UI
+    │       └── src/
+    │           ├── config/                   # constants.ts, profiles.ts, topicConfig.ts, validatorConfig.ts, tourConfig.ts
+    │           ├── types/                    # swarm.ts, validator.ts, tour.ts
+    │           ├── store/                    # swarmStore.ts, telemetryBuffer.ts, analytics.ts, validatorEngine.ts
+    │           ├── services/                 # mockSimulator.ts, wsClient.ts, topicAdapter.ts, flightRecorder.ts
+    │           └── components/
+    │               ├── tour/                 # OnboardingTour.tsx (3-cutout blur, 500ms scroll, Quick-Jump)
+    │               ├── preflight/            # PreFlightValidatorModal, ContinuousTelemetryGraphModal, MotorTestWorkbench, PipelineHealthStrip, TagVerificationCard, PreFlightOverrideModal
+    │               ├── drawers/              # ConfigMapperDrawer (z-40 + config-drawer), AllTopicsInspectorDrawer, PostFlightSummaryModal
+    │               ├── layout/               # TopCommandBar (? Tour), MissionControlStrip, AppShell, TransitionOverlay
+    │               ├── visualization/        # Arena3D, Circle2DView, Line2DView, VizStage
+    │               ├── camera/               # CameraPanel (Fit / 1:1 Native + 80% FOV guide)
+    │               ├── fleet/                # DroneFleetSection (N=1..10 adaptive layout)
+    │               └── safety/               # SwarmHealthPanel, EventConsole, ArmedDroneGuardModal
     ├── pluto_localization/                   # Physical USB Overhead Camera ArUco Localizer & SVD Calibrator
     ├── pluto_trajectory_controller/          # Per-drone 50 Hz Cascaded Offboard MagisV2 Trajectory Controller
     └── pluto_ros2_package/                   # custom_msgs, hardened plutodrone MSP driver & plutoserver
@@ -260,17 +301,18 @@ PYTHONNOUSERSITE=1 ros2 launch ground_control ground_control.launch.py \
   profile:=hardware_pluto num_drones:=4
 ```
 
-### Mode 5 — 100% Offline Static Web Portal (`MOCK` Simulator Mode)
+### Mode 5 — 100% Offline Static Web Portal (`MOCK` Simulator Mode & Interactive `? Tour`)
 ```bash
 cd src/ground_control/web_portal
 python3 -m http.server 4173 --bind 127.0.0.1 --directory dist
 ```
+Switch the top-bar source pill to **`MOCK`** to run synthetic 30 Hz swarm simulations, test **Live Graphs** (5-tab 30 s canvas plots), record **44-column CSV** flight logs, inspect the **3-Color Pre-Flight Validator**, or click **`? Tour`** in the top bar for the opt-in 13-step interactive walkthrough (`← / →` to navigate, `Esc` or `Stop Tour` to exit, `Alt+Shift+X` anytime for `REMOTE E-STOP`).
 
 ---
 
 ## 10. Documentation Index & Troubleshooting
 
-- **[Master Technical Documentation (`docs/TECHNICAL_DOCUMENTATION.md`)](docs/TECHNICAL_DOCUMENTATION.md)** — Complete 9-chapter engineering reference (architecture, MagisV2 MSP & `MSP_SET_MOTOR=214`, 16:9 optical frustum math, spline & self-healing derivations, 4-layer ROS graph audit, full topic/JSON SSOT, and Phase 5 verification matrix).
+- **[Master Technical Documentation (`docs/TECHNICAL_DOCUMENTATION.md`)](docs/TECHNICAL_DOCUMENTATION.md)** — Complete 9-chapter engineering reference (architecture, MagisV2 MSP & `MSP_SET_MOTOR=214`, 16:9 optical frustum math, spline & self-healing derivations, 4-layer ROS graph audit, full topic/JSON SSOT, and verification matrix).
 - **[Swarm GCS Wire & UI Specification (`docs/swarm_gcs_documentation.md`)](docs/swarm_gcs_documentation.md)**
 - **[Ground Control Package Guide (`src/ground_control/README.md`)](src/ground_control/README.md)**
 - **[Simulation & Unified Swarm Guide (`src/circular_wave_sim/README.md`)](src/circular_wave_sim/README.md)**
