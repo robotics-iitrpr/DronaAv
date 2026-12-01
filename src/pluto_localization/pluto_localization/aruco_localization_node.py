@@ -333,7 +333,7 @@ class ArucoLocalization(Node):
 
         self.declare_parameter('drone_id', 1)
         self.declare_parameter('marker_id', -1)             # -1 = the only marker in view
-        self.declare_parameter('marker_size_cm', 7.8) 
+        self.declare_parameter('marker_size_cm', 8.5) 
               # outer black square
         self.declare_parameter('camera_topic', '/camera/image_raw')
         self.declare_parameter('frame_width', 1280)         # MUST match the calibration resolution

@@ -62,17 +62,18 @@ src/pluto_trajectory_controller/
 | `drone_id` | `1` | Integer ID (`1..4`) namespacing `/dN_*` topics and services. |
 | `control_rate_hz` | `50.0` | Control loop frequency (`dt = 0.02 s`). |
 | `mass_kg` | `0.058` | Pluto 1.2 + ArUco marker mass (`kg`). |
-| `kp_pos` | `[1.2, 1.2, 2.2]` | Outer position P gains `[x, y, z]`. |
-| `ki_pos` | `[0.05, 0.05, 0.12]` | Outer position I gains `[x, y, z]` (`int_pos` clamped to `±0.6`). |
-| `kp_vel` | `[2.0, 2.0, 4.0]` | Inner velocity P gains `[x, y, z]`. |
-| `ki_vel` | `[0.22, 0.22, 0.50]` | Inner velocity I gains `[x, y, z]` (`int_vel` clamped to `±1.2`). |
+| `kp_pos` | `[1.4, 1.4, 2.2]` | Outer position P gains `[x, y, z]`. |
+| `ki_pos` | `[0.06, 0.06, 0.12]` | Outer position I gains `[x, y, z]` (`int_pos` clamped to `±0.6`). |
+| `kp_vel` | `[2.2, 2.2, 4.0]` | Inner velocity P gains `[x, y, z]`. |
+| `ki_vel` | `[0.26, 0.26, 0.50]` | Inner velocity I gains `[x, y, z]` (`int_vel` clamped to `±1.2`). |
 | `kd_vel` | `[0.0, 0.0, 0.0]` | Inner velocity D gains `[x, y, z]` (`0` avoids amplifying vision velocity noise). |
 | `magis_rc_rate`, `magis_rc_expo` | `90`, `65` | MagisV2 `lookupPitchRollRC` parameters (`rc_curves.cpp`) inverted by `_angle_deg_to_rc_delta()`. Set `magis_rc_rate <= 0` to fall back to linear `rc_per_deg`. |
 | `rc_per_deg` | `5.0` | Linear fallback scaling when `magis_rc_rate <= 0`. |
 | `max_angle_deg` | `12.0` | Commanded roll/pitch tilt clamp (`deg`). |
 | `roll_trim_deg`, `pitch_trim_deg` | `0.0`, `-0.50` | Static physical trim (`deg`) added before RC expo inversion. |
-| `rc_hover` | `1690` | Baseline direct-thrust hover PWM (`µs`) at `v_bat_ref` (`4.00 V`). |
-| `v_bat_ref`, `k_bat_hover` | `4.00`, `400.0` | Battery compensation (`µs/V`): `rc_hover_eff = clip(rc_hover - k_bat_hover * (bat_filt - v_bat_ref), rc_hover_min, rc_hover_max)`. |
+| `rc_hover` | `1696` | Baseline direct-thrust hover PWM (`µs`) at `v_bat_ref` (`4.00 V`). |
+| `v_bat_ref`, `k_bat_hover` | `4.00`, `220.0` | Normal battery slope (`µs/V` above `v_bat_knee`): `rc_hover - k_bat_hover * (bat_filt - v_bat_ref)`. |
+| `v_bat_knee`, `k_bat_low_hover` | `3.82`, `850.0` | Extra LiPo low-voltage sag boost (`µs/V`) below `3.82 V`. |
 | `rc_hover_min`, `rc_hover_max`, `bat_lpf_alpha` | `1560`, `1850`, `0.05` | Safe clamp (`µs`) and LPF smoothing factor on `SensorMsg.battery`. |
 | `k_thrust` | `800.0` | Thrust-to-PWM slope (`µs/N`) around `m * g`. |
 | `max_throttle_delta` | `150` | Clamps `rc_throttle` to `rc_hover_eff ± 150 µs`. |
@@ -133,7 +134,7 @@ src/pluto_trajectory_controller/
 
 ### 1. First-time workspace setup on the new PC
 ```bash
-git clone <repository-url> ~/DronaAv
+git clone https://github.com/robotics-iitrpr/DronaAv.git ~/DronaAv
 cd ~/DronaAv
 git checkout controller_node
 
@@ -178,8 +179,7 @@ source install/setup.bash
 3. **Terminal 3 — Localization:**
    ```bash
    ros2 launch pluto_localization aruco_localization.launch.py \
-     drone_id:=1 marker_id:=0 camera_topic:=/camera/image_raw \
-     camera_device:=/dev/video2 north_angle_deg:=0.0
+     drone_id:=1 marker_id:=0 camera_index:=2 camera_device:=/dev/video2 north_angle_deg:=0.0
    ```
    - Place the drone flat at home `(0, 0, 0)`, press `P`, then move to 4–6 spots across the floor pressing `P` at each until `Floor OK` appears and `/d1_odom` publishes steadily (`~20–30 Hz`).
 4. **Terminal 4 — Controller + Planner:**
@@ -206,3 +206,4 @@ source install/setup.bash
 
 - **Per-drone isolation (`drone_id`):** Parameterizing `drone_id` (`1..4`) namespaces all topics and services cleanly for multi-drone swarms (`plutodrone.launch.py`, `plutoserver.launch.py`, plus one localizer/controller pair per drone).
 - **Web / UI GCS via `TopicWebSocketBridge`:** Pass `publish_allowlist:="/d1_arm,/d2_arm,/d3_arm,/d4_arm"` so the GCS UI can monitor telemetry/odom and arm/disarm safely.
+

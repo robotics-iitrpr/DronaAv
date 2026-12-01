@@ -36,19 +36,20 @@ installed and running.
 2. Open a shell in the running container:
 
    ```bash
-   docker compose exec dronaav bash
+   docker volume create dronaav-calibration
    ```
 
-   ROS and the workspace are sourced automatically in interactive shells. If
-   you open a shell another way, run `source /workspace/install/setup.bash`.
-   Additional shells can be opened from the host with the same command above.
+3. Start an interactive container and forward port `8080`:
 
-   The host PC must be connected to the Pluto's Wi-Fi network. The container
-   connects to the drone over the host's network; camera access is through the
-   browser page and does not require passing a USB device into Docker.
+   ```bash
+   docker run --name dronaav --rm -it \
+     -p 127.0.0.1:8080:8080 \
+     --volume dronaav-calibration:/workspace/calibration-output \
+     dronaav:humble
+   ```
 
-To rebuild after changing source code, run `docker compose up --build -d` again.
-To stop the container while keeping calibration data, run:
+4. In the container terminal, source ROS, build the workspace, and source the
+   workspace overlay:
 
    ```bash
    docker compose -f compose.yaml -f compose.linux-gui.yaml down
