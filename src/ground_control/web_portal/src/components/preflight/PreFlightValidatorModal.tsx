@@ -1130,29 +1130,26 @@ export const PreFlightValidatorModal: React.FC = () => {
               <div className="space-y-3 rounded-xl border border-[#D6E6F7] bg-white p-3.5 shadow-2xs">
                 {/* Mode Toggle + Aspect Ratio + 1-Click Corrective Actions */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="inline-flex rounded-lg border border-[#D6E6F7] bg-[#F1F6FC] p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setActiveMode('line_wave')}
-                      className={`rounded-md px-3 py-1 text-xs font-bold ${
-                        activeMode === 'line_wave'
-                          ? 'bg-[#2563EB] text-white'
-                          : 'text-[#475569]'
-                      }`}
-                    >
-                      Task 1: Line Wave
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveMode('circle_wave')}
-                      className={`rounded-md px-3 py-1 text-xs font-bold ${
-                        activeMode === 'circle_wave'
-                          ? 'bg-[#2563EB] text-white'
-                          : 'text-[#475569]'
-                      }`}
-                    >
-                      Task 2: Circular Wave
-                    </button>
+                  <div className="inline-flex flex-wrap rounded-lg border border-[#D6E6F7] bg-[#F1F6FC] p-0.5">
+                    {([
+                      { id: 'hover', label: 'Hover' },
+                      { id: 'move_x', label: 'Move +X' },
+                      { id: 'line_wave', label: 'Task 1: Line Wave' },
+                      { id: 'circle_wave', label: 'Task 2: Circular Wave' },
+                    ] as const).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setActiveMode(tab.id)}
+                        className={`rounded-md px-2.5 py-1 text-xs font-bold ${
+                          activeMode === tab.id
+                            ? 'bg-[#2563EB] text-white'
+                            : 'text-[#475569]'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">

@@ -721,21 +721,21 @@ export const ContinuousTelemetryGraphModal: React.FC = () => {
                     id: `${d.namespace}_gx`,
                     label: `${d.namespace} ωx`,
                     color: d.color,
-                    values: extractDroneSeries(d.namespace, (p) => p.gyroX ?? null),
+                    values: extractDroneSeries(d.namespace, (p) => p.gyroXDps ?? null),
                   },
                   {
                     id: `${d.namespace}_gy`,
                     label: `${d.namespace} ωy`,
                     color: d.color,
                     dashed: true,
-                    values: extractDroneSeries(d.namespace, (p) => p.gyroY ?? null),
+                    values: extractDroneSeries(d.namespace, (p) => p.gyroYDps ?? null),
                   },
                   {
                     id: `${d.namespace}_gz`,
                     label: `${d.namespace} ωz`,
                     color: '#64748B',
                     dashed: true,
-                    values: extractDroneSeries(d.namespace, (p) => p.gyroZ ?? null),
+                    values: extractDroneSeries(d.namespace, (p) => p.gyroZDps ?? null),
                   },
                 ])}
               />
@@ -760,7 +760,7 @@ export const ContinuousTelemetryGraphModal: React.FC = () => {
                   id: `${d.namespace}_acc`,
                   label: `${d.namespace} ||a||`,
                   color: d.color,
-                  values: extractDroneSeries(d.namespace, (p) => p.accNorm ?? null),
+                  values: extractDroneSeries(d.namespace, (p) => p.accNormMps2 ?? null),
                 }))}
               />
             </div>

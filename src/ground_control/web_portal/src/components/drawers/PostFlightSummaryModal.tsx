@@ -31,9 +31,13 @@ export const PostFlightSummaryModal: React.FC = () => {
                 Post-Flight Telemetry & Accuracy Report
               </h2>
               <p className="text-[11px] text-[#475569]">
-                {summary.mode === 'line_wave'
-                  ? 'Task 1: Line Formation Wave'
-                  : 'Task 2: Circular Formation Wave'}{' '}
+                {summary.mode === 'hover'
+                  ? 'Hover Hold'
+                  : summary.mode === 'move_x'
+                    ? 'Move +X Step'
+                    : summary.mode === 'line_wave'
+                      ? 'Task 1: Line Formation Wave'
+                      : 'Task 2: Circular Formation Wave'}{' '}
                 · {summary.droneCount} Drones · {summary.sampleCount} Rows
               </p>
             </div>

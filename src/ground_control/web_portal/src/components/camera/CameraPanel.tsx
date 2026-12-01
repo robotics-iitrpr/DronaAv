@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, Maximize2, Minimize2, RefreshCw, Scan } from 'lucide-react';
+import { Camera, Crosshair, Maximize2, Minimize2, RefreshCw, RotateCcw, Scan, Trash2, Undo2 } from 'lucide-react';
 import { SAFETY_THRESHOLDS } from '../../config/constants';
 import { buildVideoStreamUrl } from '../../config/topicConfig';
 import { PROFILE_CAMERA_DEFAULTS } from '../../config/validatorConfig';
@@ -414,12 +414,14 @@ export const CameraPanel: React.FC = () => {
   const params = useSwarmStore((s) => s.formationParams);
   const selectedCameraTopic = useSwarmStore((s) => s.selectedCameraTopic);
   const cameraFps = useSwarmStore((s) => s.cameraFps);
+  const arucoFloorStatus = useSwarmStore((s) => s.arucoFloorStatus);
 
   const setSelectedCameraTopic = useSwarmStore(
     (s) => s.setSelectedCameraTopic
   );
   const setCameraFps = useSwarmStore((s) => s.setCameraFps);
   const reconnectCamera = useSwarmStore((s) => s.reconnectCamera);
+  const sendFloorCalCmd = useSwarmStore((s) => s.sendFloorCalCmd);
 
   const [streamError, setStreamError] = useState(false);
   const [streamLoaded, setStreamLoaded] = useState(false);
@@ -603,6 +605,86 @@ export const CameraPanel: React.FC = () => {
           }}
         />
       </div>
+
+      {/* Overhead ArUco Floor Calibration & Track Bar (replaces OpenCV GUI hotkeys) */}
+      {sourceMode === 'live' && (profileId === 'hardware_pluto' || arucoFloorStatus.hasDiagnostics) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#D6E6F7] bg-[#F8FBFF] px-3 py-2 rounded-b-xl">
+          <div className="flex items-center gap-1.5 text-[11px]">
+            <span className="font-bold text-[#0F172A]">Floor Calibration:</span>
+            {arucoFloorStatus.floorSampling ? (
+              <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono tabular-nums text-[10px] font-bold text-amber-800 animate-pulse">
+                Sampling {arucoFloorStatus.floorSampleProgress}/{arucoFloorStatus.floorSampleTarget}
+              </span>
+            ) : !arucoFloorStatus.hasDiagnostics ? (
+              <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-[#475569]">
+                N/A (awaiting /aruco/diagnostics)
+              </span>
+            ) : arucoFloorStatus.originLocked ? (
+              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono tabular-nums text-[10px] font-bold text-emerald-800">
+                Floor OK · {arucoFloorStatus.floorPoints ?? 0} pts
+                {arucoFloorStatus.floorRmsCm !== null ? ` · RMS ${arucoFloorStatus.floorRmsCm.toFixed(2)} cm` : ''}
+              </span>
+            ) : (
+              <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono tabular-nums text-[10px] font-bold text-amber-800">
+                Uncalibrated ({arucoFloorStatus.floorPoints ?? 0}/6 pts)
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {arucoFloorStatus.floorSampling ? (
+              <button
+                type="button"
+                onClick={() => void sendFloorCalCmd('cancel_sample')}
+                title="Cancel in-progress 30-frame floor point sampling"
+                className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 font-mono text-[10px] font-bold text-amber-800 hover:bg-amber-100"
+              >
+                <Crosshair className="h-3 w-3" />
+                <span>Cancel Sample</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void sendFloorCalCmd('add_point')}
+                title="Rest drone on floor and sample 30 frames (replaces OpenCV 'P')"
+                className="inline-flex items-center gap-1 rounded-md border border-[#CBE0F5] bg-white px-2 py-1 font-mono text-[10px] font-bold text-[#0284C7] hover:bg-[#EFF6FF]"
+              >
+                <Crosshair className="h-3 w-3" />
+                <span>+ Floor Pt</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void sendFloorCalCmd('undo')}
+              disabled={(arucoFloorStatus.floorPoints ?? 0) === 0}
+              title="Undo last floor point (replaces OpenCV 'U')"
+              className="inline-flex items-center gap-1 rounded-md border border-[#D6E6F7] bg-white px-2 py-1 font-mono text-[10px] font-bold text-[#475569] hover:bg-[#F1F6FC] disabled:opacity-40"
+            >
+              <Undo2 className="h-3 w-3" />
+              <span>Undo</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void sendFloorCalCmd('clear')}
+              disabled={(arucoFloorStatus.floorPoints ?? 0) === 0 && !arucoFloorStatus.floorSampling}
+              title="Clear all floor calibration points and stop sampling (replaces OpenCV 'X')"
+              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-1 font-mono text-[10px] font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-40"
+            >
+              <Trash2 className="h-3 w-3" />
+              <span>Clear</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void sendFloorCalCmd('reset_tracks')}
+              title="Reset Kalman filter tracks (replaces OpenCV 'R')"
+              className="inline-flex items-center gap-1 rounded-md border border-[#D6E6F7] bg-white px-2 py-1 font-mono text-[10px] font-bold text-[#475569] hover:bg-[#F1F6FC]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Reset Tracks</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 

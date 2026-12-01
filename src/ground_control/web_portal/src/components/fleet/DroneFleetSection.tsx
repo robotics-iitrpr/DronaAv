@@ -467,18 +467,18 @@ const DroneTelemetryCard: React.FC<{
       {/* Live Attitude Horizon + 3-Axis Gyroscope & MagisV2 FC Strip */}
       <div className="mt-2 flex items-center gap-2 rounded-lg border border-[#E6F0FA] bg-[#F8FBFF] p-2">
         <ArtificialHorizonDial
-          rollDeg={drone.rollDeg}
-          pitchDeg={drone.pitchDeg}
+          rollDeg={drone.rollDeg ?? null}
+          pitchDeg={drone.pitchDeg ?? null}
           yawDeg={drone.yawDeg}
         />
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-center justify-between font-mono tabular-nums text-[10px]">
             <span className="font-bold text-[#0F172A]">
-              R {drone.rollDeg !== null ? `${drone.rollDeg >= 0 ? '+' : ''}${drone.rollDeg.toFixed(1)}°` : 'N/A'}{' '}
-              · P {drone.pitchDeg !== null ? `${drone.pitchDeg >= 0 ? '+' : ''}${drone.pitchDeg.toFixed(1)}°` : 'N/A'}
+              R {drone.rollDeg != null ? `${drone.rollDeg >= 0 ? '+' : ''}${drone.rollDeg.toFixed(1)}°` : 'N/A'}{' '}
+              · P {drone.pitchDeg != null ? `${drone.pitchDeg >= 0 ? '+' : ''}${drone.pitchDeg.toFixed(1)}°` : 'N/A'}
             </span>
             <span className="font-semibold text-[#0284C7]">
-              ||a|| {drone.accNormMps2 !== null ? `${drone.accNormMps2.toFixed(2)}` : '—'}
+              ||a|| {drone.accNormMps2 != null ? `${drone.accNormMps2.toFixed(2)}` : '—'}
             </span>
           </div>
           <div className="flex items-center justify-between rounded bg-white px-1.5 py-0.5 font-mono tabular-nums text-[9px] text-[#334155] border border-[#E6F0FA]">

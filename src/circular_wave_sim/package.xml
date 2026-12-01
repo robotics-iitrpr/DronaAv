@@ -3,7 +3,7 @@
 <package format="3">
   <name>circular_wave_sim</name>
   <version>0.1.0</version>
-  <description>Multi-quadrotor Gazebo Harmonic simulation, circular rotating wave trajectory generator, and live Ground Control integration package.</description>
+  <description>Multi-quadrotor self-healing swarm trajectory planner (Hover, Move+X, Line Wave, Circular Wave) and Ground Control integration package.</description>
   <maintainer email="noreply@example.org">Swarm Simulation Maintainer</maintainer>
   <license>Apache-2.0</license>
 
@@ -21,7 +21,6 @@
   <exec_depend>python3-matplotlib</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-opencv</exec_depend>
-  <exec_depend>ros_gz_bridge</exec_depend>
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>

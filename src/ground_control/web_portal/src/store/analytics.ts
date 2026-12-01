@@ -63,6 +63,19 @@ export function computeVisibleFootprintAtHeight(
   };
 }
 
+export function formatTaskModeLabel(mode: SwarmTaskMode): string {
+  switch (mode) {
+    case 'hover':
+      return 'Hover Hold';
+    case 'move_x':
+      return 'Move +X Step';
+    case 'line_wave':
+      return 'Task 1: Line Wave';
+    case 'circle_wave':
+      return 'Task 2: Circular Wave';
+  }
+}
+
 export function detectReportedModeFromFsm(
   rawFsmState: string | null,
   swarmState: SwarmSelfHealingSnapshot | null = null
@@ -70,15 +83,16 @@ export function detectReportedModeFromFsm(
   if (swarmState?.task_mode) {
     return swarmState.task_mode;
   }
-  if (swarmState?.formation?.formation_type === 'LINE_WAVE') {
-    return 'line_wave';
-  }
-  if (swarmState?.formation?.formation_type === 'CIRCULAR_WAVE') {
-    return 'circle_wave';
-  }
+  const ftype = swarmState?.formation?.formation_type;
+  if (ftype === 'HOVER') return 'hover';
+  if (ftype === 'MOVE_X') return 'move_x';
+  if (ftype === 'LINE_WAVE') return 'line_wave';
+  if (ftype === 'CIRCULAR_WAVE') return 'circle_wave';
   if (!rawFsmState) return null;
   const upper = rawFsmState.trim().toUpperCase();
   if (!upper) return null;
+  if (upper === 'HOVER') return 'hover';
+  if (upper === 'MOVE_X') return 'move_x';
   if (upper.includes('LINE')) return 'line_wave';
   if (upper.includes('CIRC') || upper.includes('ORBIT')) {
     return 'circle_wave';
@@ -416,8 +430,7 @@ export function evaluateSwarmTelemetry(
     liveContext.rawFsmState,
     swarmSnap
   );
-  const modeTitle =
-    mode === 'line_wave' ? 'Task 1: Line Wave' : 'Task 2: Circular Wave';
+  const modeTitle = formatTaskModeLabel(mode);
 
   let modeAvailable = true;
   let modeUnavailableTitle: string | null = null;
@@ -836,7 +849,8 @@ export function runPreFlightValidation(
   });
 
   // 2. 10 ft Overhead Camera 2D Rectangular FOV Coverage at Crest (HFOV + VFOV)
-  const crestZ = params.zBase + params.amplitude;
+  const isStaticTask = mode === 'hover' || mode === 'move_x';
+  const crestZ = isStaticTask ? params.zBase : params.zBase + params.amplitude;
   const aspectRatio = params.cameraAspectRatio ?? 4 / 3;
   const crestFootprint = computeVisibleFootprintAtHeight(
     params.ceilingHeight,
@@ -847,18 +861,32 @@ export function runPreFlightValidation(
   const dualBonusX = n >= 5 ? 0.30 : 0;
   const usableHalfX = Math.max(0, crestFootprint.halfWidthX + dualBonusX - 0.10);
   const usableHalfY = Math.max(0, crestFootprint.halfWidthY - 0.10);
+  const stepHalfX =
+    mode === 'move_x'
+      ? Math.abs(params.deltaX ?? 0.4) + (n > 1 ? ((n - 1) * params.lineSpacing) * 0.5 : 0.05)
+      : n > 1
+        ? ((n - 1) * params.lineSpacing) * 0.5
+        : 0.05;
+  const stepHalfY =
+    mode === 'move_x'
+      ? Math.abs(params.deltaY ?? 0.0) + 0.05
+      : 0.05;
   const reqFovHalfX =
-    mode === 'line_wave'
-      ? params.lineAxis === 'X'
-        ? Math.max(0, ((n - 1) * params.lineSpacing) / 2)
-        : 0.05
-      : params.circleRadius;
+    isStaticTask
+      ? stepHalfX
+      : mode === 'line_wave'
+        ? params.lineAxis === 'X'
+          ? Math.max(0, ((n - 1) * params.lineSpacing) / 2)
+          : 0.05
+        : params.circleRadius;
   const reqFovHalfY =
-    mode === 'line_wave'
-      ? params.lineAxis === 'Y'
-        ? Math.max(0, ((n - 1) * params.lineSpacing) / 2)
-        : 0.05
-      : params.circleRadius;
+    isStaticTask
+      ? stepHalfY
+      : mode === 'line_wave'
+        ? params.lineAxis === 'Y'
+          ? Math.max(0, ((n - 1) * params.lineSpacing) / 2)
+          : 0.05
+        : params.circleRadius;
   const marginX = usableHalfX - reqFovHalfX;
   const marginY = usableHalfY - reqFovHalfY;
   const worstMargin = Math.min(marginX, marginY);
@@ -884,19 +912,23 @@ export function runPreFlightValidation(
   });
 
   // 3. Geofence & Ground-Effect Floor Clearance
-  const troughZ = params.zBase - params.amplitude;
+  const troughZ = isStaticTask ? params.zBase : params.zBase - params.amplitude;
   const reqHalfX =
-    mode === 'line_wave'
-      ? params.lineAxis === 'X'
-        ? ((n - 1) * params.lineSpacing) / 2
-        : 0.15
-      : params.circleRadius;
+    isStaticTask
+      ? stepHalfX
+      : mode === 'line_wave'
+        ? params.lineAxis === 'X'
+          ? ((n - 1) * params.lineSpacing) / 2
+          : 0.15
+        : params.circleRadius;
   const reqHalfY =
-    mode === 'line_wave'
-      ? params.lineAxis === 'Y'
-        ? ((n - 1) * params.lineSpacing) / 2
-        : 0.15
-      : params.circleRadius;
+    isStaticTask
+      ? stepHalfY
+      : mode === 'line_wave'
+        ? params.lineAxis === 'Y'
+          ? ((n - 1) * params.lineSpacing) / 2
+          : 0.15
+        : params.circleRadius;
 
   let geoStatus: ValidationSeverity = 'PASS';
   if (
@@ -925,11 +957,22 @@ export function runPreFlightValidation(
   });
 
   // 4. Pluto 1.2 Dynamic Velocity & Acceleration Feasibility
-  const peakVxy = mode === 'circle_wave' ? omegaRot * params.circleRadius : 0;
-  const peakVz = omegaWave * params.amplitude;
+  const moveDur = Math.max(0.5, params.moveDurationSec ?? 2.5);
+  const moveDist = Math.hypot(params.deltaX ?? 0.4, params.deltaY ?? 0.0);
+  const peakVxy =
+    mode === 'circle_wave'
+      ? omegaRot * params.circleRadius
+      : mode === 'move_x'
+        ? (1.875 * moveDist) / moveDur
+        : 0;
+  const peakVz = isStaticTask ? 0 : omegaWave * params.amplitude;
   const peakAxy =
-    mode === 'circle_wave' ? omegaRot * omegaRot * params.circleRadius : 0;
-  const peakAz = omegaWave * omegaWave * params.amplitude;
+    mode === 'circle_wave'
+      ? omegaRot * omegaRot * params.circleRadius
+      : mode === 'move_x'
+        ? (5.7735 * moveDist) / (moveDur * moveDur)
+        : 0;
+  const peakAz = isStaticTask ? 0 : omegaWave * omegaWave * params.amplitude;
   const peakAccel = Math.hypot(peakAxy, peakAz);
 
   let dynStatus: ValidationSeverity = 'PASS';
@@ -1045,6 +1088,27 @@ export function buildRosLaunchCommandString(
   mode: SwarmTaskMode,
   params: FormationParams
 ): string {
+  if (mode === 'hover') {
+    return [
+      'ros2 run circular_wave_sim unified_healing_swarm --ros-args',
+      '-p task:=hover',
+      `-p num_drones:=${params.numDrones}`,
+      `-p z_base:=${params.zBase.toFixed(2)}`,
+      `-p d_safe:=${params.dSafe.toFixed(2)}`,
+    ].join(' ');
+  }
+  if (mode === 'move_x') {
+    return [
+      'ros2 run circular_wave_sim unified_healing_swarm --ros-args',
+      '-p task:=move_x',
+      `-p num_drones:=${params.numDrones}`,
+      `-p z_base:=${params.zBase.toFixed(2)}`,
+      `-p delta_x:=${(params.deltaX ?? 0.4).toFixed(2)}`,
+      `-p delta_y:=${(params.deltaY ?? 0.0).toFixed(2)}`,
+      `-p move_duration:=${(params.moveDurationSec ?? 2.5).toFixed(2)}`,
+      `-p d_safe:=${params.dSafe.toFixed(2)}`,
+    ].join(' ');
+  }
   if (mode === 'line_wave') {
     const axisDeg = params.lineAxis === 'Y' ? '90.0' : '0.0';
     return [

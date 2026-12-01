@@ -2,10 +2,12 @@ import React, { useEffect } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   CircleDot,
   Clock,
   Compass,
+  Crosshair,
   Disc,
   LineChart,
   ListTree,
@@ -14,6 +16,7 @@ import {
   RotateCcw,
   Settings2,
   ShieldAlert,
+  SlidersHorizontal,
   Video,
   Waves,
   XCircle,
@@ -59,6 +62,7 @@ export const TopCommandBar: React.FC = () => {
   const toggleCsvRecording = useSwarmStore((s) => s.toggleCsvRecording);
   const setTopicsDrawerOpen = useSwarmStore((s) => s.setTopicsDrawerOpen);
   const setConfigDrawerOpen = useSwarmStore((s) => s.setConfigDrawerOpen);
+  const setPidDrawerOpen = useSwarmStore((s) => s.setPidDrawerOpen);
   const executeCommand = useSwarmStore((s) => s.executeCommand);
   const startTour = useSwarmStore((s) => s.startTour);
   const stopTour = useSwarmStore((s) => s.stopTour);
@@ -202,6 +206,36 @@ export const TopCommandBar: React.FC = () => {
               type="button"
               role="tab"
               disabled={transitionActive}
+              aria-selected={activeMode === 'hover'}
+              onClick={() => requestModeSwitch('hover')}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                activeMode === 'hover'
+                  ? 'bg-[#2563EB] text-white shadow-sm'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              <Crosshair className="h-3.5 w-3.5" />
+              Hover
+            </button>
+            <button
+              type="button"
+              role="tab"
+              disabled={transitionActive}
+              aria-selected={activeMode === 'move_x'}
+              onClick={() => requestModeSwitch('move_x')}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                activeMode === 'move_x'
+                  ? 'bg-[#2563EB] text-white shadow-sm'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              <ArrowRight className="h-3.5 w-3.5" />
+              Move +X
+            </button>
+            <button
+              type="button"
+              role="tab"
+              disabled={transitionActive}
               aria-selected={activeMode === 'line_wave'}
               onClick={() => requestModeSwitch('line_wave')}
               className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-60 ${
@@ -211,7 +245,7 @@ export const TopCommandBar: React.FC = () => {
               }`}
             >
               <Waves className="h-3.5 w-3.5" />
-              Task 1: Line Wave
+              Line Wave
             </button>
             <button
               type="button"
@@ -226,7 +260,7 @@ export const TopCommandBar: React.FC = () => {
               }`}
             >
               <CircleDot className="h-3.5 w-3.5" />
-              Task 2: Circular Wave
+              Circular Wave
             </button>
           </div>
 
@@ -356,6 +390,16 @@ export const TopCommandBar: React.FC = () => {
           >
             <Settings2 className="h-3.5 w-3.5 text-[#475569]" />
             <span>Config</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPidDrawerOpen(true)}
+            className="flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-white px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-[#F1F6FC] transition"
+            title="Live Controller PID Tuner (replaces desktop pid_tuner_gui)"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 text-[#0284C7]" />
+            <span>PID</span>
           </button>
 
           {sourceMode === 'mock' && (

@@ -37,12 +37,37 @@ export const MissionControlStrip: React.FC = () => {
   const bypassLocalization = useSwarmStore((s) => s.bypassLocalization);
   const setBypassLocalization = useSwarmStore((s) => s.setBypassLocalization);
   const latchedInFlight = useSwarmStore((s) => s.preflightSnapshot.latched);
+  const activeMode = useSwarmStore((s) => s.activeMode);
+  const formationParams = useSwarmStore((s) => s.formationParams);
+  const dispatchTaskWithParams = useSwarmStore((s) => s.dispatchTaskWithParams);
   const injectMockDriftSpike = useSwarmStore((s) => s.injectMockDriftSpike);
   const injectMockFreezeDrone = useSwarmStore((s) => s.injectMockFreezeDrone);
   const injectMockDropOdom = useSwarmStore((s) => s.injectMockDropOdom);
   const injectMockInstantKill = useSwarmStore((s) => s.injectMockInstantKill);
 
   const [armConfirmPending, setArmConfirmPending] = useState(false);
+  const [draftZBase, setDraftZBase] = useState(formationParams.zBase);
+  const [draftDeltaX, setDraftDeltaX] = useState(formationParams.deltaX ?? 0.4);
+  const [draftDeltaY, setDraftDeltaY] = useState(formationParams.deltaY ?? 0.0);
+  const [draftRadius, setDraftRadius] = useState(formationParams.circleRadius);
+  const [draftSpacing, setDraftSpacing] = useState(formationParams.lineSpacing);
+  const [draftAmp, setDraftAmp] = useState(formationParams.amplitude);
+
+  useEffect(() => {
+    setDraftZBase(formationParams.zBase);
+    setDraftDeltaX(formationParams.deltaX ?? 0.4);
+    setDraftDeltaY(formationParams.deltaY ?? 0.0);
+    setDraftRadius(formationParams.circleRadius);
+    setDraftSpacing(formationParams.lineSpacing);
+    setDraftAmp(formationParams.amplitude);
+  }, [
+    formationParams.zBase,
+    formationParams.deltaX,
+    formationParams.deltaY,
+    formationParams.circleRadius,
+    formationParams.lineSpacing,
+    formationParams.amplitude,
+  ]);
 
   const anyArmed = drones.some((d) => d.armed);
 
@@ -325,6 +350,122 @@ export const MissionControlStrip: React.FC = () => {
             </span>
           </div>
         )}
+
+        {/* Tier 4: Live Trajectory Parameters Bar (Zero-Terminal Trajectory Switching) */}
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-[#E6F0FA] pt-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-bold text-[#0F172A]">
+              Live Trajectory Config:
+            </span>
+            <label className="inline-flex items-center gap-1 rounded-md border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-0.5">
+              <span className="font-semibold text-[#475569]">z_base (m)</span>
+              <input
+                type="number"
+                step={0.05}
+                min={0.25}
+                max={2.6}
+                value={draftZBase}
+                onChange={(e) => setDraftZBase(Number(e.target.value))}
+                className="w-14 bg-transparent font-mono font-bold text-[#0F172A] focus:outline-none"
+              />
+            </label>
+            {activeMode === 'move_x' && (
+              <>
+                <label className="inline-flex items-center gap-1 rounded-md border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-0.5">
+                  <span className="font-semibold text-[#475569]">ΔX (m)</span>
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={-2.0}
+                    max={2.0}
+                    value={draftDeltaX}
+                    onChange={(e) => setDraftDeltaX(Number(e.target.value))}
+                    className="w-14 bg-transparent font-mono font-bold text-[#0F172A] focus:outline-none"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1 rounded-md border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-0.5">
+                  <span className="font-semibold text-[#475569]">ΔY (m)</span>
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={-2.0}
+                    max={2.0}
+                    value={draftDeltaY}
+                    onChange={(e) => setDraftDeltaY(Number(e.target.value))}
+                    className="w-14 bg-transparent font-mono font-bold text-[#0F172A] focus:outline-none"
+                  />
+                </label>
+              </>
+            )}
+            {activeMode === 'circle_wave' && (
+              <label className="inline-flex items-center gap-1 rounded-md border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-0.5">
+                <span className="font-semibold text-[#475569]">Radius (m)</span>
+                <input
+                  type="number"
+                  step={0.05}
+                  min={0.2}
+                  max={2.5}
+                  value={draftRadius}
+                  onChange={(e) => setDraftRadius(Number(e.target.value))}
+                  className="w-14 bg-transparent font-mono font-bold text-[#0F172A] focus:outline-none"
+                />
+              </label>
+            )}
+            {activeMode === 'line_wave' && (
+              <label className="inline-flex items-center gap-1 rounded-md border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-0.5">
+                <span className="font-semibold text-[#475569]">Spacing (m)</span>
+                <input
+                  type="number"
+                  step={0.05}
+                  min={0.3}
+                  max={2.5}
+                  value={draftSpacing}
+                  onChange={(e) => setDraftSpacing(Number(e.target.value))}
+                  className="w-14 bg-transparent font-mono font-bold text-[#0F172A] focus:outline-none"
+                />
+              </label>
+            )}
+            {(activeMode === 'line_wave' || activeMode === 'circle_wave') && (
+              <label className="inline-flex items-center gap-1 rounded-md border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-0.5">
+                <span className="font-semibold text-[#475569]">Amp (m)</span>
+                <input
+                  type="number"
+                  step={0.05}
+                  min={0.0}
+                  max={1.0}
+                  value={draftAmp}
+                  onChange={(e) => setDraftAmp(Number(e.target.value))}
+                  className="w-14 bg-transparent font-mono font-bold text-[#0F172A] focus:outline-none"
+                />
+              </label>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={transitionActive}
+            onClick={() =>
+              void dispatchTaskWithParams(activeMode, {
+                zBase: Number.isFinite(draftZBase) ? draftZBase : formationParams.zBase,
+                deltaX: Number.isFinite(draftDeltaX) ? draftDeltaX : formationParams.deltaX,
+                deltaY: Number.isFinite(draftDeltaY) ? draftDeltaY : formationParams.deltaY,
+                circleRadius: Number.isFinite(draftRadius)
+                  ? draftRadius
+                  : formationParams.circleRadius,
+                lineSpacing: Number.isFinite(draftSpacing)
+                  ? draftSpacing
+                  : formationParams.lineSpacing,
+                amplitude: Number.isFinite(draftAmp) ? draftAmp : formationParams.amplitude,
+              })
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#0284C7] bg-[#EFF6FF] px-3 py-1 font-mono text-[11px] font-bold text-[#0284C7] hover:bg-[#DBEAFE] disabled:opacity-60 transition"
+          >
+            <Play className="h-3 w-3" />
+            <span>
+              {activeMode === 'move_x' ? 'Apply & Step Move +X' : 'Apply / Sync Task Live'}
+            </span>
+          </button>
+        </div>
       </div>
     </section>
   );

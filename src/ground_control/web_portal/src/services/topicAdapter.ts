@@ -288,9 +288,9 @@ export class ConfigurableTopicAdapter {
           const pitch = Number(arr[1]) || 1500;
           const throttle = Number(arr[2]) || 1000;
           const yaw = Number(arr[3]) || 1500;
-          telemetryBuffer.updateRcPwm(slot.id, { roll, pitch, throttle, yaw });
-          if (arr.length >= 8) {
-            const aux4 = Number(arr[7]) || 1000;
+          const aux4 = arr.length >= 8 ? Number(arr[7]) || 1000 : undefined;
+          telemetryBuffer.updateRcPwm(slot.id, { roll, pitch, throttle, yaw, aux4 });
+          if (aux4 !== undefined) {
             telemetryBuffer.updateArmed(slot.id, aux4 >= 1400, nowMs);
           }
           return;
@@ -299,13 +299,14 @@ export class ConfigurableTopicAdapter {
         const pitch = extractNumberByPath(msg, fp.rcPitch);
         const throttle = extractNumberByPath(msg, fp.rcThrottle);
         const yaw = extractNumberByPath(msg, fp.rcYaw);
+        const aux4 = extractNumberByPath(msg, 'rc_aux4');
         if (
           roll !== undefined &&
           pitch !== undefined &&
           throttle !== undefined &&
           yaw !== undefined
         ) {
-          telemetryBuffer.updateRcPwm(slot.id, { roll, pitch, throttle, yaw });
+          telemetryBuffer.updateRcPwm(slot.id, { roll, pitch, throttle, yaw, aux4 });
         }
       });
 

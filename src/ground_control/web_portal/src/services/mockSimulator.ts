@@ -270,6 +270,7 @@ interface SimDroneInternal {
   cmdVel: Vec3;
   yawDeg: number;
   armed: boolean;
+  evicted?: boolean;
   batteryV: number;
   status: DroneSelfHealingStatus;
   psi: number;
@@ -291,6 +292,8 @@ interface SimDroneInternal {
   landStartZ: number;
   landStartVz: number;
   landDuration: number;
+  ptStart: Vec3;
+  ptTarget: Vec3;
 }
 
 export interface MockFaultState {
@@ -303,10 +306,11 @@ export interface MockFaultState {
 export class MockSwarmSimulator {
   private timer: number | null = null;
   private config: TopicConfig;
-  private mode: SwarmTaskMode = 'circle_wave';
+  private mode: SwarmTaskMode = 'hover';
   private params: FormationParams;
-  private shState: SelfHealingFsmState = 'CIRCULAR_WAVE';
+  private shState: SelfHealingFsmState = 'HOVER';
   private fsmStage: FsmStage = 'WAVE';
+  private ptDurationSec = 2.0;
   private simClockSec = 0;
   private stageStartSec = 0;
   private wavePhaseRad = 0;
@@ -452,6 +456,41 @@ export class MockSwarmSimulator {
     this.start();
   }
 
+  public switchModeLive(
+    mode: SwarmTaskMode,
+    nextParams?: FormationParams
+  ): void {
+    if (nextParams) {
+      this.params = { ...nextParams };
+    }
+    this.mode = mode;
+    this.frozen = false;
+    this.estopActive = false;
+    this.waveAmpGain = 0;
+    this.orbitGain = 0;
+    this.waveVelGain = 0;
+    this.drones.forEach((d) => {
+      if (d.status !== 'EVICTED') d.armed = true;
+    });
+    if (mode === 'hover') {
+      this.seedPointToPoint(0, 0, 1.8);
+      this.setShState('HOVER', `Live switch -> HOVER (z=${this.params.zBase.toFixed(2)}m)`);
+    } else if (mode === 'move_x') {
+      const dx = this.params.deltaX ?? 0.4;
+      const dy = this.params.deltaY ?? 0.0;
+      const dur = Math.max(0.5, this.params.moveDurationSec ?? 2.5);
+      this.seedPointToPoint(dx, dy, dur);
+      this.setShState('MOVE_X', `Live switch -> MOVE_X (dx=${dx.toFixed(2)}m, dy=${dy.toFixed(2)}m)`);
+    } else if (mode === 'line_wave') {
+      this.seedLineReconfig();
+      this.setShState('ALIGN_LINE', 'Live switch -> ALIGN_LINE');
+    } else {
+      this.seedPolarReconfig(2.2);
+      this.setShState('ALIGN_CIRCLE', 'Live switch -> ALIGN_CIRCLE');
+    }
+    this.emitSwarmStateJson();
+  }
+
   public resetForCleanRestart(
     mode: SwarmTaskMode,
     config: TopicConfig,
@@ -522,7 +561,14 @@ export class MockSwarmSimulator {
     this.currentLineLength = this.targetLineLength;
     this.reconfigProgress = 1;
     this.estopActive = false;
-    this.shState = this.mode === 'line_wave' ? 'LINE_WAVE' : 'CIRCULAR_WAVE';
+    this.shState =
+      this.mode === 'hover'
+        ? 'HOVER'
+        : this.mode === 'move_x'
+          ? 'MOVE_X'
+          : this.mode === 'line_wave'
+            ? 'LINE_WAVE'
+            : 'CIRCULAR_WAVE';
     this.fsmStage = 'WAVE';
 
     this.drones = this.config.drones.map((slot, i) => {
@@ -533,16 +579,23 @@ export class MockSwarmSimulator {
       const lineY = this.params.lineAxis === 'Y' ? coord : 0;
       let x = this.targetRadius * Math.cos(psi);
       let y = this.targetRadius * Math.sin(psi);
-      let z = this.params.zBase + this.params.amplitude * Math.sin(phi);
-      if (this.mode === 'line_wave') {
-        x = lineX;
-        y = lineY;
+      let z =
+        this.mode === 'hover' || this.mode === 'move_x'
+          ? this.params.zBase
+          : this.params.zBase + this.params.amplitude * Math.sin(phi);
+      if (this.mode === 'line_wave' || this.mode === 'hover' || this.mode === 'move_x') {
+        x = n <= 1 ? 0 : lineX;
+        y = n <= 1 ? 0 : lineY;
+      }
+      if (this.mode === 'move_x') {
+        x += this.params.deltaX ?? 0.4;
+        y += this.params.deltaY ?? 0.0;
       }
       if (!airborneReady) {
         z = 0.05;
       }
       const yawDeg =
-        this.mode === 'line_wave'
+        this.mode === 'line_wave' || this.mode === 'hover' || this.mode === 'move_x'
           ? 0
           : (((psi + Math.PI * 0.5) * 180) / Math.PI) % 360;
       return {
@@ -574,6 +627,8 @@ export class MockSwarmSimulator {
         landStartZ: z,
         landStartVz: 0,
         landDuration: computeSafeLandDurationSim(z, 0.04),
+        ptStart: { x, y, z },
+        ptTarget: { x, y, z },
       };
     });
   }
@@ -868,7 +923,9 @@ export class MockSwarmSimulator {
       case 'align':
         this.frozen = false;
         this.estopActive = false;
-        if (this.mode === 'line_wave') {
+        if (this.mode === 'hover' || this.mode === 'move_x') {
+          this.switchModeLive(this.mode);
+        } else if (this.mode === 'line_wave') {
           this.seedLineReconfig();
           this.setShState('ALIGN_LINE', 'Transitioned -> ALIGN_LINE');
         } else {
@@ -891,19 +948,24 @@ export class MockSwarmSimulator {
           this.pushEvent(
             'SWARM_RESET',
             null,
-            `Reset mock fleet to full nominal ${this.mode === 'line_wave' ? 'line' : 'ring'}`
+            `Reset mock fleet to full nominal ${this.mode}`
           );
         } else {
           this.frozen = false;
           this.estopActive = false;
-          this.setShState(
-            this.mode === 'line_wave' ? 'LINE_WAVE' : 'CIRCULAR_WAVE',
-            'Started wave progression'
-          );
+          const tgtState: SelfHealingFsmState =
+            this.mode === 'hover'
+              ? 'HOVER'
+              : this.mode === 'move_x'
+                ? 'MOVE_X'
+                : this.mode === 'line_wave'
+                  ? 'LINE_WAVE'
+                  : 'CIRCULAR_WAVE';
+          this.setShState(tgtState, `Started ${this.mode} execution`);
         }
         return {
           ok: true,
-          detail: `Started ${this.mode === 'line_wave' ? 'Line Wave' : 'Circular Wave'} progression`,
+          detail: `Started ${this.mode} progression`,
         };
 
       case 'hover_freeze':
@@ -1033,6 +1095,20 @@ export class MockSwarmSimulator {
 
   public simulateLocLoss(): string {
     return this.dropNextActiveDroneOdom();
+  }
+
+  private seedPointToPoint(dx: number, dy: number, durationSec: number): void {
+    const active = this.activeDronesList();
+    this.ptDurationSec = Math.max(0.5, durationSec);
+    active.forEach((d) => {
+      d.ptStart = { x: d.cmdPos.x, y: d.cmdPos.y, z: d.cmdPos.z };
+      d.ptTarget = {
+        x: d.cmdPos.x + dx,
+        y: d.cmdPos.y + dy,
+        z: this.params.zBase,
+      };
+    });
+    this.reconfigProgress = 0;
   }
 
   private seedLineReconfig(): void {
@@ -1170,10 +1246,19 @@ export class MockSwarmSimulator {
       evicted_drones: [...this.evictedRecords],
       formation: {
         formation_type:
-          this.mode === 'line_wave' ? 'LINE_WAVE' : 'CIRCULAR_WAVE',
+          this.mode === 'hover'
+            ? 'HOVER'
+            : this.mode === 'move_x'
+              ? 'MOVE_X'
+              : this.mode === 'line_wave'
+                ? 'LINE_WAVE'
+                : 'CIRCULAR_WAVE',
         center_xy: [0, 0],
         z_base: Number(this.params.zBase.toFixed(3)),
         amplitude: Number(this.params.amplitude.toFixed(3)),
+        delta_x: Number((this.params.deltaX ?? 0.4).toFixed(3)),
+        delta_y: Number((this.params.deltaY ?? 0.0).toFixed(3)),
+        move_duration: Number((this.params.moveDurationSec ?? 2.5).toFixed(2)),
         current_radius:
           this.mode === 'circle_wave'
             ? Number(this.currentRadius.toFixed(4))
@@ -1299,7 +1384,15 @@ export class MockSwarmSimulator {
         d.cmdVel = { x: 0, y: 0, z: dsDt * (this.params.zBase - 0.05) };
       });
       if (stageElapsed >= 2.4) {
-        if (this.mode === 'line_wave') {
+        if (this.mode === 'hover') {
+          this.seedPointToPoint(0, 0, 1.5);
+          this.setShState('HOVER', 'TAKEOFF -> HOVER');
+        } else if (this.mode === 'move_x') {
+          const dx = this.params.deltaX ?? 0.4;
+          const dy = this.params.deltaY ?? 0.0;
+          this.seedPointToPoint(dx, dy, this.params.moveDurationSec ?? 2.5);
+          this.setShState('MOVE_X', 'TAKEOFF -> MOVE_X');
+        } else if (this.mode === 'line_wave') {
           this.seedLineReconfig();
           this.setShState('ALIGN_LINE', 'TAKEOFF -> ALIGN_LINE');
         } else {
@@ -1307,6 +1400,34 @@ export class MockSwarmSimulator {
           this.setShState('ALIGN_CIRCLE', 'TAKEOFF -> ALIGN_CIRCLE');
         }
       }
+    } else if (this.shState === 'HOVER' || this.shState === 'MOVE_X') {
+      const dur = Math.max(0.5, this.ptDurationSec);
+      const tau = Math.max(0, Math.min(1, stageElapsed / dur));
+      this.reconfigProgress = tau;
+      const { s, dsDt } = quinticProfile(tau, dur);
+      active.forEach((d) => {
+        if (tau >= 1 || this.frozen) {
+          d.cmdPos =
+            tau >= 1
+              ? { ...d.ptTarget }
+              : {
+                  x: d.ptStart.x + (d.ptTarget.x - d.ptStart.x) * s,
+                  y: d.ptStart.y + (d.ptTarget.y - d.ptStart.y) * s,
+                  z: d.ptStart.z + (d.ptTarget.z - d.ptStart.z) * s,
+                };
+          d.cmdVel = { x: 0, y: 0, z: 0 };
+        } else {
+          const dx = d.ptTarget.x - d.ptStart.x;
+          const dy = d.ptTarget.y - d.ptStart.y;
+          const dz = d.ptTarget.z - d.ptStart.z;
+          d.cmdPos = {
+            x: d.ptStart.x + dx * s,
+            y: d.ptStart.y + dy * s,
+            z: d.ptStart.z + dz * s,
+          };
+          d.cmdVel = { x: dx * dsDt, y: dy * dsDt, z: dz * dsDt };
+        }
+      });
     } else if (this.shState === 'ALIGN_LINE') {
       const { s, dsDt } = quinticProfile(stageElapsed / 2.2, 2.2);
       this.reconfigProgress = Math.min(1, stageElapsed / 2.2);
@@ -1819,7 +1940,7 @@ export class MockSwarmSimulator {
           z: Math.max(0.03, sim.pos.z + vz * dt),
         };
         sim.yawDeg =
-          this.mode === 'line_wave'
+          this.mode === 'line_wave' || this.mode === 'hover' || this.mode === 'move_x'
             ? 0
             : (((sim.psi + Math.PI * 0.5) * 180) / Math.PI) % 360;
         sim.batteryV = Math.max(

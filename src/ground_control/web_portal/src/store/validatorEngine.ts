@@ -118,10 +118,11 @@ export function evaluateClientAlgoValidation(
   floorPositionsXy: Record<string, [number, number]>
 ): AlgoValidationSnapshot {
   const isLine = mode === 'line_wave';
+  const isStatic = mode === 'hover' || mode === 'move_x';
   const nNom = Math.max(1, Math.min(10, Math.round(params.numDrones)));
   const dSafe = Math.max(0.1, params.dSafe);
   const zBase = params.zBase;
-  const amplitude = Math.abs(params.amplitude);
+  const amplitude = isStatic ? 0 : Math.abs(params.amplitude);
   const tWave = Math.max(0.5, params.tWave);
   const tRot = Math.max(1.0, params.tRot);
   const circleR = params.circleRadius;
@@ -161,12 +162,13 @@ export function evaluateClientAlgoValidation(
       const stepPts: [number, number, number][] = [];
       for (let i = 0; i < nK; i += 1) {
         const phi = (2 * Math.PI * i) / nK;
-        if (isLine) {
+        if (isLine || isStatic) {
           const effSp = nK === nNom ? lineSpacing : Math.max(lineSpacing, recMinSp);
           paramVal = Number(((nK - 1) * effSp).toFixed(3));
           const off = (i - (nK - 1) * 0.5) * effSp;
-          const x = off * ux;
-          const y = off * uy;
+          const moveFrac = mode === 'move_x' ? s / Math.max(1, steps - 1) : 0;
+          const x = off * ux + moveFrac * (params.deltaX ?? 0.4);
+          const y = off * uy + moveFrac * (params.deltaY ?? 0.0);
           const z = zBase + amplitude * Math.sin(omegaWave * t - phi);
           stepPts.push([x, y, z]);
         } else {

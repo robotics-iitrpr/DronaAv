@@ -1,17 +1,90 @@
 import asyncio
 import json
+import math
+import os
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 import rclpy
 import websockets
+import yaml
 from rcl_interfaces.msg import ParameterDescriptor
+from rcl_interfaces.srv import GetParameters, SetParameters
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
 from rosidl_runtime_py.convert import message_to_ordereddict
 from rosidl_runtime_py.set_message import set_message_fields
 from rosidl_runtime_py.utilities import get_message, get_service
+
+PID_DEFAULT_GAINS: Dict[str, List[float]] = {
+    'kp_pos': [1.0, 1.0, 2.2],
+    'ki_pos': [0.04, 0.04, 0.12],
+    'kp_vel': [2.2, 2.2, 4.0],
+    'ki_vel': [0.15, 0.15, 0.35],
+    'kd_vel': [0.0, 0.0, 0.0],
+}
+PID_GAIN_KEYS = tuple(PID_DEFAULT_GAINS.keys())
+CONTROLLER_SET_PARAM_RE = re.compile(r'^/pluto_trajectory_controller_d(\d+)/set_parameters$')
+
+
+def _pid_config_path() -> str:
+    path = os.path.expanduser('~/.ros/pluto_trajectory_controller/pid_gains.yaml')
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return path
+
+
+def _load_pid_gains() -> Tuple[Dict[str, List[float]], str]:
+    path = _pid_config_path()
+    if not os.path.exists(path):
+        _save_pid_gains(PID_DEFAULT_GAINS, path)
+        return {k: list(v) for k, v in PID_DEFAULT_GAINS.items()}, path
+    with open(path, encoding='utf-8') as f:
+        doc = yaml.safe_load(f) or {}
+    params = doc.get('/**', {}).get('ros__parameters', {})
+    gains = {
+        k: [float(x) for x in params.get(k, PID_DEFAULT_GAINS[k])]
+        for k in PID_GAIN_KEYS
+    }
+    return gains, path
+
+
+def _save_pid_gains(gains: Dict[str, List[float]], path: Optional[str] = None) -> str:
+    out_path = path or _pid_config_path()
+    doc = {
+        '/**': {
+            'ros__parameters': {
+                k: [float(v) for v in gains[k]] for k in PID_GAIN_KEYS
+            }
+        }
+    }
+    tmp = out_path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        yaml.safe_dump(doc, f, sort_keys=False)
+    os.replace(tmp, out_path)
+    return out_path
+
+
+def _validate_pid_gains(raw: Any) -> Tuple[Optional[Dict[str, List[float]]], Optional[str]]:
+    if not isinstance(raw, dict):
+        return None, 'Expected gains object with kp_pos, ki_pos, kp_vel, ki_vel, kd_vel'
+    cleaned: Dict[str, List[float]] = {}
+    for key in PID_GAIN_KEYS:
+        arr = raw.get(key)
+        if not isinstance(arr, list) or len(arr) != 3:
+            return None, f'{key} must be a 3-element [X, Y, Z] array'
+        vals: List[float] = []
+        for x in arr:
+            try:
+                fx = float(x)
+            except (TypeError, ValueError):
+                return None, f'{key} contains non-numeric value'
+            if not math.isfinite(fx):
+                return None, f'{key} contains non-finite value'
+            vals.append(fx)
+        cleaned[key] = vals
+    return cleaned, None
 
 IMAGE_MESSAGE_TYPES = frozenset({
     'sensor_msgs/msg/Image',
@@ -95,6 +168,9 @@ class TopicWebSocketBridge(Node):
         self._subscriptions_by_topic: Dict[Tuple[str, str], Any] = {}
         self._publishers_by_topic: Dict[str, Tuple[str, Any, Any]] = {}
         self._service_clients_by_name: Dict[str, Tuple[str, Any, Any]] = {}
+        self._pid_set_clients: Dict[str, Any] = {}
+        self._pid_get_clients: Dict[str, Any] = {}
+        self._last_live_pid_gains: Optional[Dict[str, List[float]]] = None
         self._ws_clients: Set[Any] = set()
         self._message_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=2048)
         self._queue_full_warning = False
@@ -400,6 +476,10 @@ class TopicWebSocketBridge(Node):
             await self._handle_publish_request(websocket, request, req_id)
         elif op == 'call_service':
             await self._handle_service_request(websocket, request, req_id)
+        elif op == 'pid_get':
+            await self._handle_pid_get(websocket, request, req_id)
+        elif op == 'pid_set':
+            await self._handle_pid_set(websocket, request, req_id)
         elif op == 'refresh_topics':
             self._refresh_topics()
             await websocket.send(self._topic_message())
@@ -567,37 +647,21 @@ class TopicWebSocketBridge(Node):
             )
             return
 
-        ros_future = client.call_async(srv_req)
-        deadline = asyncio.get_running_loop().time() + 2.5
-        while not ros_future.done():
-            if asyncio.get_running_loop().time() >= deadline:
-                ros_future.cancel()
-                await self._send_reply(
-                    websocket,
-                    {
-                        'op': 'error',
-                        'service': service_name,
-                        'error': f'Service call timed out: {service_name}',
-                    },
-                    req_id,
-                )
-                return
-            await asyncio.sleep(0.005)
-
-        exc = ros_future.exception()
-        if exc is not None:
+        result_msg, err_str = await self._await_service_call(
+            client, service_name, srv_req, timeout_sec=2.5
+        )
+        if err_str is not None:
             await self._send_reply(
                 websocket,
                 {
                     'op': 'error',
                     'service': service_name,
-                    'error': f'Service call failed: {exc}',
+                    'error': err_str,
                 },
                 req_id,
             )
             return
 
-        result_msg = ros_future.result()
         await self._send_reply(
             websocket,
             {
@@ -609,6 +673,209 @@ class TopicWebSocketBridge(Node):
                     if result_msg is not None
                     else {}
                 ),
+            },
+            req_id,
+        )
+
+    async def _await_service_call(
+        self, client: Any, service_name: str, srv_req: Any, timeout_sec: float = 2.5
+    ) -> Tuple[Optional[Any], Optional[str]]:
+        ros_future = client.call_async(srv_req)
+        deadline = asyncio.get_running_loop().time() + timeout_sec
+        while not ros_future.done():
+            if asyncio.get_running_loop().time() >= deadline:
+                ros_future.cancel()
+                return None, f'Service call timed out: {service_name}'
+            await asyncio.sleep(0.005)
+        exc = ros_future.exception()
+        if exc is not None:
+            return None, f'Service call failed: {exc}'
+        return ros_future.result(), None
+
+    def _discover_ready_pid_controllers(self) -> List[Tuple[str, str]]:
+        """Return [(node_path, display_label)] for live Pluto trajectory controllers."""
+        found_hw: Dict[int, str] = {}
+        for srv_name, _ in self.get_service_names_and_types():
+            m = CONTROLLER_SET_PARAM_RE.match(srv_name)
+            if m:
+                did = int(m.group(1))
+                found_hw[did] = f'/pluto_trajectory_controller_d{did}'
+        return [(found_hw[did], f'd{did}') for did in sorted(found_hw.keys())]
+
+    def _get_pid_clients(self, node_path: str) -> Tuple[Any, Any]:
+        sc = self._pid_set_clients.get(node_path)
+        if sc is None:
+            sc = self.create_client(SetParameters, f'{node_path}/set_parameters')
+            self._pid_set_clients[node_path] = sc
+        gc = self._pid_get_clients.get(node_path)
+        if gc is None:
+            gc = self.create_client(GetParameters, f'{node_path}/get_parameters')
+            self._pid_get_clients[node_path] = gc
+        return gc, sc
+
+    async def _query_live_pid_gains(
+        self, node_path: str
+    ) -> Optional[Dict[str, List[float]]]:
+        gc, _ = self._get_pid_clients(node_path)
+        if not gc.service_is_ready():
+            return None
+        req = GetParameters.Request()
+        req.names = list(PID_GAIN_KEYS)
+        resp, err = await self._await_service_call(
+            gc, f'{node_path}/get_parameters', req, timeout_sec=1.5
+        )
+        if err or resp is None or len(resp.values) != len(PID_GAIN_KEYS):
+            return None
+        live: Dict[str, List[float]] = {}
+        for key, pval in zip(PID_GAIN_KEYS, resp.values):
+            arr = list(pval.double_array_value)
+            if len(arr) != 3:
+                return None
+            live[key] = [round(float(x), 6) for x in arr]
+        return live
+
+    async def _handle_pid_get(
+        self, websocket: Any, request: Dict[str, Any], req_id: Any
+    ) -> None:
+        yaml_gains, path = _load_pid_gains()
+        controllers = self._discover_ready_pid_controllers()
+        labels = [lbl for _, lbl in controllers]
+        source = str(request.get('source', 'live')).strip().lower()
+
+        chosen_gains = yaml_gains
+        used_source = 'yaml'
+        if source != 'yaml' and controllers:
+            live = await self._query_live_pid_gains(controllers[0][0])
+            if live is not None:
+                chosen_gains = live
+                self._last_live_pid_gains = live
+                used_source = 'live'
+            elif self._last_live_pid_gains is not None:
+                chosen_gains = self._last_live_pid_gains
+                used_source = 'live'
+
+        await self._send_reply(
+            websocket,
+            {
+                'op': 'pid_result',
+                'ok': True,
+                'action': 'get',
+                'source': used_source,
+                'gains': chosen_gains,
+                'defaults': PID_DEFAULT_GAINS,
+                'config_path': path,
+                'controllers': labels,
+                'message': (
+                    f'Synced live PID gains from {labels[0]}'
+                    if used_source == 'live' and labels
+                    else f'Loaded saved YAML PID gains ({len(labels)} controller(s) online)'
+                ),
+            },
+            req_id,
+        )
+
+    async def _handle_pid_set(
+        self, websocket: Any, request: Dict[str, Any], req_id: Any
+    ) -> None:
+        gains, err = _validate_pid_gains(request.get('gains'))
+        if err or gains is None:
+            await self._send_reply(
+                websocket,
+                {
+                    'op': 'pid_result',
+                    'ok': False,
+                    'action': 'set',
+                    'error': err or 'Invalid PID gains',
+                },
+                req_id,
+            )
+            return
+
+        save = bool(request.get('save', True))
+        raw_ids = request.get('drone_ids')
+        controllers = self._discover_ready_pid_controllers()
+        labels = [lbl for _, lbl in controllers]
+
+        requested_ids: Optional[Set[int]] = None
+        if isinstance(raw_ids, list) and len(raw_ids) > 0:
+            requested_ids = {int(i) for i in raw_ids if 1 <= int(i) <= 10}
+
+        targets: List[Tuple[str, str]] = []
+        for node_path, lbl in controllers:
+            if requested_ids is None:
+                targets.append((node_path, lbl))
+            else:
+                m = CONTROLLER_SET_PARAM_RE.match(f'{node_path}/set_parameters')
+                if m and int(m.group(1)) in requested_ids:
+                    targets.append((node_path, lbl))
+
+        applied_labels: List[str] = []
+        param_msgs = [
+            Parameter(k, Parameter.Type.DOUBLE_ARRAY, vals).to_parameter_msg()
+            for k, vals in gains.items()
+        ]
+        for node_path, lbl in targets:
+            srv_name = f'{node_path}/set_parameters'
+            _, sc = self._get_pid_clients(node_path)
+            if not sc.service_is_ready():
+                continue
+            req = SetParameters.Request()
+            req.parameters = param_msgs
+            resp, call_err = await self._await_service_call(
+                sc, srv_name, req, timeout_sec=2.5
+            )
+            if call_err:
+                await self._send_reply(
+                    websocket,
+                    {
+                        'op': 'pid_result',
+                        'ok': False,
+                        'action': 'set',
+                        'error': call_err,
+                    },
+                    req_id,
+                )
+                return
+            if resp is not None:
+                rej = next((r.reason for r in resp.results if not r.successful), None)
+                if rej:
+                    await self._send_reply(
+                        websocket,
+                        {
+                            'op': 'pid_result',
+                            'ok': False,
+                            'action': 'set',
+                            'error': f'Controller {lbl} rejected gains: {rej}',
+                        },
+                        req_id,
+                    )
+                    return
+            applied_labels.append(lbl)
+
+        self._last_live_pid_gains = {k: list(v) for k, v in gains.items()}
+        saved_path: Optional[str] = None
+        if save:
+            saved_path = _save_pid_gains(gains)
+
+        detail_parts = []
+        if applied_labels:
+            detail_parts.append('live -> ' + ', '.join(applied_labels))
+        else:
+            detail_parts.append('no live controllers online')
+        if saved_path:
+            detail_parts.append(f'saved {saved_path}')
+        await self._send_reply(
+            websocket,
+            {
+                'op': 'pid_result',
+                'ok': True,
+                'action': 'set',
+                'gains': gains,
+                'controllers': labels,
+                'applied_controllers': applied_labels,
+                'saved': save,
+                'config_path': saved_path or _pid_config_path(),
+                'message': 'PID gains ' + ' | '.join(detail_parts),
             },
             req_id,
         )

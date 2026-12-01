@@ -10,6 +10,7 @@ export interface CommandDispatchResult {
   ok: boolean;
   target: string;
   message: string;
+  data?: Record<string, unknown>;
 }
 
 interface PendingRequest {
@@ -245,6 +246,21 @@ export class RosWebSocketClient {
         }
         break;
       }
+      case 'pid_result': {
+        const req = this.popMatchingPending(envelope.id, 'pid_tuner');
+        if (req) {
+          req.resolve({
+            ok: Boolean(envelope.ok),
+            target: 'pid_tuner',
+            message:
+              envelope.error ||
+              envelope.message ||
+              (envelope.ok ? 'PID operation succeeded' : 'PID operation failed'),
+            data: envelope as unknown as Record<string, unknown>,
+          });
+        }
+        break;
+      }
       case 'error': {
         const target = envelope.topic ?? envelope.service ?? '';
         const req = this.popMatchingPending(envelope.id, target);
@@ -317,16 +333,16 @@ export class RosWebSocketClient {
     );
   }
 
-  public dispatchCommand(
-    binding: CommandBinding,
-    resolvedTarget: string,
-    timeoutMs = 2600
+  public dispatchCustomRequest(
+    wirePayload: Record<string, unknown>,
+    targetLabel: string,
+    timeoutMs = 2800
   ): Promise<CommandDispatchResult> {
     if (!this.isConnected() || !this.ws) {
       return Promise.resolve({
         ok: false,
-        target: resolvedTarget,
-        message: `WebSocket DISCONNECTED (${this.url}) — command not transmitted!`,
+        target: targetLabel,
+        message: `WebSocket DISCONNECTED (${this.url}) — request not transmitted!`,
       });
     }
 
@@ -336,45 +352,50 @@ export class RosWebSocketClient {
         this.pendingById.delete(reqId);
         resolve({
           ok: false,
-          target: resolvedTarget,
-          message: `Timed out awaiting ACK from ${resolvedTarget}`,
+          target: targetLabel,
+          message: `Timed out awaiting response from ${targetLabel}`,
         });
       }, timeoutMs);
 
       this.pendingById.set(reqId, {
-        target: resolvedTarget,
+        target: targetLabel,
         resolve,
         timer,
       });
 
-      const wirePayload =
-        binding.transport === 'service'
-          ? {
-              op: 'call_service',
-              id: reqId,
-              service: resolvedTarget,
-              type: binding.interfaceType,
-              request: binding.payload,
-            }
-          : {
-              op: 'publish',
-              id: reqId,
-              topic: resolvedTarget,
-              type: binding.interfaceType,
-              msg: binding.payload,
-            };
-
       try {
-        this.ws!.send(JSON.stringify(wirePayload));
+        this.ws!.send(JSON.stringify({ ...wirePayload, id: reqId }));
       } catch {
         window.clearTimeout(timer);
         this.pendingById.delete(reqId);
         resolve({
           ok: false,
-          target: resolvedTarget,
-          message: `Failed sending request to ${resolvedTarget}`,
+          target: targetLabel,
+          message: `Failed sending request to ${targetLabel}`,
         });
       }
     });
+  }
+
+  public dispatchCommand(
+    binding: CommandBinding,
+    resolvedTarget: string,
+    timeoutMs = 2600
+  ): Promise<CommandDispatchResult> {
+    const wirePayload =
+      binding.transport === 'service'
+        ? {
+            op: 'call_service',
+            service: resolvedTarget,
+            type: binding.interfaceType,
+            request: binding.payload,
+          }
+        : {
+            op: 'publish',
+            topic: resolvedTarget,
+            type: binding.interfaceType,
+            msg: binding.payload,
+          };
+    return this.dispatchCustomRequest(wirePayload, resolvedTarget, timeoutMs);
   }
 }

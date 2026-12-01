@@ -1,4 +1,4 @@
-import type { FormationParams, FsmStage } from '../types/swarm';
+import type { FormationParams, FsmStage, PidGainsMap } from '../types/swarm';
 
 export const DRONE_IDENTITY_PALETTE: readonly string[] = [
   '#2563EB', // 1. Electric Blue
@@ -76,6 +76,17 @@ export const DEFAULT_FORMATION_PARAMS: FormationParams = {
   lineAxis: 'X',
   circleRadius: 0.80,
   tRot: 12.0,
+  deltaX: 0.40,
+  deltaY: 0.0,
+  moveDurationSec: 2.5,
+};
+
+export const DEFAULT_PID_GAINS: PidGainsMap = {
+  kp_pos: [1.0, 1.0, 2.2],
+  ki_pos: [0.04, 0.04, 0.12],
+  kp_vel: [2.2, 2.2, 4.0],
+  ki_vel: [0.15, 0.15, 0.35],
+  kd_vel: [0.0, 0.0, 0.0],
 };
 
 export const TRAIL_HISTORY_POINTS = 140; // ~4.6 seconds at 30 Hz

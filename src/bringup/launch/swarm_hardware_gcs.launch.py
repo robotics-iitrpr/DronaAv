@@ -18,17 +18,37 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
+def _resolve_pid_config_list():
+    try:
+        from pluto_trajectory_controller.pid_config import ensure_config
+        return [ensure_config()]
+    except ImportError:
+        path = os.path.expanduser('~/.ros/pluto_trajectory_controller/pid_gains.yaml')
+        return [path] if os.path.isfile(path) else []
+
+
 def _build_nodes(context):
     num_drones = max(1, min(4, int(LaunchConfiguration('num_drones').perform(context))))
     task = LaunchConfiguration('task').perform(context)
+    z_base = float(LaunchConfiguration('z_base').perform(context))
     camera_topic = LaunchConfiguration('camera_topic').perform(context)
     camera_index = int(LaunchConfiguration('camera_index').perform(context))
     marker_ids = LaunchConfiguration('marker_ids').perform(context)
     marker_size_cm = float(LaunchConfiguration('marker_size_cm').perform(context))
     calibration_file = LaunchConfiguration('calibration_file').perform(context)
+    floor_calibration_file = LaunchConfiguration('floor_calibration_file').perform(context)
+    north_angle_deg = float(LaunchConfiguration('north_angle_deg').perform(context))
+    marker_nose_deg = float(LaunchConfiguration('marker_nose_deg').perform(context))
+    roi_size_px = int(LaunchConfiguration('roi_size_px').perform(context))
+    restore_camera_settings = (
+        LaunchConfiguration('restore_camera_settings').perform(context).lower() == 'true'
+    )
     headless = LaunchConfiguration('headless').perform(context).lower() == 'true'
     use_camera_bridge = LaunchConfiguration('use_camera_bridge').perform(context).lower() == 'true'
     enable_planner = LaunchConfiguration('enable_planner').perform(context).lower() == 'true'
+    serve_static_ui = LaunchConfiguration('serve_static_ui').perform(context)
+    ui_port = LaunchConfiguration('ui_port').perform(context)
+    pid_params = _resolve_pid_config_list()
 
     actions = []
 
@@ -68,7 +88,7 @@ def _build_nodes(context):
                 package='pluto_trajectory_controller',
                 executable='trajectory_controller',
                 name=f'pluto_trajectory_controller_d{did}',
-                parameters=[{'drone_id': did}],
+                parameters=pid_params + [{'drone_id': did}],
                 output='screen',
             )
         )
@@ -85,6 +105,11 @@ def _build_nodes(context):
                 'camera_index': camera_index,
                 'camera_topic': '/camera/image_raw' if (use_camera_bridge and not camera_topic) else camera_topic,
                 'calibration_file': calibration_file,
+                'floor_calibration_file': floor_calibration_file,
+                'north_angle_deg': north_angle_deg,
+                'marker_nose_deg': marker_nose_deg,
+                'roi_size_px': roi_size_px,
+                'restore_camera_settings': restore_camera_settings,
                 'headless': headless,
             }],
             output='screen',
@@ -100,7 +125,10 @@ def _build_nodes(context):
                 parameters=[{
                     'task': task,
                     'num_drones': num_drones,
+                    'drone_prefix': 'd',
                     'localization_source': 'pluto',
+                    'require_arm_for_takeoff': True,
+                    'z_base': z_base,
                     'radius': 0.55,
                 }],
                 output='screen',
@@ -120,6 +148,8 @@ def _build_nodes(context):
                 'video_port': '8080',
                 'profile': 'hardware_pluto',
                 'num_drones': str(num_drones),
+                'serve_static_ui': serve_static_ui,
+                'ui_port': ui_port,
             }.items(),
         )
     )
@@ -129,7 +159,8 @@ def _build_nodes(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('num_drones', default_value='4'),
-        DeclareLaunchArgument('task', default_value='circular_wave', description='circular_wave | line_wave'),
+        DeclareLaunchArgument('task', default_value='hover', description='hover | move_x | line_wave | circular_wave'),
+        DeclareLaunchArgument('z_base', default_value='0.80', description='Nominal hover/formation height (m)'),
         DeclareLaunchArgument('drone1_ip_address', default_value='192.168.1.101'),
         DeclareLaunchArgument('drone2_ip_address', default_value='192.168.1.102'),
         DeclareLaunchArgument('drone3_ip_address', default_value='192.168.1.103'),
@@ -139,8 +170,15 @@ def generate_launch_description():
         DeclareLaunchArgument('camera_index', default_value='2'),
         DeclareLaunchArgument('camera_topic', default_value=''),
         DeclareLaunchArgument('calibration_file', default_value='camera_calibration.npz'),
-        DeclareLaunchArgument('headless', default_value='false'),
+        DeclareLaunchArgument('floor_calibration_file', default_value='floor_calibration.json'),
+        DeclareLaunchArgument('north_angle_deg', default_value='0.0'),
+        DeclareLaunchArgument('marker_nose_deg', default_value='90.0'),
+        DeclareLaunchArgument('roi_size_px', default_value='360'),
+        DeclareLaunchArgument('restore_camera_settings', default_value='true'),
+        DeclareLaunchArgument('headless', default_value='true'),
         DeclareLaunchArgument('use_camera_bridge', default_value='false'),
         DeclareLaunchArgument('enable_planner', default_value='true'),
+        DeclareLaunchArgument('serve_static_ui', default_value='true', description='Serve built Web Portal on ui_port'),
+        DeclareLaunchArgument('ui_port', default_value='5173', description='HTTP port for static GCS Web Portal'),
         OpaqueFunction(function=_build_nodes),
     ])

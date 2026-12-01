@@ -1,6 +1,6 @@
 export type DataSourceMode = 'mock' | 'live';
 
-export type SwarmTaskMode = 'line_wave' | 'circle_wave';
+export type SwarmTaskMode = 'hover' | 'move_x' | 'line_wave' | 'circle_wave';
 
 export type VizTabMode = '3d' | '2d';
 
@@ -11,6 +11,8 @@ export type FsmStage = 'WAITING_ODOM' | 'TAKEOFF' | 'ALIGN' | 'WAVE' | 'LAND';
 export type SelfHealingFsmState =
   | 'WAITING_ODOM'
   | 'TAKEOFF'
+  | 'HOVER'
+  | 'MOVE_X'
   | 'ALIGN_CIRCLE'
   | 'CIRCULAR_WAVE'
   | 'FAULT_FLY_GRACE'
@@ -34,10 +36,13 @@ export interface EvictedDroneRecord {
 }
 
 export interface SwarmFormationSnapshot {
-  formation_type?: 'LINE_WAVE' | 'CIRCULAR_WAVE';
+  formation_type?: 'HOVER' | 'MOVE_X' | 'LINE_WAVE' | 'CIRCULAR_WAVE';
   center_xy: [number, number];
   z_base: number;
   amplitude: number;
+  delta_x?: number;
+  delta_y?: number;
+  move_duration?: number;
   current_radius: number;
   target_radius: number;
   line_spacing_m?: number;
@@ -253,11 +258,27 @@ export interface WsErrorEnvelope {
   id?: string;
 }
 
+export interface WsPidResultEnvelope {
+  op: 'pid_result';
+  ok: boolean;
+  action: 'get' | 'set';
+  gains?: PidGainsMap;
+  defaults?: PidGainsMap;
+  config_path?: string;
+  controllers?: string[];
+  applied_controllers?: string[];
+  saved?: boolean;
+  message?: string;
+  error?: string;
+  id?: string;
+}
+
 export type WsIncomingEnvelope =
   | WsTopicsEnvelope
   | WsMessageEnvelope
   | WsPublishResultEnvelope
   | WsServiceResultEnvelope
+  | WsPidResultEnvelope
   | WsErrorEnvelope;
 
 export interface VideoTopicEntry {
@@ -288,6 +309,7 @@ export interface RcPwmReadout {
   pitch: number;
   throttle: number;
   yaw: number;
+  aux4?: number;
 }
 
 export interface DroneFcDiagnostics {
@@ -422,6 +444,9 @@ export interface FormationParams {
   lineAxis: 'Y' | 'X';
   circleRadius: number;
   tRot: number;
+  deltaX?: number;
+  deltaY?: number;
+  moveDurationSec?: number;
 }
 
 export type ValidationSeverity = 'PASS' | 'WARN' | 'FAIL';
@@ -544,6 +569,7 @@ export interface FlightSampleRow {
   rcPitch: number | null;
   rcThrottle: number | null;
   rcYaw: number | null;
+  rcAux4: number | null;
   batteryV: number | null;
   batteryPct: number | null;
   locHz: number | null;
@@ -566,6 +592,16 @@ export interface PostFlightSummary {
   minSeparationM: number | null;
   localizationUptimePct: number | null;
   totalFaultAlerts: number;
+}
+
+export interface ArucoFloorStatus {
+  hasDiagnostics: boolean;
+  originLocked: boolean | null;
+  floorPoints: number | null;
+  floorRmsCm: number | null;
+  floorSampling: boolean;
+  floorSampleProgress: number;
+  floorSampleTarget: number;
 }
 
 export interface CommandBannerFeedback {
@@ -592,6 +628,14 @@ export type GuardedTransitionIntent =
   | { kind: 'switch_formation'; nextMode: SwarmTaskMode }
   | { kind: 'switch_source'; nextSource: DataSourceMode }
   | { kind: 'restart_session' };
+
+export interface PidGainsMap {
+  kp_pos: [number, number, number];
+  ki_pos: [number, number, number];
+  kp_vel: [number, number, number];
+  ki_vel: [number, number, number];
+  kd_vel: [number, number, number];
+}
 
 export interface ArmedSafetyGuardState {
   open: boolean;

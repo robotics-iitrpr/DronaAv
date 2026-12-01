@@ -517,6 +517,7 @@ class ArucoLocalization(Node):
         self.create_subscription(Path, f'{prefix}_trajectory_path', self._path_cb, 10)
         self.create_subscription(Bool, f'{prefix}_armed', self._armed_cb, 10)
         self.create_subscription(String, f'{prefix}_align_nose', self._align_nose_cb, 10)
+        self.create_subscription(String, '/aruco/floor_cal_cmd', self._floor_cal_cmd_cb, 10)
 
         # Apply the tuned V4L2 settings once (only when using direct local camera).
         if not self.camera_topic:
@@ -869,6 +870,11 @@ class ArucoLocalization(Node):
             'marker_size_m': round(float(self.half * 2.0) / 100.0, 5),
             'origin_locked': origin_ok,
             'origin_lock_pct': 100.0 if origin_ok else 0.0,
+            'floor_points': len(self.cal_points),
+            'floor_rms_cm': round(float(self.plane['rms']), 2) if self.plane is not None else None,
+            'floor_sampling': bool(self.sampling),
+            'floor_sample_progress': len(self.sample_buf),
+            'floor_sample_target': SAMPLE_FRAMES,
             'duplicate_id_count': int(dup_cnt),
             'exposure_mean': round(exp_mean, 1),
             'glare_clipped_pct': round(glare_pct, 2),
@@ -1353,26 +1359,60 @@ class ArucoLocalization(Node):
                     (20, h - 30), cv2.FONT_HERSHEY_SIMPLEX, 0.9,
                     (0, 255, 0) if publishing else (0, 0, 255), 2)
 
-    # ------------------------------------------------------------------ keys
+    # ------------------------------------------------------------------ keys & ROS actions
+    def _apply_floor_action(self, action: str):
+        """Handle floor-calibration and track-reset actions from keyboard or /aruco/floor_cal_cmd."""
+        act = action.strip().lower()
+        if act in ('reset_tracks', 'r'):
+            for tr in self.tracks.values():
+                tr.reset()
+            was_sampling = self.sampling
+            self.sampling = False
+            self.sample_buf.clear()
+            if was_sampling:
+                self.get_logger().info('Marker Kalman tracks reset (and active floor sample cancelled).')
+            else:
+                self.get_logger().info('Marker Kalman tracks reset.')
+        elif act in ('cancel_sample', 'cancel'):
+            if self.sampling:
+                self.sampling = False
+                self.sample_buf.clear()
+                self.get_logger().info('Cancelled active floor point sampling.')
+        elif act in ('add_point', 'p'):
+            self.sampling = True
+            self.sample_buf.clear()
+            if not self.cal_points:
+                self.cal_id = self.marker_id if self.marker_id >= 0 else None
+            self.get_logger().info(f'Sampling {SAMPLE_FRAMES} frames for floor point {len(self.cal_points) + 1}...')
+        elif act in ('undo', 'u'):
+            if self.cal_points:
+                self.cal_points.pop()
+                self._refit()
+                self.get_logger().info(f'Removed last floor point ({len(self.cal_points)} remaining).')
+        elif act in ('clear', 'x'):
+            self.cal_points.clear()
+            self.plane = None
+            self.sampling = False
+            self.sample_buf.clear()
+            self.cal_id = self.marker_id if self.marker_id >= 0 else None
+            self._save_floor_calibration()
+            self.get_logger().info('Cleared all floor calibration points.')
+
+    def _floor_cal_cmd_cb(self, msg: String):
+        self._apply_floor_action(msg.data)
+
     def _handle_key(self, key):
         """Returns False when the user asked to quit."""
         if key == ord('q'):
             return False
         elif key == ord('r'):
-            for tr in self.tracks.values():
-                tr.reset()
+            self._apply_floor_action('reset_tracks')
         elif key == ord('p'):
-            self.sampling = True
-            self.sample_buf.clear()
-            if not self.cal_points:
-                self.cal_id = self.marker_id if self.marker_id >= 0 else None
-        elif key == ord('u') and self.cal_points:
-            self.cal_points.pop()
-            self._refit()
+            self._apply_floor_action('add_point')
+        elif key == ord('u'):
+            self._apply_floor_action('undo')
         elif key == ord('x'):
-            self.cal_points.clear()
-            self.plane = None
-            self.cal_id = self.marker_id if self.marker_id >= 0 else None
+            self._apply_floor_action('clear')
         elif key == ord('a'):
             self._set_arm(True)
         elif key in (ord('k'), 32):

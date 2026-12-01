@@ -69,9 +69,13 @@ export const VizStage: React.FC = () => {
           </div>
 
           <span className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
-            {activeMode === 'line_wave'
-              ? 'Active: Task 1 — Line Wave'
-              : 'Active: Task 2 — Circular Wave'}
+            {activeMode === 'hover'
+              ? 'Active: Hover Hold'
+              : activeMode === 'move_x'
+                ? 'Active: Move +X Step'
+                : activeMode === 'line_wave'
+                  ? 'Active: Task 1 — Line Wave'
+                  : 'Active: Task 2 — Circular Wave'}
           </span>
 
           {/* Side-elevation axis switch for Line Wave 2D */}

@@ -62,10 +62,12 @@ from std_msgs.msg import Bool, Empty, String  # noqa: E402
 
 
 class SwarmState(str, Enum):
-    """Deterministic FSM states shared across Line Wave and Circular Wave."""
+    """Deterministic FSM states shared across Hover, Move-X, Line Wave, and Circular Wave."""
 
     WAITING_ODOM = 'WAITING_ODOM'
     TAKEOFF = 'TAKEOFF'
+    HOVER = 'HOVER'
+    MOVE_X = 'MOVE_X'
     ALIGN_CIRCLE = 'ALIGN_CIRCLE'
     CIRCULAR_WAVE = 'CIRCULAR_WAVE'
     ALIGN_LINE = 'ALIGN_LINE'
@@ -81,14 +83,22 @@ class SwarmState(str, Enum):
     COMPLETED = 'COMPLETED'
 
 
-def normalize_task_name(raw_value: str, fallback: str = 'circle_wave') -> str:
-    """Normalize CLI / ROS task name into 'line_wave' or 'circle_wave'."""
+def normalize_task_name(raw_value: str, fallback: str = 'hover') -> str:
+    """Normalize CLI / ROS task name into 'hover', 'move_x', 'line_wave', or 'circle_wave'."""
     cleaned = str(raw_value or '').strip().lower()
+    if cleaned in ('hover', 'hover_hold'):
+        return 'hover'
+    if cleaned in ('move_x', 'movex', 'step_x'):
+        return 'move_x'
     if cleaned in ('line_wave', 'line', 'task1'):
         return 'line_wave'
     if cleaned in ('circular_wave', 'circle_wave', 'circle', 'task2'):
         return 'circle_wave'
     fb = str(fallback or '').strip().lower()
+    if fb in ('hover', 'hover_hold'):
+        return 'hover'
+    if fb in ('move_x', 'movex', 'step_x'):
+        return 'move_x'
     return 'line_wave' if fb in ('line_wave', 'line', 'task1') else 'circle_wave'
 
 
@@ -132,6 +142,9 @@ class UnifiedHealingSwarmNode(Node):
         self.declare_parameter('amplitude', float(overrides.get('amplitude', 0.25)))
         self.declare_parameter('t_rot', float(overrides.get('t_rot', 12.0)))
         self.declare_parameter('t_wave', float(overrides.get('t_wave', 6.0)))
+        self.declare_parameter('delta_x', float(overrides.get('delta_x', 0.40)))
+        self.declare_parameter('delta_y', float(overrides.get('delta_y', 0.0)))
+        self.declare_parameter('move_duration', float(overrides.get('move_duration', 2.5)))
         self.declare_parameter('rate_hz', float(overrides.get('rate_hz', 50.0)))
         self.declare_parameter('d_safe', float(overrides.get('d_safe', 0.40)))
 
@@ -186,6 +199,14 @@ class UnifiedHealingSwarmNode(Node):
         self.localization_source: str = (
             str(self.get_parameter('localization_source').value).strip().lower()
         )
+        default_req_arm = self.localization_source in ('pluto', 'hardware')
+        self.declare_parameter(
+            'require_arm_for_takeoff',
+            bool(overrides.get('require_arm_for_takeoff', default_req_arm)),
+        )
+        self.require_arm_for_takeoff: bool = bool(
+            self.get_parameter('require_arm_for_takeoff').value
+        )
         self.drone_namespaces: List[str] = [
             f'{self.drone_prefix}{i + 1}' for i in range(self.num_drones)
         ]
@@ -219,6 +240,11 @@ class UnifiedHealingSwarmNode(Node):
         self.amplitude: float = abs(float(self.get_parameter('amplitude').value))
         self.t_rot: float = float(self.get_parameter('t_rot').value)
         self.t_wave: float = float(self.get_parameter('t_wave').value)
+        self.delta_x: float = float(self.get_parameter('delta_x').value)
+        self.delta_y: float = float(self.get_parameter('delta_y').value)
+        self.move_duration: float = max(
+            0.5, float(self.get_parameter('move_duration').value)
+        )
         self.rate_hz: float = float(self.get_parameter('rate_hz').value)
         if self.rate_hz <= 0.0:
             raise ValueError('Parameter rate_hz must be > 0.')
@@ -427,6 +453,15 @@ class UnifiedHealingSwarmNode(Node):
                 Tuple[float, float, float],
             ],
         ] = {}
+        self.point_splines: Dict[
+            str,
+            Tuple[
+                Tuple[float, float, float],
+                Tuple[float, float, float],
+                Tuple[float, float, float],
+            ],
+        ] = {}
+        self._point_spline_duration: float = self.move_duration
         self._reconfig_spline_elapsed: float = 0.0
         self._reconfig_separation_paused: bool = False
         self._reconfig_pause_started_t: Optional[float] = None
@@ -445,6 +480,8 @@ class UnifiedHealingSwarmNode(Node):
         self.hover_frozen: bool = False
         self.emergency_stopped: bool = False
         self.swarm_disarmed: bool = False
+        self._arm_received: bool = False
+        self._takeoff_requested: bool = False
         self._watchdog_frozen: bool = False
         self._collision_frozen: bool = False
 
@@ -552,13 +589,33 @@ class UnifiedHealingSwarmNode(Node):
         return self.task_mode == 'line_wave'
 
     @property
+    def is_hover_mode(self) -> bool:
+        return self.task_mode == 'hover'
+
+    @property
+    def is_move_x_mode(self) -> bool:
+        return self.task_mode == 'move_x'
+
+    @property
     def formation_type(self) -> str:
+        if self.task_mode == 'hover':
+            return 'HOVER'
+        if self.task_mode == 'move_x':
+            return 'MOVE_X'
         return 'LINE_WAVE' if self.is_line_mode else 'CIRCULAR_WAVE'
 
     def _active_wave_state(self) -> SwarmState:
+        if self.task_mode == 'hover':
+            return SwarmState.HOVER
+        if self.task_mode == 'move_x':
+            return SwarmState.MOVE_X
         return SwarmState.LINE_WAVE if self.is_line_mode else SwarmState.CIRCULAR_WAVE
 
     def _active_align_state(self) -> SwarmState:
+        if self.task_mode == 'hover':
+            return SwarmState.HOVER
+        if self.task_mode == 'move_x':
+            return SwarmState.MOVE_X
         return SwarmState.ALIGN_LINE if self.is_line_mode else SwarmState.ALIGN_CIRCLE
 
     def _effective_max_wave_duration(self) -> float:
@@ -572,7 +629,10 @@ class UnifiedHealingSwarmNode(Node):
         return self.max_wave_duration if self.max_wave_duration > 0.0 else cycle_dur
 
     def _refresh_target_geometry(self, n_active: int) -> None:
-        if self.is_line_mode:
+        if self.task_mode in ('hover', 'move_x'):
+            self.target_radius = 0.0
+            self.target_line_length = 0.0
+        elif self.is_line_mode:
             self.target_radius = 0.0
             self.target_line_length = compute_target_line_length(
                 n_active=n_active,
@@ -701,6 +761,8 @@ class UnifiedHealingSwarmNode(Node):
 
     def _is_formation_airborne(self) -> bool:
         return self.state in (
+            SwarmState.HOVER,
+            SwarmState.MOVE_X,
             SwarmState.ALIGN_CIRCLE,
             SwarmState.CIRCULAR_WAVE,
             SwarmState.ALIGN_LINE,
@@ -874,8 +936,11 @@ class UnifiedHealingSwarmNode(Node):
         desired = bool(msg.data)
         now_sec = self._now_sec()
         self.fault_monitor.update_armed(drone_ns, desired)
+        if desired:
+            self._arm_received = True
         if not desired and drone_ns in self.active_drones and not self.emergency_stopped:
             if self.enable_self_healing and self.state not in (
+                SwarmState.WAITING_ODOM,
                 SwarmState.LAND,
                 SwarmState.COMPLETED,
             ):
@@ -888,22 +953,134 @@ class UnifiedHealingSwarmNode(Node):
             elif self.publish_cmd_vel:
                 self.vel_pubs[drone_ns].publish(Twist())
 
+    def _apply_task_param_overrides(self, payload: Dict[str, Any]) -> None:
+        """Apply validated runtime parameter updates sent via JSON /swarm/set_task."""
+        if 'z_base' in payload and isinstance(payload['z_base'], (int, float)):
+            self.z_base = max(0.25, min(self.ceiling_height - 0.25, float(payload['z_base'])))
+        if 'amplitude' in payload and isinstance(payload['amplitude'], (int, float)):
+            max_amp = max(0.0, self.z_base - 0.20)
+            self.amplitude = min(abs(float(payload['amplitude'])), max_amp)
+        if 'delta_x' in payload and isinstance(payload['delta_x'], (int, float)):
+            self.delta_x = float(payload['delta_x'])
+        if 'delta_y' in payload and isinstance(payload['delta_y'], (int, float)):
+            self.delta_y = float(payload['delta_y'])
+        if 'move_duration' in payload and isinstance(payload['move_duration'], (int, float)):
+            self.move_duration = max(0.5, float(payload['move_duration']))
+        if 'radius' in payload and isinstance(payload['radius'], (int, float)):
+            self.requested_radius = max(0.0, float(payload['radius']))
+        if 'line_spacing' in payload and isinstance(payload['line_spacing'], (int, float)):
+            self.line_spacing = compute_line_spacing(float(payload['line_spacing']), self.d_safe)
+        if 'line_axis_deg' in payload and isinstance(payload['line_axis_deg'], (int, float)):
+            self.line_axis_deg = float(payload['line_axis_deg'])
+        elif 'line_axis' in payload and isinstance(payload['line_axis'], str):
+            ax = payload['line_axis'].strip().upper()
+            if ax == 'Y':
+                self.line_axis_deg = 90.0
+            elif ax == 'X':
+                self.line_axis_deg = 0.0
+        if 't_rot' in payload and isinstance(payload['t_rot'], (int, float)):
+            self.t_rot = max(2.0, float(payload['t_rot']))
+            self.omega_rot = (2.0 * math.pi) / self.t_rot
+        if 't_wave' in payload and isinstance(payload['t_wave'], (int, float)):
+            self.t_wave = max(1.0, float(payload['t_wave']))
+            self.omega_wave = (2.0 * math.pi) / self.t_wave
+
+    def _seed_point_to_point_splines(
+        self,
+        now_sec: float,
+        duration: float,
+        dx: float = 0.0,
+        dy: float = 0.0,
+    ) -> None:
+        """Seed C1 quintic transitions from current pose/vel to (px+dx, py+dy, z_base)."""
+        self.point_splines.clear()
+        for ns in self.active_drones:
+            px, py, pz = self._current_cmd_or_odom_pos(ns)
+            vx, vy, vz = self._current_cmd_vel(ns)
+            self.point_splines[ns] = (
+                (px, py, pz),
+                (vx, vy, vz),
+                (px + dx, py + dy, self.z_base),
+            )
+        self._point_spline_duration = max(0.5, float(duration))
+        self._reconfig_spline_elapsed = 0.0
+        self.reconfig_progress = 0.0
+        self.state_start_time = now_sec
+
+    def _dispatch_active_task_transition(
+        self, now_sec: float, initial: bool = False
+    ) -> None:
+        """Enter the active trajectory state for self.task_mode from current pose cleanly."""
+        self.hover_frozen = False
+        self.landing_requested = False
+        if self.is_hover_mode:
+            self.wave_amp_gain = 0.0
+            self.orbit_gain = 0.0
+            self.wave_vel_gain = 0.0
+            self._seed_point_to_point_splines(
+                now_sec, self.level_z_duration, dx=0.0, dy=0.0
+            )
+            self._transition_to(
+                SwarmState.HOVER,
+                now_sec,
+                f'Switching to HOVER at z={self.z_base:.2f}m',
+            )
+        elif self.is_move_x_mode:
+            self.wave_amp_gain = 0.0
+            self.orbit_gain = 0.0
+            self.wave_vel_gain = 0.0
+            self._seed_point_to_point_splines(
+                now_sec, self.move_duration, dx=self.delta_x, dy=self.delta_y
+            )
+            self._transition_to(
+                SwarmState.MOVE_X,
+                now_sec,
+                f'Switching to MOVE_X (dx={self.delta_x:+.2f}m, dy={self.delta_y:+.2f}m, z={self.z_base:.2f}m)',
+            )
+        elif len(self.active_drones) == 1 and initial:
+            self._seed_reconfig_splines_for_active_task(
+                now_sec, self.reconfig_xy_duration
+            )
+            self._transition_to(SwarmState.RECONFIG_XY, now_sec)
+        elif self.is_line_mode:
+            self._seed_align_line_splines(now_sec, self.align_duration, initial=True)
+            self._transition_to(SwarmState.ALIGN_LINE, now_sec)
+        else:
+            self._seed_polar_circle_splines(now_sec, self.align_duration)
+            self._transition_to(SwarmState.ALIGN_CIRCLE, now_sec)
+
     def _set_task_callback(self, msg: String) -> None:
-        req = msg.data.strip().lower()
+        raw = msg.data.strip()
+        payload: Dict[str, Any] = {}
+        if raw.startswith('{'):
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    payload = parsed
+            except (TypeError, ValueError) as exc:
+                self.get_logger().warn(f'Ignoring malformed JSON /swarm/set_task "{raw}": {exc}')
+                return
+            req = str(payload.get('task') or payload.get('task_mode') or self.task_mode).strip().lower()
+        else:
+            req = raw.lower()
+
         if req == 'land':
             self._land_command_callback(Empty())
             return
-        if req not in ('line_wave', 'circle_wave', 'circular_wave'):
+        if req not in ('hover', 'hover_hold', 'move_x', 'movex', 'step_x', 'line_wave', 'line', 'task1', 'circle_wave', 'circular_wave', 'circle', 'task2'):
             self.get_logger().warn(f'Ignoring unsupported task_mode "{msg.data}".')
             return
+
+        if payload:
+            self._apply_task_param_overrides(payload)
+
         norm_req = normalize_task_name(req, fallback=self.task_mode)
         if norm_req == 'line_wave' and not self.enable_line_wave:
             self.get_logger().warn(
-                'line_wave requested, but enable_line_wave:=False; staying in circle_wave.'
+                'line_wave requested, but enable_line_wave:=False; keeping current mode.'
             )
             return
 
-        prev_mode = self.task_mode
         self.task_mode = norm_req
         self._refresh_target_geometry(len(self.active_drones))
         now_sec = self._now_sec()
@@ -925,20 +1102,18 @@ class UnifiedHealingSwarmNode(Node):
             self._reset_internal(now_sec=now_sec)
             return
 
-        if prev_mode != norm_req or self.state in (
+        if self.state in (
+            SwarmState.TAKEOFF,
+            SwarmState.HOVER,
+            SwarmState.MOVE_X,
             SwarmState.CIRCULAR_WAVE,
             SwarmState.LINE_WAVE,
             SwarmState.ALIGN_CIRCLE,
             SwarmState.ALIGN_LINE,
+            SwarmState.RECONFIG_XY,
+            SwarmState.DEGRADED_HOVER,
         ):
-            self.hover_frozen = False
-            self.landing_requested = False
-            if self.is_line_mode:
-                self._seed_align_line_splines(now_sec, self.align_duration, initial=True)
-                self._transition_to(SwarmState.ALIGN_LINE, now_sec)
-            else:
-                self._seed_polar_circle_splines(now_sec, self.align_duration)
-                self._transition_to(SwarmState.ALIGN_CIRCLE, now_sec)
+            self._dispatch_active_task_transition(now_sec, initial=False)
 
     def _reset_internal(self, now_sec: float = 0.0) -> None:
         if self.publish_cmd_vel:
@@ -987,6 +1162,9 @@ class UnifiedHealingSwarmNode(Node):
         self.hover_frozen = False
         self.emergency_stopped = False
         self.swarm_disarmed = False
+        self._arm_received = False
+        self._takeoff_requested = False
+        self.point_splines.clear()
         self._watchdog_frozen = False
         self._collision_frozen = False
         self._reconfig_separation_paused = False
@@ -1011,6 +1189,7 @@ class UnifiedHealingSwarmNode(Node):
         # Remote E-Stop is strictly latched until explicit /swarm/reset or RESET_SESSION
         if self.emergency_stopped:
             return
+        self._takeoff_requested = True
         if self.hover_frozen:
             self.hover_frozen = False
             return
@@ -1020,6 +1199,8 @@ class UnifiedHealingSwarmNode(Node):
             or len(self.evicted_drones) > 0
         ):
             self._reset_internal(now_sec=self._now_sec())
+            self._arm_received = True
+            self._takeoff_requested = True
 
     def _align_command_callback(self, _msg: Empty) -> None:
         if self.emergency_stopped or self.swarm_disarmed:
@@ -1105,7 +1286,12 @@ class UnifiedHealingSwarmNode(Node):
                 or len(self.evicted_drones) > 0
             ):
                 self._reset_internal(now_sec=now_sec)
+            self._arm_received = True
+            for ns in self.active_drones:
+                self.fault_monitor.update_armed(ns, True)
         else:
+            self._arm_received = False
+            self._takeoff_requested = False
             self.swarm_disarmed = True
             self.hover_frozen = False
             if self.publish_cmd_vel:
@@ -1263,7 +1449,11 @@ class UnifiedHealingSwarmNode(Node):
     def _seed_reconfig_splines_for_active_task(
         self, now_sec: float, duration: float
     ) -> None:
-        if self.is_line_mode:
+        if self.is_hover_mode:
+            self._seed_point_to_point_splines(now_sec, duration, dx=0.0, dy=0.0)
+        elif self.is_move_x_mode:
+            self._seed_point_to_point_splines(now_sec, duration, dx=self.delta_x, dy=self.delta_y)
+        elif self.is_line_mode:
             self._seed_align_line_splines(now_sec, duration, initial=False)
         else:
             self._seed_polar_circle_splines(now_sec, duration)
@@ -1629,6 +1819,8 @@ class UnifiedHealingSwarmNode(Node):
             self._step_waiting_odom(now_sec)
         elif self.state == SwarmState.TAKEOFF:
             self._step_takeoff(now_sec, suspect_list)
+        elif self.state in (SwarmState.HOVER, SwarmState.MOVE_X):
+            self._step_point_to_point(now_sec, dt_step, suspect_list)
         elif self.state == SwarmState.ALIGN_CIRCLE:
             self._step_align_circle(now_sec, dt_step, suspect_list)
         elif self.state == SwarmState.ALIGN_LINE:
@@ -1696,6 +1888,16 @@ class UnifiedHealingSwarmNode(Node):
             self.last_commanded_poses[ns] = (rec.x, rec.y, rec.z)
             self.last_commanded_vels[ns] = (0.0, 0.0, 0.0)
 
+        if self.require_arm_for_takeoff:
+            any_armed = self._arm_received or any(
+                self.fault_monitor.records[ns].armed for ns in self.active_drones
+            )
+            if not (any_armed and self._takeoff_requested):
+                for ns in self.active_drones:
+                    rec = self.fault_monitor.records[ns]
+                    self._publish_drone_command(ns, (rec.x, rec.y, rec.z), (0.0, 0.0, 0.0))
+                return
+
         self._transition_to(
             SwarmState.TAKEOFF,
             now_sec,
@@ -1744,17 +1946,47 @@ class UnifiedHealingSwarmNode(Node):
                 all_settled = False
 
         if all_settled or elapsed >= (self.takeoff_duration + 1.5):
-            if len(self.active_drones) == 1:
-                self._seed_reconfig_splines_for_active_task(
-                    now_sec, self.reconfig_xy_duration
+            self._dispatch_active_task_transition(now_sec, initial=True)
+
+    def _step_point_to_point(
+        self, now_sec: float, dt_step: float, suspect_list: List[str]
+    ) -> None:
+        """Execute smooth quintic point-to-point motion and steady hold for HOVER / MOVE_X."""
+        if self._check_six_sec_fault_during_setup(now_sec, suspect_list):
+            return
+        if self.landing_requested:
+            self._begin_landing(now_sec)
+            return
+
+        if not self.hover_frozen:
+            self._reconfig_spline_elapsed += dt_step
+        dur = max(0.5, self._point_spline_duration)
+        elapsed = self._reconfig_spline_elapsed
+        tau = max(0.0, min(1.0, elapsed / dur))
+        self.reconfig_progress = tau
+        s, ds_dt = quintic_profile(tau, dur)
+
+        for ns in self.active_drones:
+            entry = self.point_splines.get(ns)
+            if entry is None:
+                p_hold = self._current_cmd_or_odom_pos(ns)
+                self._publish_drone_command(ns, (p_hold[0], p_hold[1], self.z_base), (0.0, 0.0, 0.0))
+                continue
+            p0, _v0, pt = entry
+            if tau >= 1.0 or self.hover_frozen:
+                pos = pt if tau >= 1.0 else (
+                    p0[0] + (pt[0] - p0[0]) * s,
+                    p0[1] + (pt[1] - p0[1]) * s,
+                    p0[2] + (pt[2] - p0[2]) * s,
                 )
-                self._transition_to(SwarmState.RECONFIG_XY, now_sec)
-            elif self.is_line_mode:
-                self._seed_align_line_splines(now_sec, self.align_duration, initial=True)
-                self._transition_to(SwarmState.ALIGN_LINE, now_sec)
+                vel = (0.0, 0.0, 0.0)
             else:
-                self._seed_polar_circle_splines(now_sec, self.align_duration)
-                self._transition_to(SwarmState.ALIGN_CIRCLE, now_sec)
+                dx = pt[0] - p0[0]
+                dy = pt[1] - p0[1]
+                dz = pt[2] - p0[2]
+                pos = (p0[0] + dx * s, p0[1] + dy * s, p0[2] + dz * s)
+                vel = (dx * ds_dt, dy * ds_dt, dz * ds_dt)
+            self._publish_drone_command(ns, pos, vel)
 
     def _step_align_circle(
         self, now_sec: float, dt_step: float, suspect_list: List[str]
@@ -2229,6 +2461,10 @@ class UnifiedHealingSwarmNode(Node):
                         )
                     return
 
+            if self.task_mode in ('hover', 'move_x'):
+                self._dispatch_active_task_transition(now_sec, initial=False)
+                return
+
             self._seed_reconfig_splines_for_active_task(
                 now_sec, self.reconfig_xy_duration
             )
@@ -2612,6 +2848,9 @@ class UnifiedHealingSwarmNode(Node):
                 'center_xy': [round(self.center_x, 4), round(self.center_y, 4)],
                 'z_base': round(self.z_base, 3),
                 'amplitude': round(self.amplitude, 3),
+                'delta_x': round(self.delta_x, 3),
+                'delta_y': round(self.delta_y, 3),
+                'move_duration': round(self.move_duration, 2),
                 'current_radius': round(self.current_radius, 4),
                 'target_radius': round(self.target_radius, 4),
                 'line_spacing_m': round(self.line_spacing, 4),
@@ -2711,7 +2950,7 @@ def run_unified_entry(
 def main(args: Optional[List[str]] = None) -> None:
     run_unified_entry(
         args=args,
-        default_task='circular_wave',
+        default_task='hover',
         node_name='unified_healing_swarm',
     )
 

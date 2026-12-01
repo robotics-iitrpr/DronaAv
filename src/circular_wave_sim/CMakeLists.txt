@@ -20,11 +20,6 @@ if(BUILD_TESTING)
 endif()
 
 install(
-  DIRECTORY launch worlds models config
-  DESTINATION share/${PROJECT_NAME}
-)
-
-install(
   PROGRAMS
   circular_motion/ring_geometry.py
   circular_motion/fault_monitor.py
@@ -39,12 +34,8 @@ install(
   circular_motion/preflight_circular_wave_validator.py
   circular_motion/pluto_cascaded_rc_controller.py
   circular_motion/px4_rpyt_bridge.py
-  scripts/x3_swarm_gazebo_controller.py
   scripts/x3_unified_swarm_controller.py
-  scripts/swarm_world_generator.py
-  scripts/start_gazebo.sh
   scripts/aruco_vision_localizer.py
-  scripts/generate_swarm_world.py
   scripts/pluto_hardware_bridge.py
   scripts/evaluate_rubric_metrics.py
   scripts/aruco_localizer.py
@@ -123,12 +114,6 @@ install(
   PROGRAMS circular_motion/px4_rpyt_bridge.py
   DESTINATION lib/${PROJECT_NAME}
   RENAME px4_rpyt_bridge
-)
-
-install(
-  PROGRAMS scripts/x3_swarm_gazebo_controller.py
-  DESTINATION lib/${PROJECT_NAME}
-  RENAME x3_swarm_gazebo_controller
 )
 
 install(

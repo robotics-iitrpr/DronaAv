@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { CameraPanel } from '../camera/CameraPanel';
 import { AllTopicsInspectorDrawer } from '../drawers/AllTopicsInspectorDrawer';
 import { ConfigMapperDrawer } from '../drawers/ConfigMapperDrawer';
+import { PidTunerDrawer } from '../drawers/PidTunerDrawer';
 import { PostFlightSummaryModal } from '../drawers/PostFlightSummaryModal';
 import { DroneFleetSection } from '../fleet/DroneFleetSection';
 import { ContinuousTelemetryGraphModal } from '../preflight/ContinuousTelemetryGraphModal';
@@ -52,6 +53,7 @@ export const AppShell: React.FC = () => {
       <ContinuousTelemetryGraphModal />
       <PreFlightOverrideModal />
       <ConfigMapperDrawer />
+      <PidTunerDrawer />
       <AllTopicsInspectorDrawer />
       <PostFlightSummaryModal />
       <OnboardingTour />

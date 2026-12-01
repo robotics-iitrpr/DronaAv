@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   DEFAULT_FORMATION_PARAMS,
+  DEFAULT_PID_GAINS,
   MAX_EVENT_LOGS,
   SAFETY_THRESHOLDS,
 } from '../config/constants';
@@ -31,6 +32,7 @@ import {
 import {
   computeRecommendedMinRadius,
   evaluateSwarmTelemetry,
+  formatTaskModeLabel,
   runPreFlightValidation,
 } from './analytics';
 import { telemetryBuffer } from './telemetryBuffer';
@@ -47,6 +49,7 @@ import type {
 } from '../types/tour';
 import type {
   ArmedSafetyGuardState,
+  ArucoFloorStatus,
   CommandActionKey,
   CommandBannerFeedback,
   DataSourceMode,
@@ -59,6 +62,7 @@ import type {
   GuardedTransitionIntent,
   LineProjectionPlane,
   OverlayVisibility,
+  PidGainsMap,
   PostFlightSummary,
   PreFlightReport,
   ProfileId,
@@ -185,14 +189,12 @@ function describeTransitionTarget(
   currentMode: SwarmTaskMode
 ): string {
   if (intent.kind === 'switch_formation') {
-    return intent.nextMode === 'line_wave'
-      ? 'Task 1: Line Wave'
-      : 'Task 2: Circular Wave';
+    return formatTaskModeLabel(intent.nextMode);
   }
   if (intent.kind === 'switch_source') {
     return intent.nextSource === 'mock' ? 'Mock Simulator Mode' : 'Live ROS 2 WebSocket Mode';
   }
-  return `Clean Session Restart (${currentMode === 'line_wave' ? 'Task 1: Line Wave' : 'Task 2: Circular Wave'})`;
+  return `Clean Session Restart (${formatTaskModeLabel(currentMode)})`;
 }
 
 export interface SwarmStoreState {
@@ -216,6 +218,7 @@ export interface SwarmStoreState {
   selectedCameraTopic: string;
   cameraFps: 15 | 24 | 30;
   cameraReconnectNonce: number;
+  arucoFloorStatus: ArucoFloorStatus;
 
   fsmStage: FsmStage | null;
   rawFsmText: string | null;
@@ -259,6 +262,12 @@ export interface SwarmStoreState {
   validatorTabSyncNonce: number;
   liveGraphsModalOpen: boolean;
   configDrawerOpen: boolean;
+  pidDrawerOpen: boolean;
+  pidGains: PidGainsMap;
+  pidLoading: boolean;
+  pidOnlineControllers: string[];
+  pidConfigPath: string | null;
+  pidStatusMsg: string | null;
   topicsDrawerOpen: boolean;
   postFlightModalOpen: boolean;
   tour: TourRuntimeState;
@@ -281,6 +290,9 @@ export interface SwarmStoreState {
   setSelectedCameraTopic: (topic: string) => void;
   setCameraFps: (fps: 15 | 24 | 30) => void;
   reconnectCamera: () => void;
+  sendFloorCalCmd: (
+    action: 'add_point' | 'cancel_sample' | 'undo' | 'clear' | 'reset_tracks'
+  ) => Promise<void>;
 
   selectProfilePreset: (profileId: Exclude<ProfileId, 'custom'>) => void;
   saveTopicConfig: (nextConfig: TopicConfig) => void;
@@ -288,6 +300,10 @@ export interface SwarmStoreState {
 
   updateFormationParams: (patch: Partial<FormationParams>) => void;
   applyParamsToMockSim: () => void;
+  dispatchTaskWithParams: (
+    nextMode?: SwarmTaskMode,
+    paramPatch?: Partial<FormationParams>
+  ) => Promise<void>;
 
   executeCommand: (action: CommandActionKey, droneIndex?: number) => Promise<void>;
   armDrone: (droneNamespace: string) => Promise<void>;
@@ -314,6 +330,13 @@ export interface SwarmStoreState {
   openPreFlightToFirstFailure: () => void;
   setLiveGraphsModalOpen: (open: boolean) => void;
   setConfigDrawerOpen: (open: boolean) => void;
+  setPidDrawerOpen: (open: boolean) => void;
+  loadPidGains: (source?: 'live' | 'yaml') => Promise<void>;
+  applyPidGains: (
+    gains: PidGainsMap,
+    droneIds: number[],
+    save: boolean
+  ) => Promise<void>;
   setTopicsDrawerOpen: (open: boolean) => void;
   setPostFlightModalOpen: (open: boolean) => void;
   getWavePhaseRad: () => number;
@@ -355,6 +378,40 @@ const initialParams: FormationParams = {
   cameraHfovDeg: initialCamDef.hfovDeg,
   cameraAspectRatio: initialCamDef.aspectRatio,
 };
+
+const EMPTY_FLOOR_STATUS: ArucoFloorStatus = {
+  hasDiagnostics: false,
+  originLocked: null,
+  floorPoints: null,
+  floorRmsCm: null,
+  floorSampling: false,
+  floorSampleProgress: 0,
+  floorSampleTarget: 30,
+};
+
+function readArucoFloorStatus(
+  diag: Record<string, unknown> | null
+): ArucoFloorStatus {
+  if (!diag) return EMPTY_FLOOR_STATUS;
+  return {
+    hasDiagnostics: true,
+    originLocked:
+      typeof diag.origin_locked === 'boolean' ? diag.origin_locked : null,
+    floorPoints:
+      typeof diag.floor_points === 'number' ? diag.floor_points : null,
+    floorRmsCm:
+      typeof diag.floor_rms_cm === 'number' ? diag.floor_rms_cm : null,
+    floorSampling: Boolean(diag.floor_sampling),
+    floorSampleProgress:
+      typeof diag.floor_sample_progress === 'number'
+        ? diag.floor_sample_progress
+        : 0,
+    floorSampleTarget:
+      typeof diag.floor_sample_target === 'number'
+        ? diag.floor_sample_target
+        : 30,
+  };
+}
 
 telemetryBuffer.resetAllForCleanSession(initialConfig.drones);
 
@@ -711,13 +768,13 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     telemetryBuffer.orderedIds,
     telemetryBuffer.drones,
     null,
-    'circle_wave',
+    'hover',
     initialParams,
     performance.now(),
     { sourceMode: 'live', wsConnected: false, rawFsmState: null }
   );
 
-  const initialPreFlight = runPreFlightValidation('circle_wave', initialParams, {
+  const initialPreFlight = runPreFlightValidation('hover', initialParams, {
     sourceMode: 'live',
     wsConnected: false,
     videoHealthy: false,
@@ -738,7 +795,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
   const initialPreflightSnapshot = resolveUnifiedPreFlightStatus({
     sourceMode: 'live',
     profileId: initialConfig.profileId,
-    activeMode: 'circle_wave',
+    activeMode: 'hover',
     params: initialParams,
     drones: initialEval.drones,
     wsConnected: false,
@@ -779,7 +836,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
 
   return {
     sourceMode: 'live',
-    activeMode: 'circle_wave',
+    activeMode: 'hover',
     vizTab: '3d',
     linePlane: initialParams.lineAxis === 'X' ? 'XZ' : 'YZ',
     fleetViewOverride: 'auto',
@@ -804,6 +861,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     selectedCameraTopic: initialConfig.defaultCameraTopic,
     cameraFps: 24,
     cameraReconnectNonce: 1,
+    arucoFloorStatus: EMPTY_FLOOR_STATUS,
 
     fsmStage: null,
     rawFsmText: null,
@@ -854,6 +912,12 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     validatorTabSyncNonce: 0,
     liveGraphsModalOpen: false,
     configDrawerOpen: false,
+    pidDrawerOpen: false,
+    pidGains: structuredClone(DEFAULT_PID_GAINS),
+    pidLoading: false,
+    pidOnlineControllers: [],
+    pidConfigPath: null,
+    pidStatusMsg: null,
     topicsDrawerOpen: false,
     postFlightModalOpen: false,
     tour: INITIAL_TOUR_STATE,
@@ -1022,7 +1086,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
                 'FSM',
                 'info',
                 `FSM Stage -> ${stage}`,
-                `Active formation: ${get().activeMode === 'line_wave' ? 'Task 1 Line Wave' : 'Task 2 Circular Wave'}`
+                `Active formation: ${formatTaskModeLabel(get().activeMode)}`
               );
             }
           },
@@ -1306,6 +1370,10 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           kpis,
           rawFsmText: telemetryBuffer.rawFsmState,
           swarmState: latestSwarmSnap,
+          arucoFloorStatus:
+            cur.sourceMode === 'live'
+              ? readArucoFloorStatus(telemetryBuffer.arucoDiagnostics)
+              : EMPTY_FLOOR_STATUS,
           preFlightReport,
           preflightSnapshot,
           ...(motorStateChanged
@@ -1360,11 +1428,15 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     },
 
     requestSourceSwitch: (mode) => interceptOrRunTransition({ kind: 'switch_source', nextSource: mode }),
-    requestModeSwitch: (mode) => interceptOrRunTransition({ kind: 'switch_formation', nextMode: mode }),
+    requestModeSwitch: (mode) => {
+      void get().dispatchTaskWithParams(mode);
+    },
     requestSessionRestart: () => interceptOrRunTransition({ kind: 'restart_session' }),
 
     setSourceMode: (mode) => interceptOrRunTransition({ kind: 'switch_source', nextSource: mode }),
-    setActiveMode: (mode) => interceptOrRunTransition({ kind: 'switch_formation', nextMode: mode }),
+    setActiveMode: (mode) => {
+      void get().dispatchTaskWithParams(mode);
+    },
 
     cancelSafetyGuard: () => set({ safetyGuard: CLOSED_SAFETY_GUARD }),
 
@@ -1533,6 +1605,86 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       );
     },
 
+    dispatchTaskWithParams: async (nextMode, paramPatch) => {
+      const cur = get();
+      const targetMode = nextMode ?? cur.activeMode;
+      const nextParams: FormationParams = paramPatch
+        ? { ...cur.formationParams, ...paramPatch }
+        : cur.formationParams;
+      if (paramPatch) {
+        get().updateFormationParams(paramPatch);
+      }
+      const modeChanged = targetMode !== cur.activeMode;
+      set({ activeMode: targetMode, hoverFrozen: false });
+
+      if (cur.sourceMode === 'mock') {
+        runtimeMockSim?.switchModeLive(targetMode, nextParams);
+        const title = `${formatTaskModeLabel(targetMode)} — Live Switch (Mock Sim)`;
+        const detail = `z_base=${nextParams.zBase.toFixed(2)}m, dx=${(nextParams.deltaX ?? 0.4).toFixed(2)}m, R=${nextParams.circleRadius.toFixed(2)}m, d=${nextParams.lineSpacing.toFixed(2)}m`;
+        set({
+          commandBanner: {
+            id: `bnr_${Date.now()}`,
+            isEStop: false,
+            ok: true,
+            title,
+            detail,
+            timestampMs: Date.now(),
+          },
+        });
+        pushLog('COMMANDS', 'success', title, detail);
+        return;
+      }
+
+      if (!runtimeWsClient?.isConnected()) {
+        if (modeChanged || paramPatch) {
+          pushLog(
+            'COMMANDS',
+            'info',
+            `Selected ${formatTaskModeLabel(targetMode)}`,
+            'WS offline — task & parameters queued locally.'
+          );
+        }
+        return;
+      }
+
+      const rosTask = targetMode === 'circle_wave' ? 'circular_wave' : targetMode;
+      const payload = {
+        task: rosTask,
+        z_base: nextParams.zBase,
+        delta_x: nextParams.deltaX ?? 0.4,
+        delta_y: nextParams.deltaY ?? 0.0,
+        move_duration: nextParams.moveDurationSec ?? 2.5,
+        radius: nextParams.circleRadius,
+        line_spacing: nextParams.lineSpacing,
+        amplitude: nextParams.amplitude,
+        t_rot: nextParams.tRot,
+        t_wave: nextParams.tWave,
+        line_axis: nextParams.lineAxis,
+      };
+      const res = await runtimeWsClient.dispatchRawPublish(
+        '/swarm/set_task',
+        'std_msgs/msg/String',
+        { data: JSON.stringify(payload) },
+        900
+      );
+      set({
+        commandBanner: {
+          id: `bnr_${Date.now()}`,
+          isEStop: false,
+          ok: res.ok,
+          title: `${formatTaskModeLabel(targetMode)} — ${res.ok ? 'ROS ACK' : 'FAILED'}`,
+          detail: res.message,
+          timestampMs: Date.now(),
+        },
+      });
+      pushLog(
+        'COMMANDS',
+        res.ok ? 'success' : 'warn',
+        `Set Task -> ${formatTaskModeLabel(targetMode)}`,
+        res.message
+      );
+    },
+
     executeCommand: async (action, droneIndex) => {
       const cur = get();
       const binding = cur.topicConfig.commands[action];
@@ -1616,6 +1768,17 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
             )
           );
           const allOk = results.every((r) => r.ok);
+          const canSwarmArm = cur.discoveredTopics.some(
+            (t) => t.name === '/swarm/arm' && t.publishable
+          );
+          if (canSwarmArm) {
+            void runtimeWsClient!.dispatchRawPublish(
+              '/swarm/arm',
+              'std_msgs/msg/Bool',
+              { data: wantArm },
+              700
+            );
+          }
           telemetryBuffer.setAllArmed(wantArm, performance.now());
           if (!wantArm) {
             set({ flightLaunchedWithOverride: false });
@@ -1809,6 +1972,38 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       pushLog('COMMANDS', res.ok ? 'success' : 'warn', `Align Nose +X (${droneNamespace})`, res.message);
     },
 
+    sendFloorCalCmd: async (action) => {
+      const cur = get();
+      const labels: Record<typeof action, string> = {
+        add_point: 'Sample Floor Point',
+        cancel_sample: 'Cancel Floor Sample',
+        undo: 'Undo Floor Point',
+        clear: 'Clear Floor Calibration',
+        reset_tracks: 'Reset Marker KF Tracks',
+      };
+      if (cur.sourceMode === 'mock' || !runtimeWsClient) {
+        pushLog('COMMANDS', 'info', labels[action], 'Floor calibration is only used in LIVE WS camera mode.');
+        return;
+      }
+      const res = await runtimeWsClient.dispatchRawPublish(
+        '/aruco/floor_cal_cmd',
+        'std_msgs/msg/String',
+        { data: action },
+        900
+      );
+      set({
+        commandBanner: {
+          id: `bnr_${Date.now()}`,
+          isEStop: false,
+          ok: res.ok,
+          title: `${labels[action]} — ${res.ok ? 'ROS ACK' : 'FAILED'}`,
+          detail: res.message,
+          timestampMs: Date.now(),
+        },
+      });
+      pushLog('COMMANDS', res.ok ? 'success' : 'warn', labels[action], res.message);
+    },
+
     killOrEvictDrone: async (droneNamespace, reason = 'manual_disarm') => {
       const cur = get();
       const idx = cur.topicConfig.drones.findIndex(
@@ -1888,9 +2083,6 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       }
 
       // Fallback for legacy non-self-healing profiles
-      const idx = cur.topicConfig.drones.findIndex(
-        (d) => d.namespace === droneNamespace
-      );
       if (idx >= 0) {
         await get().executeCommand('per_drone_disarm', idx);
       }
@@ -2040,6 +2232,99 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     },
     setLiveGraphsModalOpen: (open) => set({ liveGraphsModalOpen: open }),
     setConfigDrawerOpen: (open) => set({ configDrawerOpen: open }),
+    setPidDrawerOpen: (open) => set({ pidDrawerOpen: open }),
+    loadPidGains: async (source = 'live') => {
+      const cur = get();
+      if (cur.sourceMode === 'mock') {
+        set({
+          pidGains: source === 'yaml' ? structuredClone(DEFAULT_PID_GAINS) : cur.pidGains,
+          pidOnlineControllers: cur.topicConfig.drones.map((_, idx) => `d${idx + 1}`),
+          pidConfigPath: '~/.ros/pluto_trajectory_controller/pid_gains.yaml (Mock)',
+          pidStatusMsg:
+            source === 'yaml'
+              ? 'Reset to default Mock gains.'
+              : 'Synced live Mock gains.',
+        });
+        return;
+      }
+      if (!runtimeWsClient?.isConnected()) {
+        set({ pidStatusMsg: 'WebSocket offline — editing local draft gains.' });
+        return;
+      }
+      set({ pidLoading: true });
+      const res = await runtimeWsClient.dispatchCustomRequest(
+        { op: 'pid_get', source },
+        'pid_tuner',
+        2500
+      );
+      const data = res.data as Record<string, unknown> | undefined;
+      const loadedGains = data?.gains as PidGainsMap | undefined;
+      const controllers = Array.isArray(data?.controllers)
+        ? (data.controllers as unknown[]).map((c) => String(c))
+        : [];
+      const cfgPath =
+        typeof data?.config_path === 'string' ? data.config_path : null;
+      set({
+        pidLoading: false,
+        pidGains: loadedGains ? structuredClone(loadedGains) : cur.pidGains,
+        pidOnlineControllers: controllers,
+        pidConfigPath: cfgPath,
+        pidStatusMsg: res.message,
+      });
+    },
+    applyPidGains: async (gains, droneIds, save) => {
+      const cur = get();
+      if (cur.sourceMode === 'mock') {
+        set({
+          pidGains: structuredClone(gains),
+          pidStatusMsg: `Applied ${save ? '& saved ' : ''}PID gains to Mock drones [${droneIds.map((d) => `d${d}`).join(', ')}]`,
+          commandBanner: {
+            id: `bnr_${Date.now()}`,
+            isEStop: false,
+            ok: true,
+            title: `PID Tuner ${save ? 'Apply & Save' : 'Live Apply'} — ACK (Mock)`,
+            detail: `Controllers d${droneIds.join(', d')} updated cleanly`,
+            timestampMs: Date.now(),
+          },
+        });
+        pushLog('COMMANDS', 'success', 'PID Gains Updated (Mock)', `Target controllers: d${droneIds.join(', d')}`);
+        return;
+      }
+      if (!runtimeWsClient?.isConnected()) {
+        set({ pidStatusMsg: 'WebSocket offline — cannot push SetParameters.' });
+        return;
+      }
+      set({ pidLoading: true });
+      const res = await runtimeWsClient.dispatchCustomRequest(
+        { op: 'pid_set', gains, drone_ids: droneIds, save },
+        'pid_tuner',
+        3200
+      );
+      const data = res.data as Record<string, unknown> | undefined;
+      const controllers = Array.isArray(data?.controllers)
+        ? (data.controllers as unknown[]).map((c) => String(c))
+        : cur.pidOnlineControllers;
+      const cfgPath =
+        typeof data?.config_path === 'string'
+          ? data.config_path
+          : cur.pidConfigPath;
+      set({
+        pidLoading: false,
+        pidGains: res.ok ? structuredClone(gains) : cur.pidGains,
+        pidOnlineControllers: controllers,
+        pidConfigPath: cfgPath,
+        pidStatusMsg: res.message,
+        commandBanner: {
+          id: `bnr_${Date.now()}`,
+          isEStop: false,
+          ok: res.ok,
+          title: `PID Tuner ${save ? 'Apply & Save' : 'Live Apply'} — ${res.ok ? 'ROS ACK' : 'FAILED'}`,
+          detail: res.message,
+          timestampMs: Date.now(),
+        },
+      });
+      pushLog('COMMANDS', res.ok ? 'success' : 'error', 'PID Tuner Update', res.message);
+    },
     setTopicsDrawerOpen: (open) =>
       set({
         topicsDrawerOpen: open,
