@@ -283,6 +283,17 @@ class PreFlightValidatorNode(Node):
                     )
                 )
 
+            # Track controller_node setpoint Hz so Hop 2 (Traj -> Ctrl) stays green without /swarm/state
+            sp_topic = f'/d{num_id}_trajectory_setpoint'
+            self._dynamic_subs.append(
+                self.create_subscription(
+                    Odometry,
+                    sp_topic,
+                    lambda _msg, _t=sp_topic: self._record_topic_rx(_t, time.monotonic()),
+                    10,
+                )
+            )
+
             rc_arr_topic = f'/{ns}/magis_rc'
             self._dynamic_subs.append(
                 self.create_subscription(
@@ -762,26 +773,30 @@ class PreFlightValidatorNode(Node):
             age_critical_ms=float(p_thresh.get('vision_age_critical_ms', 250.0)),
         )
 
-        # Hop 2: Trajectory Planner -> Controller (/swarm/state continuous + target_pose dormant/active)
+        # Hop 2: Trajectory Planner -> Controller (/swarm/state OR direct /dN_trajectory_setpoint)
         state_topic = str(t_cfg.get('swarm_state', '/swarm/state'))
         target_topic = str(t_cfg.get('target_pose', '/{ns}/target_pose')).replace('{ns}', rep_ns)
         pubs_st, subs_st, qos_st, qsum_st = self._inspect_ros_topic_endpoints(state_topic)
         pubs_tp, subs_tp, qos_tp, qsum_tp = self._inspect_ros_topic_endpoints(target_topic)
         hz_st, age_st = self._topic_hz_and_age(state_topic, now_sec)
+        hz_tp, age_tp = self._topic_hz_and_age(target_topic, now_sec)
 
-        # Require both planner state stream AND downstream controller subscribed to target_pose
+        # Support BOTH unified_healing_swarm (/swarm/state) AND controller_node planners (/dN_trajectory_setpoint)
+        use_direct_sp = (not pubs_st) and bool(pubs_tp)
         eff_subs2 = subs_tp if subs_tp else subs_st
         eff_pubs2 = pubs_tp if pubs_tp else pubs_st
+        eff_hz2 = hz_tp if use_direct_sp else (hz_st if hz_st > 0.0 else hz_tp)
+        eff_age2 = age_tp if use_direct_sp else (age_st if age_st is not None else age_tp)
         hop2 = evaluate_pipeline_edge(
             label='Traj -> Ctrl',
             edge_type='continuous',
-            topic=f'{state_topic} + {target_topic}',
+            topic=target_topic if use_direct_sp else f'{state_topic} + {target_topic}',
             publisher_nodes=eff_pubs2,
             subscriber_nodes=eff_subs2,
-            qos_match=(qos_st and qos_tp),
-            qos_summary=qsum_tp if not qos_tp else qsum_st,
-            hz=hz_st,
-            age_ms=age_st,
+            qos_match=(qos_tp if use_direct_sp else (qos_st and qos_tp)),
+            qos_summary=qsum_tp if (use_direct_sp or not qos_tp) else qsum_st,
+            hz=eff_hz2,
+            age_ms=eff_age2,
             single_owner_required=True,
             hz_nominal=float(p_thresh.get('swarm_state_hz_nominal', 8.0)),
             hz_advisory=float(p_thresh.get('swarm_state_hz_advisory', 4.0)),

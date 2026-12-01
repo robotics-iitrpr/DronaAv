@@ -36,6 +36,7 @@ setup(
             'video_server = ground_control.video_server:main',
             'preflight_validator = ground_control.preflight_validator_node:main',
             'msp_probe = ground_control.msp_probe:main',
+            'web_server = ground_control.web_server:main',
         ],
     },
 )

@@ -24,6 +24,7 @@ DEFAULT_PUBLISH_ALLOWLIST = ','.join([
     '/swarm/motor_test:std_msgs/msg/String',
     '/swarm/preflight_dryrun:std_msgs/msg/String',
     *[f'/d{i}_arm:std_msgs/msg/Bool' for i in range(1, 11)],
+    *[f'/d{i}_land:std_msgs/msg/Empty' for i in range(1, 11)],
     *[f'/d{i}_motor_test:std_msgs/msg/String' for i in range(1, 11)],
     *[f'/d{i}_align_nose:std_msgs/msg/String' for i in range(1, 11)],
     *[f'/drone_{i}/enable:std_msgs/msg/Bool' for i in range(0, 10)],
@@ -60,6 +61,16 @@ def generate_launch_description() -> LaunchDescription:
         'enable_preflight',
         default_value='true',
         description='Launch the Pre-Flight Validator & ROS 2 Pipeline Health node',
+    )
+    serve_static_ui_arg = DeclareLaunchArgument(
+        'serve_static_ui',
+        default_value='false',
+        description='Serve built web_portal/dist (or zero-Node fallback console) on ui_port',
+    )
+    ui_port_arg = DeclareLaunchArgument(
+        'ui_port',
+        default_value='5173',
+        description='HTTP port for static/fallback GCS Web UI when serve_static_ui:=true',
     )
     profile_arg = DeclareLaunchArgument(
         'profile',
@@ -130,11 +141,22 @@ def generate_launch_description() -> LaunchDescription:
         }],
     )
 
+    web_ui_node = Node(
+        package='ground_control',
+        executable='web_server',
+        name='ground_control_web_server',
+        output='screen',
+        condition=IfCondition(LaunchConfiguration('serve_static_ui')),
+        arguments=['--port', LaunchConfiguration('ui_port')],
+    )
+
     return LaunchDescription([
         ws_port_arg,
         video_port_arg,
         default_fps_arg,
         enable_preflight_arg,
+        serve_static_ui_arg,
+        ui_port_arg,
         profile_arg,
         num_drones_arg,
         mock_preflight_arg,
@@ -144,4 +166,5 @@ def generate_launch_description() -> LaunchDescription:
         websocket_node,
         video_node,
         preflight_node,
+        web_ui_node,
     ])

@@ -289,6 +289,8 @@ export interface SwarmStoreState {
   applyParamsToMockSim: () => void;
 
   executeCommand: (action: CommandActionKey, droneIndex?: number) => Promise<void>;
+  armDrone: (droneNamespace: string) => Promise<void>;
+  landDrone: (droneNamespace: string) => Promise<void>;
   killOrEvictDrone: (droneNamespace: string, reason?: string) => Promise<void>;
   cancelActiveFault: (droneNamespace?: string) => Promise<void>;
   dismissCommandBanner: () => void;
@@ -1614,6 +1616,8 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           set({ hoverFrozen: false });
         } else if (action === 'per_drone_disarm' && slot) {
           telemetryBuffer.updateArmed(slot.id, false, performance.now());
+        } else if (action === 'per_drone_arm' && slot) {
+          telemetryBuffer.updateArmed(slot.id, true, performance.now());
         } else if (action === 'arm') {
           telemetryBuffer.setAllArmed(true, performance.now());
           set({ hoverFrozen: false });
@@ -1661,8 +1665,37 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
 
     dismissCommandBanner: () => set({ commandBanner: null }),
 
+    armDrone: async (droneNamespace) => {
+      const idx = get().topicConfig.drones.findIndex(
+        (d) => d.namespace === droneNamespace
+      );
+      if (idx >= 0) {
+        await get().executeCommand('per_drone_arm', idx);
+      }
+    },
+
+    landDrone: async (droneNamespace) => {
+      const idx = get().topicConfig.drones.findIndex(
+        (d) => d.namespace === droneNamespace
+      );
+      if (idx >= 0) {
+        await get().executeCommand('per_drone_land', idx);
+      }
+    },
+
     killOrEvictDrone: async (droneNamespace, reason = 'manual_disarm') => {
       const cur = get();
+      const idx = cur.topicConfig.drones.findIndex(
+        (d) => d.namespace === droneNamespace
+      );
+      // On physical Pluto hardware, always send direct /dN_arm SetBool(false) to trajectory_controller
+      if (
+        cur.sourceMode === 'live' &&
+        cur.topicConfig.profileId === 'hardware_pluto' &&
+        idx >= 0
+      ) {
+        await get().executeCommand('per_drone_disarm', idx);
+      }
       const cmdTopic = cur.topicConfig.swarmCommandTopic || '/swarm/command';
       const cmdPayload = {
         cmd_id: `gcs_${Date.now()}`,

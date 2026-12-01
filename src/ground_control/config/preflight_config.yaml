@@ -63,7 +63,7 @@ profiles:
       fc_status: "/{ns}_fc_status"
       sensor_data: "/{ns}_sensor_data"
       rc_command: "/{ns}_drone_command"
-      armed: "/{ns}_arm"
+      armed: "/{ns}_armed"
       swarm_state: "/swarm/state"
       aruco_diagnostics: "/aruco/diagnostics"
       aruco_origin_locked: "/aruco/origin_locked"

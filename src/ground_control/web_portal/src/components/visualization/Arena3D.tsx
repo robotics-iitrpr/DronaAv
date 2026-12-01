@@ -906,26 +906,38 @@ const LiveDroneActor3D: React.FC<{
       trailLineObj.geometry.setDrawRange(0, 0);
     }
 
+    const hasPlannedPath = d.plannedPath.length >= 2;
     const showTargetTrail =
-      overlays.expectedPath && hasTarget && d.targetTrailCount >= 2;
+      overlays.expectedPath &&
+      (hasPlannedPath || (hasTarget && d.targetTrailCount >= 2));
     targetTrailLineObj.visible = showTargetTrail;
     if (showTargetTrail) {
       const attr = targetTrailLineObj.geometry.getAttribute(
         'position'
       ) as THREE.BufferAttribute;
-      const start =
-        d.targetTrailCount < TRAIL_HISTORY_POINTS ? 0 : d.targetTrailHead;
-      for (let i = 0; i < d.targetTrailCount; i += 1) {
-        const rIdx = ((start + i) % TRAIL_HISTORY_POINTS) * 3;
-        attr.setXYZ(
-          i,
-          d.targetTrailRing[rIdx],
-          d.targetTrailRing[rIdx + 2],
-          -d.targetTrailRing[rIdx + 1]
-        );
+      if (hasPlannedPath) {
+        const count = Math.min(d.plannedPath.length, TRAIL_HISTORY_POINTS);
+        for (let i = 0; i < count; i += 1) {
+          const pt = d.plannedPath[i];
+          attr.setXYZ(i, pt.x, pt.z, -pt.y);
+        }
+        attr.needsUpdate = true;
+        targetTrailLineObj.geometry.setDrawRange(0, count);
+      } else {
+        const start =
+          d.targetTrailCount < TRAIL_HISTORY_POINTS ? 0 : d.targetTrailHead;
+        for (let i = 0; i < d.targetTrailCount; i += 1) {
+          const rIdx = ((start + i) % TRAIL_HISTORY_POINTS) * 3;
+          attr.setXYZ(
+            i,
+            d.targetTrailRing[rIdx],
+            d.targetTrailRing[rIdx + 2],
+            -d.targetTrailRing[rIdx + 1]
+          );
+        }
+        attr.needsUpdate = true;
+        targetTrailLineObj.geometry.setDrawRange(0, d.targetTrailCount);
       }
-      attr.needsUpdate = true;
-      targetTrailLineObj.geometry.setDrawRange(0, d.targetTrailCount);
       targetTrailLineObj.computeLineDistances();
     } else {
       targetTrailLineObj.geometry.setDrawRange(0, 0);

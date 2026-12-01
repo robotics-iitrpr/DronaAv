@@ -199,6 +199,30 @@ export class ConfigurableTopicAdapter {
         );
       });
 
+      const plannedPathTopic = resolveTopicTemplate(
+        tpl.plannedPath ?? '/{ns}_trajectory_path',
+        slot,
+        idx
+      );
+      if (plannedPathTopic) {
+        this.addRoute(plannedPathTopic, (msg) => {
+          const poses = msg.poses;
+          if (!Array.isArray(poses) || poses.length < 2) return;
+          const pts: { x: number; y: number; z: number }[] = [];
+          for (const item of poses) {
+            const px = extractNumberByPath(item, 'pose.position.x');
+            const py = extractNumberByPath(item, 'pose.position.y');
+            const pz = extractNumberByPath(item, 'pose.position.z');
+            if (px !== undefined && py !== undefined && pz !== undefined) {
+              pts.push({ x: px, y: py, z: pz });
+            }
+          }
+          if (pts.length >= 2) {
+            telemetryBuffer.updatePlannedPath(slot.id, pts);
+          }
+        });
+      }
+
       const targetTopic = resolveTopicTemplate(tpl.targetPose, slot, idx);
       this.addRoute(targetTopic, (msg, nowMs) => {
         const d = telemetryBuffer.drones.get(slot.id);

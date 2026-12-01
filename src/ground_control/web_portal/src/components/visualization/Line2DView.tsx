@@ -502,7 +502,10 @@ export const Line2DView: React.FC = () => {
             (d.lastOdomMs === 0 ||
               nowMs - d.lastOdomMs > SAFETY_THRESHOLDS.locStaleTimeoutMs);
 
-          if (overlays.expectedPath && d.hasTarget && d.targetTrailCount >= 2) {
+          if (
+            overlays.expectedPath &&
+            (d.plannedPath.length >= 2 || (d.hasTarget && d.targetTrailCount >= 2))
+          ) {
             const tPts = telemetryBuffer.readOrderedTargetTrail(d.id);
             ctx.save();
             ctx.strokeStyle = d.color;

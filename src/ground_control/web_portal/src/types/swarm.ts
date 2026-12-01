@@ -113,6 +113,8 @@ export type CommandActionKey =
   | 'start_wave'
   | 'hover_freeze'
   | 'land'
+  | 'per_drone_arm'
+  | 'per_drone_land'
   | 'per_drone_disarm'
   | 'estop';
 
@@ -137,6 +139,7 @@ export interface DroneSlotConfig {
 export interface TelemetryTopicTemplates {
   odometry: string;
   targetPose: string;
+  plannedPath?: string;
   cmdVel: string;
   rcCommand: string;
   battery: string;

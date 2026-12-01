@@ -132,6 +132,20 @@ function createBaseCommands(
       interfaceType: 'std_msgs/msg/Empty',
       payload: {},
     },
+    per_drone_arm: {
+      label: 'Per-Drone Arm',
+      transport: perDroneTransport,
+      targetTemplate: perDroneTarget,
+      interfaceType: perDroneInterface,
+      payload: { data: true },
+    },
+    per_drone_land: {
+      label: 'Per-Drone Land',
+      transport: 'topic',
+      targetTemplate: '/{ns}_land',
+      interfaceType: 'std_msgs/msg/Empty',
+      payload: {},
+    },
     per_drone_disarm: {
       label: 'Per-Drone Disarm',
       transport: perDroneTransport,
@@ -270,10 +284,11 @@ export const PRESET_PROFILES: Record<Exclude<ProfileId, 'custom'>, TopicConfig> 
     telemetryTemplates: {
       odometry: '/{ns}_odom',
       targetPose: '/{ns}_trajectory_setpoint',
+      plannedPath: '/{ns}_trajectory_path',
       cmdVel: '/{ns}/cmd_vel',
       rcCommand: '/{ns}_drone_command',
       battery: '/{ns}_sensor_data',
-      armed: '/{ns}_arm',
+      armed: '/{ns}_armed',
       fsmState: '/swarm/state',
       originLocked: '/aruco/origin_locked',
     },

@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowDownToLine,
   BatteryCharging,
   Compass,
   Cpu,
   LayoutGrid,
+  Power,
   PowerOff,
   Radio,
   RotateCcw,
@@ -82,6 +84,8 @@ const GuardedKillDroneControl: React.FC<{
   fault: SwarmFaultSnapshot | null;
   compact?: boolean;
 }> = ({ drone, fault, compact = false }) => {
+  const armDrone = useSwarmStore((s) => s.armDrone);
+  const landDrone = useSwarmStore((s) => s.landDrone);
   const killOrEvictDrone = useSwarmStore((s) => s.killOrEvictDrone);
   const cancelActiveFault = useSwarmStore((s) => s.cancelActiveFault);
   const [confirming, setConfirming] = useState(false);
@@ -166,20 +170,47 @@ const GuardedKillDroneControl: React.FC<{
   }
 
   return (
-    <button
-      type="button"
-      onClick={() => setConfirming(true)}
-      className={`inline-flex items-center gap-1 rounded-md border font-bold transition ${
-        compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-[11px]'
-      } ${
-        drone.armed === true
-          ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
-          : 'border-rose-200 bg-white text-rose-700 hover:bg-rose-50'
-      }`}
-    >
-      <PowerOff className="h-3 w-3" />
-      <span>Kill / Disarm</span>
-    </button>
+    <div className="inline-flex flex-wrap items-center gap-1">
+      {drone.armed !== true && (
+        <button
+          type="button"
+          onClick={() => void armDrone(drone.namespace)}
+          title={`Arm ${drone.namespace} (SetBool true)`}
+          className={`inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 font-bold text-emerald-700 hover:bg-emerald-100 transition ${
+            compact ? 'px-2 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'
+          }`}
+        >
+          <Power className="h-3 w-3" />
+          <span>Arm</span>
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => void landDrone(drone.namespace)}
+        title={`Safe Land ${drone.namespace} (/${drone.namespace}_land)`}
+        className={`inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 font-bold text-[#0284C7] hover:bg-sky-100 transition ${
+          compact ? 'px-2 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'
+        }`}
+      >
+        <ArrowDownToLine className="h-3 w-3" />
+        <span>Land</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setConfirming(true)}
+        title={`Disarm / Kill ${drone.namespace}`}
+        className={`inline-flex items-center gap-1 rounded-md border font-bold transition ${
+          compact ? 'px-2 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'
+        } ${
+          drone.armed === true
+            ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+            : 'border-rose-200 bg-white text-rose-700 hover:bg-rose-50'
+        }`}
+      >
+        <PowerOff className="h-3 w-3" />
+        <span>Disarm</span>
+      </button>
+    </div>
   );
 };
 

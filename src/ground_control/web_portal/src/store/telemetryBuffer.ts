@@ -57,6 +57,7 @@ export interface MutableDroneTelemetry {
   targetTrailRing: Float32Array;
   targetTrailHead: number;
   targetTrailCount: number;
+  plannedPath: Vec3[];
   zHistory: ZWaveformPoint[];
   lastZSampleMs: number;
   selfHealingStatus: DroneSelfHealingStatus;
@@ -108,6 +109,7 @@ function createEmptyDroneTelemetry(slot: DroneSlotConfig): MutableDroneTelemetry
     targetTrailRing: new Float32Array(TRAIL_HISTORY_POINTS * 3),
     targetTrailHead: 0,
     targetTrailCount: 0,
+    plannedPath: [],
     zHistory: [],
     lastZSampleMs: 0,
     selfHealingStatus: 'ACTIVE',
@@ -436,9 +438,28 @@ class HighRateTelemetryBuffer {
     return pts;
   }
 
+  public updatePlannedPath(droneId: string, rawPts: Vec3[]): void {
+    const d = this.drones.get(droneId);
+    if (!d) return;
+    if (rawPts.length <= TRAIL_HISTORY_POINTS) {
+      d.plannedPath = rawPts;
+      return;
+    }
+    const sampled: Vec3[] = [];
+    const stride = (rawPts.length - 1) / (TRAIL_HISTORY_POINTS - 1);
+    for (let i = 0; i < TRAIL_HISTORY_POINTS; i += 1) {
+      sampled.push(rawPts[Math.min(rawPts.length - 1, Math.round(i * stride))]);
+    }
+    d.plannedPath = sampled;
+  }
+
   public readOrderedTargetTrail(droneId: string): Vec3[] {
     const d = this.drones.get(droneId);
-    if (!d || !d.hasTarget || d.targetTrailCount === 0) return [];
+    if (!d) return [];
+    if (d.plannedPath.length >= 2) {
+      return d.plannedPath;
+    }
+    if (!d.hasTarget || d.targetTrailCount === 0) return [];
     const pts: Vec3[] = new Array<Vec3>(d.targetTrailCount);
     const start =
       d.targetTrailCount < TRAIL_HISTORY_POINTS ? 0 : d.targetTrailHead;
@@ -461,6 +482,7 @@ class HighRateTelemetryBuffer {
       d.trailCount = 0;
       d.targetTrailHead = 0;
       d.targetTrailCount = 0;
+      d.plannedPath = [];
       d.zHistory = [];
       d.lastZSampleMs = 0;
     }

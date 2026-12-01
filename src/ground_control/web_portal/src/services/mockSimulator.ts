@@ -935,6 +935,42 @@ export class MockSwarmSimulator {
           detail: 'Monotonic velocity-limited zero-bounce Safe Land initiated (<= 0.32 m/s)',
         };
 
+      case 'per_drone_arm': {
+        const idx =
+          typeof droneIndex === 'number' &&
+          droneIndex >= 0 &&
+          droneIndex < this.drones.length
+            ? droneIndex
+            : 0;
+        const target = this.drones[idx];
+        target.armed = true;
+        target.evicted = false;
+        this.estopActive = false;
+        return {
+          ok: true,
+          detail: `Armed ${target.namespace}`,
+        };
+      }
+
+      case 'per_drone_land': {
+        const idx =
+          typeof droneIndex === 'number' &&
+          droneIndex >= 0 &&
+          droneIndex < this.drones.length
+            ? droneIndex
+            : 0;
+        const target = this.drones[idx];
+        target.landStartZ = target.pos.z;
+        target.landStartVz = Math.min(0, target.vel.z);
+        target.landDuration = computeSafeLandDurationSim(target.pos.z, 0.04);
+        target.pos.z = Math.max(0.04, target.pos.z * 0.5);
+        target.vel = { x: 0, y: 0, z: -0.25 };
+        return {
+          ok: true,
+          detail: `Safe Land initiated for ${target.namespace}`,
+        };
+      }
+
       case 'per_drone_disarm': {
         const idx =
           typeof droneIndex === 'number' &&
