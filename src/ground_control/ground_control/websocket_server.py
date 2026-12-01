@@ -403,6 +403,12 @@ class TopicWebSocketBridge(Node):
         elif op == 'refresh_topics':
             self._refresh_topics()
             await websocket.send(self._topic_message())
+        elif op == 'ping':
+            await self._send_reply(
+                websocket,
+                {'op': 'pong', 'ts': request.get('ts')},
+                req_id,
+            )
         else:
             await self._send_reply(
                 websocket,

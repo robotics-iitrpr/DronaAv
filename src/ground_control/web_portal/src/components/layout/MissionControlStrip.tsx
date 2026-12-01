@@ -29,8 +29,14 @@ export const MissionControlStrip: React.FC = () => {
   const discoveredServices = useSwarmStore((s) => s.discoveredServices);
 
   const executeCommand = useSwarmStore((s) => s.executeCommand);
+  const requestGuardedFlightAction = useSwarmStore(
+    (s) => s.requestGuardedFlightAction
+  );
   const requestSessionRestart = useSwarmStore((s) => s.requestSessionRestart);
   const transitionActive = useSwarmStore((s) => s.transitionState.active);
+  const bypassLocalization = useSwarmStore((s) => s.bypassLocalization);
+  const setBypassLocalization = useSwarmStore((s) => s.setBypassLocalization);
+  const latchedInFlight = useSwarmStore((s) => s.preflightSnapshot.latched);
   const injectMockDriftSpike = useSwarmStore((s) => s.injectMockDriftSpike);
   const injectMockFreezeDrone = useSwarmStore((s) => s.injectMockFreezeDrone);
   const injectMockDropOdom = useSwarmStore((s) => s.injectMockDropOdom);
@@ -66,7 +72,11 @@ export const MissionControlStrip: React.FC = () => {
       return;
     }
     setArmConfirmPending(false);
-    void executeCommand(anyArmed ? 'disarm' : 'arm');
+    if (anyArmed) {
+      void executeCommand('disarm');
+    } else {
+      void requestGuardedFlightAction('arm');
+    }
   };
 
   const missionButtons: {
@@ -105,7 +115,10 @@ export const MissionControlStrip: React.FC = () => {
     <section className="mx-auto max-w-[1920px] px-3.5 pt-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#D6E6F7] bg-white px-3.5 py-2 shadow-studio">
         {/* Tier 1 + 2: Guarded Arming + Mission Execution + Soft Safety Hold */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          data-tour="mission-controls"
+          className="flex flex-wrap items-center gap-2"
+        >
           {/* Guarded 2-Step Global ARM / DISARM */}
           <button
             type="button"
@@ -144,7 +157,11 @@ export const MissionControlStrip: React.FC = () => {
               <button
                 key={btn.key}
                 type="button"
-                onClick={() => void executeCommand(btn.key)}
+                onClick={() =>
+                  btn.key === 'takeoff'
+                    ? void requestGuardedFlightAction('takeoff')
+                    : void executeCommand(btn.key)
+                }
                 title={
                   available
                     ? `Dispatch ${binding.label} (${binding.targetTemplate})`
@@ -202,11 +219,64 @@ export const MissionControlStrip: React.FC = () => {
             <RotateCcw className="h-3.5 w-3.5 text-[#E11D48]" />
             <span>Restart Sim / Reset Session</span>
           </button>
+
+          <div className="h-5 w-px bg-[#D6E6F7]" />
+
+          {/* Bypass Localization (No-Cam Arm) Toggle Switch */}
+          <label
+            title="Bypass overhead camera & odometry errors in matrix AND allow trajectory_controller to arm in place with IMU only"
+            className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition select-none ${
+              bypassLocalization
+                ? 'border-amber-400 bg-amber-50 text-amber-900 shadow-2xs'
+                : 'border-[#D6E6F7] bg-[#F8FBFF] text-[#475569] hover:text-[#0F172A]'
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={bypassLocalization}
+              onChange={(e) => void setBypassLocalization(e.target.checked)}
+              className="sr-only"
+            />
+            <span
+              className={`relative inline-flex h-4 w-7 items-center rounded-full transition ${
+                bypassLocalization ? 'bg-amber-500' : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`inline-block h-3 w-3 transform rounded-full bg-white transition ${
+                  bypassLocalization ? 'translate-x-3.5' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+            <WifiOff
+              className={`h-3.5 w-3.5 ${
+                bypassLocalization ? 'text-amber-700' : 'text-slate-400'
+              }`}
+            />
+            <span>
+              {bypassLocalization
+                ? 'No-Cam Arm: ON (Loc Bypassed)'
+                : 'Bypass Localization'}
+            </span>
+          </label>
+
+          {latchedInFlight && (
+            <span
+              title="Ground-only tilt/gyro/RC checks are latched during flight; Critical Low Battery & Link remain live!"
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 font-mono text-[10px] font-extrabold text-[#0284C7]"
+            >
+              <Lock className="h-3 w-3" />
+              <span>IN-FLIGHT LATCH (LOW-BAT LIVE)</span>
+            </span>
+          )}
         </div>
 
         {/* Tier 3: Mock Mode Self-Healing & Fault Injectors (ONLY visible in Mock Mode) */}
         {sourceMode === 'mock' ? (
-          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1">
+          <div
+            data-tour="mock-fault-injectors"
+            className="flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1"
+          >
             <span className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-amber-800 pr-1">
               <Flame className="h-3.5 w-3.5 text-amber-600" />
               Self-Healing Sim:

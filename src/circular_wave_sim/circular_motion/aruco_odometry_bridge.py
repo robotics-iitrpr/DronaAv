@@ -36,7 +36,7 @@ from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped, Quaternion
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Image
-from std_msgs.msg import Empty, String
+from std_msgs.msg import Bool, Empty, String
 
 try:
     import cv2
@@ -97,7 +97,7 @@ class ArucoOdometryBridge(Node):
 
         self.declare_parameter('num_drones', 4)
         self.declare_parameter('drone_prefix', 'X3_')
-        self.declare_parameter('publish_rate_hz', 30.0)
+        self.declare_parameter('publish_rate_hz', 50.0)
         self.declare_parameter('use_mock', True)
         self.declare_parameter('simulate_motion', True)
         self.declare_parameter('use_gazebo_vision', False)
@@ -109,7 +109,11 @@ class ArucoOdometryBridge(Node):
         self.declare_parameter('camera_hfov_rad', 1.396263)
         self.declare_parameter('calibration_file', '')
         self.declare_parameter('publish_pluto_odom', True)
-        self.declare_parameter('marker_size_m', 0.095319)
+        self.declare_parameter('marker_size_m', 0.0)
+        self.declare_parameter('origin_marker_size_m', 0.100)
+        self.declare_parameter('origin_tag_id', 100)
+        self.declare_parameter('camera_aspect_ratio', 0.0)
+        self.declare_parameter('diagnostics_rate_hz', 5.0)
         self.declare_parameter('marker_to_base_z_m', 0.022478)
         self.declare_parameter('camera_index', 0)
         self.declare_parameter('pixels_per_meter', 200.0)
@@ -131,7 +135,25 @@ class ArucoOdometryBridge(Node):
         self.camera_hfov_rad: float = float(self.get_parameter('camera_hfov_rad').value)
         self.calibration_file: str = str(self.get_parameter('calibration_file').value).strip()
         self.publish_pluto_odom: bool = bool(self.get_parameter('publish_pluto_odom').value)
-        self.marker_size_m: float = float(self.get_parameter('marker_size_m').value)
+        raw_marker_size = float(self.get_parameter('marker_size_m').value)
+        self.marker_size_m: float = (
+            raw_marker_size
+            if raw_marker_size > 0.005
+            else (0.095319 if self.use_gazebo_vision else 0.070)
+        )
+        self.origin_marker_size_m: float = max(
+            0.010, float(self.get_parameter('origin_marker_size_m').value)
+        )
+        self.origin_tag_id: int = int(self.get_parameter('origin_tag_id').value)
+        raw_aspect = float(self.get_parameter('camera_aspect_ratio').value)
+        self.camera_aspect_ratio: float = (
+            raw_aspect
+            if raw_aspect > 0.2
+            else (4.0 / 3.0 if self.use_gazebo_vision else 16.0 / 9.0)
+        )
+        self.diagnostics_rate_hz: float = max(
+            1.0, float(self.get_parameter('diagnostics_rate_hz').value)
+        )
         self.marker_to_base_z_m: float = float(self.get_parameter('marker_to_base_z_m').value)
         self.pixels_per_meter: float = float(self.get_parameter('pixels_per_meter').value)
         self.dt: float = 1.0 / self.publish_rate_hz
@@ -219,16 +241,47 @@ class ArucoOdometryBridge(Node):
             )
 
         self.fsm_state_str: str = 'WAITING_ODOM'
+        self.estop_active: bool = False
         self.create_subscription(String, '/swarm/state', self._state_callback, 10)
+        self.create_subscription(String, '/swarm/command', self._command_callback, 10)
+        self.create_subscription(
+            Empty, '/swarm/emergency_stop', self._estop_sub_callback, 10
+        )
         self.create_subscription(
             String, '/swarm/mock_fault', self._mock_fault_callback, 10
         )
         self.create_subscription(
             Empty, '/swarm/reset', self._reset_sub_callback, 10
         )
+        self.create_subscription(
+            String, '/swarm/preflight_ack', self._preflight_ack_callback, 10
+        )
         self.reset_pub = self.create_publisher(Empty, '/swarm/reset', 10)
         self.land_pub = self.create_publisher(Empty, '/swarm/land', 10)
         self.aruco_debug_pub = self.create_publisher(Image, '/overhead_camera/aruco_debug', 5)
+        self.aruco_diag_pub = self.create_publisher(String, '/aruco/diagnostics', 10)
+        self.origin_locked_pub = self.create_publisher(Bool, '/aruco/origin_locked', 10)
+
+        # Rolling overhead camera & per-marker diagnostics state
+        self._diag_frame_times: deque = deque(maxlen=90)
+        self._diag_origin_samples: deque = deque(maxlen=90)
+        self._diag_last_frame_mono: float = time.monotonic()
+        self._diag_frame_w: int = 1280
+        self._diag_frame_h: int = 960 if self.use_gazebo_vision else 720
+        self._diag_exposure_mean: float = 126.0
+        self._diag_glare_clipped_pct: float = 0.0
+        self._diag_laplacian_sharpness: float = 285.0
+        self._diag_frozen_frame: Optional[bool] = None
+        self._diag_prev_gray_small: Optional[np.ndarray] = None
+        self._diag_identical_frames: int = 0
+        self._diag_duplicate_id_count: int = 0
+        self._diag_origin_locked: bool = True if (self.use_mock or self.use_gazebo_vision) else False
+        self._last_cam_rpy_deg: Dict[int, Tuple[float, float, float]] = {}
+        self._prev_corners_2d: Dict[int, np.ndarray] = {}
+        self._marker_diag: Dict[int, Dict[str, object]] = {}
+        self.diag_timer = self.create_timer(
+            1.0 / self.diagnostics_rate_hz, self._publish_aruco_diagnostics
+        )
 
         self.cap = None
         self.detector = None
@@ -390,6 +443,13 @@ class ArucoOdometryBridge(Node):
                     self.fsm_state_str = str(
                         payload.get('fsm_state', 'WAITING_ODOM')
                     )
+                    if payload.get('estop_active') is True:
+                        self.estop_active = True
+                    elif (
+                        self.fsm_state_str == 'WAITING_ODOM'
+                        and payload.get('estop_active') is False
+                    ):
+                        self.estop_active = False
                     evicted = payload.get('evicted_drones', [])
                     if isinstance(evicted, list):
                         self.evicted_drones = {
@@ -401,6 +461,31 @@ class ArucoOdometryBridge(Node):
             except (TypeError, ValueError):
                 pass
         self.fsm_state_str = raw
+
+    def _estop_sub_callback(self, _msg: Empty) -> None:
+        self.estop_active = True
+        self.target_setpoints.clear()
+
+    def _command_callback(self, msg: String) -> None:
+        raw = msg.data.strip()
+        if not raw.startswith('{'):
+            return
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(payload, dict):
+            return
+        action = str(payload.get('action', '')).strip().upper()
+        if action == 'ESTOP':
+            self._estop_sub_callback(Empty())
+        elif action == 'KILL_DRONE':
+            did = str(payload.get('drone_id', '')).strip()
+            if did in self.mock_states:
+                self.evicted_drones.add(did)
+                self.target_setpoints.pop(did, None)
+        elif action == 'RESET_SESSION':
+            self._reset_sub_callback(Empty())
 
     def _mock_fault_callback(self, msg: String) -> None:
         """Inject or clear offline mock faults: drop_odom | freeze_pose | recover."""
@@ -425,6 +510,18 @@ class ArucoOdometryBridge(Node):
             )
         elif mode in ('drop_odom', 'freeze_pose'):
             self.mock_fault_modes[drone_id] = mode
+            if mode == 'freeze_pose':
+                offset_xyz = payload.get('offset_xyz')
+                if isinstance(offset_xyz, (list, tuple)) and len(offset_xyz) == 3:
+                    self.mock_states[drone_id]['pos'] = (
+                        self.mock_states[drone_id]['pos']
+                        + np.array([float(offset_xyz[0]), float(offset_xyz[1]), float(offset_xyz[2])], dtype=float)
+                    )
+                elif 'LINE' in self.fsm_state_str.upper():
+                    # In stationary-XY Line Wave (A=0.25m < 0.40m tracking threshold),
+                    # displace frozen pose +0.52m laterally so tracking_error > 0.40m
+                    # persists continuously across the full 3s+3s wave cycle.
+                    self.mock_states[drone_id]['pos'][1] += 0.52
             self.get_logger().warn(
                 f'[Mock Fault] Injected mode="{mode}" on {drone_id}.'
             )
@@ -433,8 +530,273 @@ class ArucoOdometryBridge(Node):
                 f'Unsupported /swarm/mock_fault mode="{mode}" (expected drop_odom|freeze_pose|recover).'
             )
 
+    def _update_marker_size(self, new_size_m: float) -> None:
+        """Update active ArUco marker size (m) and 3D object corner coordinates at runtime."""
+        clamped = max(0.015, min(0.500, float(new_size_m)))
+        self.marker_size_m = clamped
+        half_m = clamped * 0.5
+        self.object_points = np.array(
+            [
+                [-half_m, half_m, 0.0],
+                [half_m, half_m, 0.0],
+                [half_m, -half_m, 0.0],
+                [-half_m, -half_m, 0.0],
+            ],
+            dtype=np.float64,
+        )
+
+    def _preflight_ack_callback(self, msg: String) -> None:
+        """Listen for live SET_TAG_SIZE updates from GCS / Pre-Flight Validator."""
+        raw = msg.data.strip()
+        if not raw.startswith('{'):
+            return
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(payload, dict):
+            return
+        action = str(payload.get('action', '')).strip().upper()
+        if action == 'SET_TAG_SIZE':
+            val = payload.get('drone_tag_size_m', payload.get('marker_size_m'))
+            if val is not None:
+                try:
+                    self._update_marker_size(float(val))
+                except (TypeError, ValueError):
+                    pass
+            orig_val = payload.get('origin_tag_size_m')
+            if orig_val is not None:
+                try:
+                    self.origin_marker_size_m = max(0.015, min(0.500, float(orig_val)))
+                except (TypeError, ValueError):
+                    pass
+
+    def _record_frame_optics(
+        self,
+        gray: np.ndarray,
+        ids_flat: Optional[np.ndarray],
+        corners_list: object,
+        is_hardware_usb: bool,
+    ) -> None:
+        """Compute lightweight optical quality, origin lock, and per-tag bounding metrics."""
+        now_mono = time.monotonic()
+        self._diag_last_frame_mono = now_mono
+        self._diag_frame_times.append(now_mono)
+        h, w = gray.shape[:2]
+        self._diag_frame_w = int(w)
+        self._diag_frame_h = int(h)
+        if w > 0 and h > 0:
+            self.camera_aspect_ratio = float(w) / float(h)
+
+        # Subsample by 4x for < 0.2 ms optical statistics
+        sub = gray[::4, ::4]
+        self._diag_exposure_mean = round(float(np.mean(sub)), 1)
+        self._diag_glare_clipped_pct = round(
+            float(np.mean(sub >= 250) * 100.0), 2
+        )
+        if cv2 is not None:
+            lap = cv2.Laplacian(sub, cv2.CV_64F)
+            self._diag_laplacian_sharpness = round(float(lap.var()), 1)
+
+        if is_hardware_usb:
+            small = sub.astype(np.int16)
+            if (
+                self._diag_prev_gray_small is not None
+                and self._diag_prev_gray_small.shape == small.shape
+            ):
+                mad = float(np.mean(np.abs(small - self._diag_prev_gray_small)))
+                if mad < 0.05:
+                    self._diag_identical_frames += 1
+                else:
+                    self._diag_identical_frames = 0
+                self._diag_frozen_frame = self._diag_identical_frames >= 20
+            else:
+                self._diag_frozen_frame = False
+            self._diag_prev_gray_small = small
+        else:
+            self._diag_frozen_frame = None
+
+        seen_ids: List[int] = (
+            [int(x) for x in ids_flat.tolist()] if ids_flat is not None else []
+        )
+        unique_ids = set(seen_ids)
+        self._diag_duplicate_id_count = max(0, len(seen_ids) - len(unique_ids))
+
+        if self.origin_tag_id in unique_ids:
+            origin_ok = True
+        elif self.use_gazebo_vision:
+            # Fixed calibrated world camera mount in Gazebo simulation
+            origin_ok = True
+        else:
+            origin_ok = False
+        self._diag_origin_locked = origin_ok
+        self._diag_origin_samples.append((now_mono, 1 if origin_ok else 0))
+
+        seen_drone_tags: Set[int] = set()
+        if ids_flat is not None and corners_list is not None:
+            for c_arr, raw_id in zip(corners_list, seen_ids):
+                mid = int(raw_id)
+                if mid not in self.drone_map:
+                    continue
+                seen_drone_tags.add(mid)
+                pts = np.asarray(c_arr, dtype=np.float64).reshape((4, 2))
+                prev_pts = self._prev_corners_2d.get(mid)
+                jitter_px = (
+                    float(np.mean(np.linalg.norm(pts - prev_pts, axis=1)))
+                    if prev_pts is not None
+                    else 0.0
+                )
+                self._prev_corners_2d[mid] = pts.copy()
+
+                x_min = float(np.min(pts[:, 0]))
+                y_min = float(np.min(pts[:, 1]))
+                x_max = float(np.max(pts[:, 0]))
+                y_max = float(np.max(pts[:, 1]))
+                in_inner_80 = bool(
+                    x_min >= 0.10 * w
+                    and x_max <= 0.90 * w
+                    and y_min >= 0.10 * h
+                    and y_max <= 0.90 * h
+                )
+                rpy = self._last_cam_rpy_deg.get(mid, (0.0, 0.0, 0.0))
+                self._marker_diag[mid] = {
+                    'detected': True,
+                    'last_seen_mono': now_mono,
+                    'pixel_bbox': [
+                        round(x_min, 1),
+                        round(y_min, 1),
+                        round(x_max, 1),
+                        round(y_max, 1),
+                    ],
+                    'in_inner_80_fov': in_inner_80,
+                    'corner_jitter_px': round(jitter_px, 2),
+                    'cam_roll_deg': round(rpy[0], 2),
+                    'cam_pitch_deg': round(rpy[1], 2),
+                    'cam_yaw_deg': round(rpy[2], 2),
+                }
+
+        for mid in self.drone_map:
+            if mid not in seen_drone_tags and mid in self._marker_diag:
+                if (now_mono - float(self._marker_diag[mid].get('last_seen_mono', 0.0))) > 0.30:
+                    self._marker_diag[mid]['detected'] = False
+
+    def _publish_aruco_diagnostics(self) -> None:
+        """Publish /aruco/diagnostics JSON and /aruco/origin_locked Bool at 5 Hz."""
+        now_mono = time.monotonic()
+        cutoff = now_mono - 2.0
+        while self._diag_frame_times and self._diag_frame_times[0] < cutoff:
+            self._diag_frame_times.popleft()
+        while self._diag_origin_samples and self._diag_origin_samples[0][0] < cutoff:
+            self._diag_origin_samples.popleft()
+
+        if self.use_mock:
+            source_mode = 'mock'
+            fps = round(float(self.publish_rate_hz), 1)
+            frame_age_ms = round(self.dt * 500.0, 1)
+            origin_locked = not self.estop_active
+            origin_lock_pct = 100.0 if origin_locked else 0.0
+            frozen_frame: Optional[bool] = None
+        else:
+            source_mode = 'gazebo_vision' if self.use_gazebo_vision else 'usb_camera'
+            if len(self._diag_frame_times) >= 2:
+                span = max(1e-3, self._diag_frame_times[-1] - self._diag_frame_times[0])
+                fps = round((len(self._diag_frame_times) - 1) / span, 1)
+            else:
+                fps = 0.0
+            frame_age_ms = round(
+                max(0.0, (now_mono - self._diag_last_frame_mono) * 1000.0), 1
+            )
+            origin_locked = bool(self._diag_origin_locked and frame_age_ms < 500.0)
+            origin_lock_pct = (
+                round(
+                    100.0
+                    * sum(s[1] for s in self._diag_origin_samples)
+                    / len(self._diag_origin_samples),
+                    1,
+                )
+                if self._diag_origin_samples
+                else (100.0 if origin_locked else 0.0)
+            )
+            frozen_frame = self._diag_frozen_frame
+
+        detections: List[Dict[str, object]] = []
+        for mid, ns in sorted(self.drone_map.items()):
+            drone_id = self.drone_id_map[ns]
+            if self.use_mock:
+                dropped = self.mock_fault_modes.get(ns) == 'drop_odom'
+                pos = self.mock_states[ns]['pos']
+                cx = 640.0 + float(pos[0]) * 300.0
+                cy = 480.0 - float(pos[1]) * 300.0
+                in_80 = (
+                    0.10 * self._diag_frame_w <= cx <= 0.90 * self._diag_frame_w
+                    and 0.10 * self._diag_frame_h <= cy <= 0.90 * self._diag_frame_h
+                )
+                detections.append({
+                    'tag_id': mid,
+                    'drone_id': drone_id,
+                    'namespace': ns,
+                    'detected': not dropped,
+                    'cam_roll_deg': 0.0,
+                    'cam_pitch_deg': 0.0,
+                    'cam_yaw_deg': 0.0,
+                    'pixel_bbox': [
+                        round(cx - 18.0, 1),
+                        round(cy - 18.0, 1),
+                        round(cx + 18.0, 1),
+                        round(cy + 18.0, 1),
+                    ],
+                    'in_inner_80_fov': bool(in_80 and not dropped),
+                    'corner_jitter_px': 0.15,
+                })
+            else:
+                entry = self._marker_diag.get(mid, {})
+                last_seen = float(entry.get('last_seen_mono', 0.0))
+                det_fresh = bool(entry.get('detected', False)) and (now_mono - last_seen) <= 0.35
+                detections.append({
+                    'tag_id': mid,
+                    'drone_id': drone_id,
+                    'namespace': ns,
+                    'detected': det_fresh,
+                    'cam_roll_deg': float(entry.get('cam_roll_deg', 0.0)),
+                    'cam_pitch_deg': float(entry.get('cam_pitch_deg', 0.0)),
+                    'cam_yaw_deg': float(entry.get('cam_yaw_deg', 0.0)),
+                    'pixel_bbox': list(entry.get('pixel_bbox', [0.0, 0.0, 0.0, 0.0])),
+                    'in_inner_80_fov': bool(entry.get('in_inner_80_fov', False)) if det_fresh else False,
+                    'corner_jitter_px': float(entry.get('corner_jitter_px', 0.0)),
+                })
+
+        diag_payload = {
+            'timestamp': time.time(),
+            'source_mode': source_mode,
+            'fps': fps,
+            'frame_age_ms': frame_age_ms,
+            'frame_width': self._diag_frame_w,
+            'frame_height': self._diag_frame_h,
+            'marker_size_m': round(self.marker_size_m, 6),
+            'origin_marker_size_m': round(self.origin_marker_size_m, 6),
+            'camera_hfov_deg': round(math.degrees(self.camera_hfov_rad), 2),
+            'aspect_ratio': round(self.camera_aspect_ratio, 4),
+            'origin_tag_id': self.origin_tag_id,
+            'origin_locked': origin_locked,
+            'origin_lock_pct': origin_lock_pct,
+            'duplicate_id_count': int(self._diag_duplicate_id_count),
+            'exposure_mean': self._diag_exposure_mean,
+            'glare_clipped_pct': self._diag_glare_clipped_pct,
+            'laplacian_sharpness': self._diag_laplacian_sharpness,
+            'frozen_frame': frozen_frame,
+            'detections': detections,
+        }
+        diag_msg = String()
+        diag_msg.data = json.dumps(diag_payload)
+        self.aruco_diag_pub.publish(diag_msg)
+
+        lock_msg = Bool()
+        lock_msg.data = bool(origin_locked)
+        self.origin_locked_pub.publish(lock_msg)
+
     def _reset_sub_callback(self, _msg: Empty) -> None:
         """Reset mock fault states and restore initial floor ring positions."""
+        self.estop_active = False
         self.mock_fault_modes.clear()
         self.evicted_drones.clear()
         self.target_setpoints.clear()
@@ -453,6 +815,8 @@ class ArucoOdometryBridge(Node):
             }
 
     def _target_pose_callback(self, msg: PoseStamped, drone_ns: str) -> None:
+        if self.estop_active or drone_ns in self.evicted_drones:
+            return
         p = msg.pose.position
         if math.isfinite(p.x) and math.isfinite(p.y) and math.isfinite(p.z):
             self.target_setpoints[drone_ns] = np.array([p.x, p.y, p.z], dtype=float)
@@ -504,6 +868,7 @@ class ArucoOdometryBridge(Node):
         cam_world: np.ndarray,
         prev_pos: Optional[np.ndarray],
         allow_reacquire: bool,
+        marker_id: Optional[int] = None,
     ) -> Tuple[bool, Optional[np.ndarray], float]:
         """Solve planar ArUco pose via solvePnPGeneric + LM refinement + upright-normal gating."""
         dist = np.zeros((5, 1), dtype=np.float64) if self.use_gazebo_vision else self.dist_coeffs
@@ -593,6 +958,15 @@ class ArucoOdometryBridge(Node):
             [0.0, 0.0, self.marker_to_base_z_m], dtype=np.float64
         )
         best_yaw_w = math.atan2(R_world_drone[1, 0], R_world_drone[0, 0])
+        if marker_id is not None:
+            cam_roll = math.degrees(
+                math.atan2(float(R_world_drone[2, 1]), float(R_world_drone[2, 2]))
+            )
+            cam_pitch = math.degrees(
+                math.asin(max(-1.0, min(1.0, -float(R_world_drone[2, 0]))))
+            )
+            cam_yaw = math.degrees(best_yaw_w)
+            self._last_cam_rpy_deg[int(marker_id)] = (cam_roll, cam_pitch, cam_yaw)
         best_base_world[2] = max(0.0, float(best_base_world[2]))
         return True, best_base_world, best_yaw_w
 
@@ -733,6 +1107,7 @@ class ArucoOdometryBridge(Node):
                     cam_world=cam_world,
                     prev_pos=prev_pos,
                     allow_reacquire=reacquire,
+                    marker_id=marker_id,
                 )
                 if not ok or base_world is None:
                     continue
@@ -794,6 +1169,14 @@ class ArucoOdometryBridge(Node):
         for ns in self.drone_map.values():
             if ns not in seen_namespaces:
                 self.lost_frames[ns] = self.lost_frames.get(ns, 0) + 1
+
+        if cam_idx == 0:
+            self._record_frame_optics(
+                gray=gray,
+                ids_flat=ids.flatten() if ids is not None else None,
+                corners_list=corners if ids is not None else None,
+                is_hardware_usb=False,
+            )
 
         if cam_idx == 0 and self.aruco_debug_pub.get_subscription_count() > 0:
             annotated = self._draw_camera_annotations(cam_idx, bgr, detected_boxes)
@@ -1208,7 +1591,7 @@ class ArucoOdometryBridge(Node):
 
     def _publish_mock_step(self, stamp_msg) -> None:
         """Publish synthetic ground, fault-injected, or closed-loop responder odometry."""
-        tau_resp = 0.12
+        tau_resp = 0.06
         alpha = min(1.0, self.dt / tau_resp)
 
         for ns, state in self.mock_states.items():
@@ -1217,7 +1600,7 @@ class ArucoOdometryBridge(Node):
                 continue
 
             prev_pos = state['pos'].copy()
-            if ns in self.evicted_drones:
+            if self.estop_active or ns in self.evicted_drones:
                 new_z = max(0.05, float(prev_pos[2]) - 1.5 * self.dt)
                 vz = (new_z - float(prev_pos[2])) / self.dt
                 state['pos'][2] = new_z
@@ -1252,22 +1635,30 @@ class ArucoOdometryBridge(Node):
         if not ret:
             return
 
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if len(frame.shape) == 3 else frame
         if self.detector is not None:
-            corners, ids, _ = self.detector.detectMarkers(frame)
+            corners, ids, _ = self.detector.detectMarkers(gray)
         else:
             corners, ids, _ = aruco.detectMarkers(
-                frame, self.aruco_dict, parameters=self.detector_params
+                gray, self.aruco_dict, parameters=self.detector_params
             )
 
+        ids_flat_opt = ids.flatten() if ids is not None else None
         if ids is None:
+            self._record_frame_optics(
+                gray=gray,
+                ids_flat=None,
+                corners_list=None,
+                is_hardware_usb=True,
+            )
             return
 
         h, w = frame.shape[:2]
         origin_x, origin_y = float(w) * 0.5, float(h) * 0.5
-        ids_flat = ids.flatten()
+        ids_flat = ids_flat_opt
 
-        if 100 in ids_flat:
-            idx_100 = int(np.where(ids_flat == 100)[0][0])
+        if self.origin_tag_id in ids_flat:
+            idx_100 = int(np.where(ids_flat == self.origin_tag_id)[0][0])
             pts_100 = corners[idx_100][0]
             origin_x = float(pts_100[:, 0].mean())
             origin_y = float(pts_100[:, 1].mean())
@@ -1287,6 +1678,7 @@ class ArucoOdometryBridge(Node):
                     cam_world=cam_z,
                     prev_pos=None,
                     allow_reacquire=True,
+                    marker_id=mid,
                 )
                 if ok and base_w is not None:
                     self._emit_state(
@@ -1307,6 +1699,7 @@ class ArucoOdometryBridge(Node):
             dx = float(pts[1, 0] - pts[0, 0])
             dy = float(pts[1, 1] - pts[0, 1])
             yaw = math.atan2(-dy, dx)
+            self._last_cam_rpy_deg[mid] = (0.0, 0.0, math.degrees(yaw))
 
             self._emit_state(
                 drone_ns=ns,
@@ -1316,6 +1709,13 @@ class ArucoOdometryBridge(Node):
                 yaw=yaw,
                 vision_only=False,
             )
+
+        self._record_frame_optics(
+            gray=gray,
+            ids_flat=ids_flat,
+            corners_list=corners,
+            is_hardware_usb=True,
+        )
 
     def _emit_state(
         self,

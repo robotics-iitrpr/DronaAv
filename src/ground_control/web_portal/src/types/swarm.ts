@@ -34,11 +34,16 @@ export interface EvictedDroneRecord {
 }
 
 export interface SwarmFormationSnapshot {
+  formation_type?: 'LINE_WAVE' | 'CIRCULAR_WAVE';
   center_xy: [number, number];
   z_base: number;
   amplitude: number;
   current_radius: number;
   target_radius: number;
+  line_spacing_m?: number;
+  current_line_length_m?: number;
+  target_line_length_m?: number;
+  line_axis_deg?: number;
   angular_spacing_deg: number;
   wave_envelope: number;
   orbit_envelope: number;
@@ -58,6 +63,7 @@ export interface SwarmFaultSnapshot {
 export interface SwarmDroneReportItem {
   status: DroneSelfHealingStatus;
   slot_angle_deg: number | null;
+  slot_line_offset_m?: number | null;
   wave_phase_deg: number | null;
   tracking_error_m: number | null;
   odom_age_ms: number | null;
@@ -80,6 +86,7 @@ export interface SwarmRecentEvent {
 export interface SwarmSelfHealingSnapshot {
   timestamp: number;
   fsm_state: string;
+  estop_active?: boolean;
   task_mode?: SwarmTaskMode;
   hover_frozen?: boolean;
   enable_self_healing: boolean;
@@ -106,6 +113,8 @@ export type CommandActionKey =
   | 'start_wave'
   | 'hover_freeze'
   | 'land'
+  | 'per_drone_arm'
+  | 'per_drone_land'
   | 'per_drone_disarm'
   | 'estop';
 
@@ -130,6 +139,7 @@ export interface DroneSlotConfig {
 export interface TelemetryTopicTemplates {
   odometry: string;
   targetPose: string;
+  plannedPath?: string;
   cmdVel: string;
   rcCommand: string;
   battery: string;
@@ -171,6 +181,15 @@ export interface FieldPathMapping {
   fsmStateText: string;
 }
 
+export interface ValidatorTopicConfig {
+  preflightStatus: string;
+  preflightAck: string;
+  preflightDryrun: string;
+  motorTest: string;
+  arucoDiagnostics: string;
+  fcStatusTemplate: string;
+}
+
 export interface TopicConfig {
   profileId: ProfileId;
   wsUrl: string;
@@ -180,6 +199,7 @@ export interface TopicConfig {
   mockFaultTopic: string;
   drones: DroneSlotConfig[];
   telemetryTemplates: TelemetryTopicTemplates;
+  validatorTopics: ValidatorTopicConfig;
   fieldPaths: FieldPathMapping;
   commands: Record<CommandActionKey, CommandBinding>;
 }
@@ -270,6 +290,23 @@ export interface RcPwmReadout {
   yaw: number;
 }
 
+export interface DroneFcDiagnostics {
+  ipAddress: string | null;
+  uid: string | null;
+  variant: string | null;
+  buildDate: string | null;
+  cycleTimeUs: number | null;
+  i2cErrors: number | null;
+  trimRoll: number | null;
+  trimPitch: number | null;
+  socPct: number | null;
+  currentMa: number | null;
+  mahDrawn: number | null;
+  batteryWarning: number | null;
+  activeModes: string[];
+  motorsPwm: number[];
+}
+
 export interface DroneLiveSnapshot {
   id: string;
   namespace: string;
@@ -283,7 +320,12 @@ export interface DroneLiveSnapshot {
   armed: boolean | null;
   position: Vec3 | null;
   velocity: Vec3 | null;
+  rollDeg?: number | null;
+  pitchDeg?: number | null;
   yawDeg: number | null;
+  gyroDps?: Vec3 | null;
+  accNormMps2?: number | null;
+  fcDiag?: DroneFcDiagnostics | null;
   targetPosition: Vec3 | null;
   targetYawDeg: number | null;
   driftDelta: Vec3 | null;
@@ -301,6 +343,7 @@ export interface DroneLiveSnapshot {
   selfHealingStatus: DroneSelfHealingStatus;
   evictedReason: string | null;
   slotAngleDeg: number | null;
+  slotLineOffsetM: number | null;
   wavePhaseDeg: number | null;
 }
 
@@ -319,6 +362,8 @@ export interface LineAccuracyMetrics {
   collinearityErrorM: number | null;
   spacingErrorM: number | null;
   targetSpacingM: number;
+  currentLineLengthM: number | null;
+  targetLineLengthM: number | null;
   perDroneDeltaZ: {
     droneId: string;
     label: string;
@@ -367,6 +412,7 @@ export interface FormationParams {
   dSafe: number;
   ceilingHeight: number;
   cameraHfovDeg: number;
+  cameraAspectRatio?: number;
   geofenceHalfX: number;
   geofenceHalfY: number;
   geofenceMaxZ: number;
@@ -428,13 +474,51 @@ export interface TopicRuntimeStats {
   lastPayload: Record<string, unknown> | null;
 }
 
+export interface ContinuousDronePoint {
+  droneId: string;
+  namespace: string;
+  color: string;
+  active: boolean;
+  x: number | null;
+  y: number | null;
+  z: number | null;
+  tx?: number | null;
+  ty?: number | null;
+  tz: number | null;
+  driftCm: number | null;
+  rollDeg: number | null;
+  pitchDeg: number | null;
+  yawDeg: number | null;
+  gyroXDps?: number | null;
+  gyroYDps?: number | null;
+  gyroZDps?: number | null;
+  gyroNormDps?: number | null;
+  accNormMps2?: number | null;
+  speedMps: number | null;
+  batteryV: number | null;
+  locHz: number | null;
+  rcThrottle: number | null;
+}
+
+export interface ContinuousTelemetrySample {
+  tSec: number;
+  minSepM: number | null;
+  rmsDriftCm: number | null;
+  drones: ContinuousDronePoint[];
+}
+
 export interface FlightSampleRow {
   tSec: number;
   mode: SwarmTaskMode;
   fsmStage: string;
+  fsmShState: string | null;
   droneId: string;
   droneStatus: DroneSelfHealingStatus;
   targetRadiusM: number | null;
+  targetLineLengthM: number | null;
+  slotAngleDeg: number | null;
+  slotLineOffsetM: number | null;
+  wavePhaseDeg: number | null;
   x: number | null;
   y: number | null;
   z: number | null;
@@ -445,10 +529,29 @@ export interface FlightSampleRow {
   dy: number | null;
   dz: number | null;
   err3d: number | null;
+  swarmRmsDriftCm: number | null;
+  vx: number | null;
+  vy: number | null;
+  vz: number | null;
+  speedMps: number | null;
+  rollDeg: number | null;
+  pitchDeg: number | null;
   yawDeg: number | null;
+  cmdVx: number | null;
+  cmdVy: number | null;
+  cmdVz: number | null;
+  rcRoll: number | null;
+  rcPitch: number | null;
+  rcThrottle: number | null;
+  rcYaw: number | null;
   batteryV: number | null;
+  batteryPct: number | null;
+  locHz: number | null;
+  odomAgeMs: number | null;
   minSepM: number | null;
   locOk: number;
+  preflightVerdict: string | null;
+  preflightOverride?: number;
 }
 
 export interface PostFlightSummary {

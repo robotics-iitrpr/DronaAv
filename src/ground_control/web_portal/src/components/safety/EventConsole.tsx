@@ -22,7 +22,10 @@ export const EventConsole: React.FC = () => {
   );
 
   return (
-    <div className="flex flex-col rounded-xl border border-[#D6E6F7] bg-white shadow-studio">
+    <div
+      data-tour="event-console"
+      className="flex flex-col rounded-xl border border-[#D6E6F7] bg-white shadow-studio"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D6E6F7] px-3 py-2">
         <div className="flex items-center gap-1.5">
           <Terminal className="h-3.5 w-3.5 text-[#0284C7]" />

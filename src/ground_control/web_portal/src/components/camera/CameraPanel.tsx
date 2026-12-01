@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, Maximize2, Minimize2, RefreshCw } from 'lucide-react';
+import { Camera, Maximize2, Minimize2, RefreshCw, Scan } from 'lucide-react';
 import { SAFETY_THRESHOLDS } from '../../config/constants';
 import { buildVideoStreamUrl } from '../../config/topicConfig';
+import { PROFILE_CAMERA_DEFAULTS } from '../../config/validatorConfig';
 import { computeVisibleFootprintAtHeight } from '../../store/analytics';
 import { useSwarmStore } from '../../store/swarmStore';
 import { telemetryBuffer } from '../../store/telemetryBuffer';
@@ -50,10 +51,20 @@ function drawSyntheticArucoTag(
   ctx.restore();
 }
 
-const MockOverheadArucoCanvas: React.FC<{ fps: number }> = ({ fps }) => {
+export type CameraScaleMode = 'fit' | 'native';
+
+const MockOverheadArucoCanvas: React.FC<{
+  fps: number;
+  aspectRatio: number;
+  scaleMode: CameraScaleMode;
+  expanded: boolean;
+}> = ({ fps, aspectRatio, scaleMode, expanded }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const params = useSwarmStore((s) => s.formationParams);
   const selectedTopic = useSwarmStore((s) => s.selectedCameraTopic);
+
+  const w = 640;
+  const h = Math.max(200, Math.round(640 / Math.max(0.5, aspectRatio)));
 
   useEffect(() => {
     const intervalMs = Math.round(1000 / Math.max(5, Math.min(30, fps)));
@@ -63,21 +74,20 @@ const MockOverheadArucoCanvas: React.FC<{ fps: number }> = ({ fps }) => {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      const w = 640;
-      const h = 360;
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
       }
 
-      // Studio bright matte floor seen from 10ft overhead camera
+      // Studio bright matte floor seen from overhead camera
       ctx.fillStyle = '#EEF5FC';
       ctx.fillRect(0, 0, w, h);
 
       const floorFp = computeVisibleFootprintAtHeight(
         params.ceilingHeight,
         0,
-        params.cameraHfovDeg
+        params.cameraHfovDeg,
+        aspectRatio
       );
       const scaleX = (w * 0.46) / Math.max(1.2, floorFp.halfWidthX);
       const scaleY = (h * 0.46) / Math.max(1.0, floorFp.halfWidthY);
@@ -102,7 +112,7 @@ const MockOverheadArucoCanvas: React.FC<{ fps: number }> = ({ fps }) => {
         ctx.stroke();
       }
 
-      // Ground Origin Tag ID 100
+      // Ground Origin Tag
       drawSyntheticArucoTag(
         ctx,
         cx,
@@ -114,7 +124,11 @@ const MockOverheadArucoCanvas: React.FC<{ fps: number }> = ({ fps }) => {
       );
       ctx.font = 'bold 10px ui-monospace, monospace';
       ctx.fillStyle = '#047857';
-      ctx.fillText('ID:100 ORIGIN', cx + 18, cy + 4);
+      ctx.fillText(
+        `ID:${SAFETY_THRESHOLDS.originArucoTagId} ORIGIN`,
+        cx + 18,
+        cy + 4
+      );
 
       const nowMs = performance.now();
       const debugOverlay = !selectedTopic.toLowerCase().includes('raw');
@@ -163,73 +177,75 @@ const MockOverheadArucoCanvas: React.FC<{ fps: number }> = ({ fps }) => {
         }
       }
 
-      // HUD Top Banner
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
-      ctx.fillRect(8, 8, 310, 22);
-      ctx.strokeStyle = '#CBDCEB';
-      ctx.strokeRect(8, 8, 310, 22);
-      ctx.fillStyle = '#0F172A';
+      // HUD Top Banner (dynamically sized to prevent long topic overflow)
+      const hudText = `SIM CAM ${w}x${h} | ${selectedTopic} | ${fps} FPS`;
       ctx.font = 'bold 10px ui-monospace, monospace';
-      ctx.fillText(
-        `SIM OVERHEAD CAM | ${selectedTopic} | ${fps} FPS`,
-        14,
-        22
-      );
+      const hudWidth = Math.min(w - 16, Math.max(220, ctx.measureText(hudText).width + 14));
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+      ctx.fillRect(8, 8, hudWidth, 22);
+      ctx.strokeStyle = '#CBDCEB';
+      ctx.strokeRect(8, 8, hudWidth, 22);
+      ctx.fillStyle = '#0F172A';
+      ctx.fillText(hudText, 14, 22, hudWidth - 10);
     }, intervalMs);
 
     return () => window.clearInterval(timer);
-  }, [fps, params, selectedTopic]);
+  }, [aspectRatio, fps, h, params, selectedTopic, w]);
 
   return (
     <canvas
       ref={canvasRef}
-      className="aspect-video w-full rounded-lg bg-[#EEF5FC] object-cover"
+      width={w}
+      height={h}
+      style={
+        scaleMode === 'native'
+          ? { width: `${w}px`, height: `${h}px` }
+          : {
+              aspectRatio: `${w} / ${h}`,
+              maxWidth: expanded ? '100%' : `${w}px`,
+            }
+      }
+      className={
+        scaleMode === 'native'
+          ? 'block rounded-lg bg-[#EEF5FC]'
+          : 'mx-auto block h-auto w-full rounded-lg bg-[#EEF5FC]'
+      }
     />
   );
 };
 
-export const CameraPanel: React.FC = () => {
+export interface CameraViewportProps {
+  show80Fov: boolean;
+  scaleMode: CameraScaleMode;
+  expanded?: boolean;
+  onStatusChange?: (loaded: boolean, errored: boolean, dims: { w: number; h: number } | null) => void;
+}
+
+export const CameraViewport: React.FC<CameraViewportProps> = ({
+  show80Fov,
+  scaleMode,
+  expanded = false,
+  onStatusChange,
+}) => {
   const sourceMode = useSwarmStore((s) => s.sourceMode);
   const videoUrl = useSwarmStore((s) => s.topicConfig.videoUrl);
-  const defaultCameraTopic = useSwarmStore(
-    (s) => s.topicConfig.defaultCameraTopic
-  );
-  const discoveredTopics = useSwarmStore((s) => s.discoveredTopics);
-  const videoTopics = useSwarmStore((s) => s.videoTopics);
+  const profileId = useSwarmStore((s) => s.topicConfig.profileId);
+  const params = useSwarmStore((s) => s.formationParams);
   const selectedCameraTopic = useSwarmStore((s) => s.selectedCameraTopic);
   const cameraFps = useSwarmStore((s) => s.cameraFps);
   const cameraReconnectNonce = useSwarmStore((s) => s.cameraReconnectNonce);
-
-  const setSelectedCameraTopic = useSwarmStore(
-    (s) => s.setSelectedCameraTopic
-  );
-  const setCameraFps = useSwarmStore((s) => s.setCameraFps);
   const reconnectCamera = useSwarmStore((s) => s.reconnectCamera);
 
   const [streamError, setStreamError] = useState(false);
   const [streamLoaded, setStreamLoaded] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [naturalDims, setNaturalDims] = useState<{ w: number; h: number } | null>(
+    null
+  );
 
-  const availableImageTopics = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const vt of videoTopics) {
-      map.set(vt.name, vt.type);
-    }
-    for (const wt of discoveredTopics) {
-      if (wt.is_image) {
-        map.set(wt.name, wt.type);
-      }
-    }
-    if (defaultCameraTopic) {
-      if (!map.has(defaultCameraTopic)) {
-        map.set(defaultCameraTopic, 'sensor_msgs/msg/Image');
-      }
-    }
-    if (selectedCameraTopic && !map.has(selectedCameraTopic)) {
-      map.set(selectedCameraTopic, 'sensor_msgs/msg/Image');
-    }
-    return Array.from(map.entries()).map(([name, type]) => ({ name, type }));
-  }, [videoTopics, discoveredTopics, defaultCameraTopic, selectedCameraTopic]);
+  const activeAspect =
+    params.cameraAspectRatio ??
+    PROFILE_CAMERA_DEFAULTS[profileId]?.aspectRatio ??
+    4 / 3;
 
   const mjpegUrl = useMemo(
     () =>
@@ -244,10 +260,11 @@ export const CameraPanel: React.FC = () => {
     [videoUrl, selectedCameraTopic, cameraFps, cameraReconnectNonce]
   );
 
-  // Automatic retry every 3.5s if live MJPEG stream encounters error
   useEffect(() => {
     setStreamError(false);
     setStreamLoaded(false);
+    setNaturalDims(null);
+    onStatusChange?.(false, false, null);
   }, [mjpegUrl, sourceMode]);
 
   useEffect(() => {
@@ -258,8 +275,206 @@ export const CameraPanel: React.FC = () => {
     return () => window.clearTimeout(retry);
   }, [sourceMode, streamError, reconnectCamera]);
 
+  const inner80Overlay = show80Fov ? (
+    <div
+      className="pointer-events-none absolute border-2 border-dashed border-emerald-500/90 bg-emerald-400/5"
+      style={{ inset: '10%' }}
+    >
+      <span className="absolute left-1.5 top-1 rounded bg-emerald-600/90 px-1.5 py-0.5 font-mono text-[9px] font-extrabold tracking-wide text-white shadow-2xs">
+        INNER 80% SAFE PLACEMENT ZONE
+      </span>
+    </div>
+  ) : null;
+
+  if (sourceMode === 'mock') {
+    const nativeW = 640;
+    const nativeH = Math.max(
+      200,
+      Math.round(640 / Math.max(0.5, activeAspect))
+    );
+    return (
+      <div
+        className={
+          scaleMode === 'native'
+            ? 'max-h-[420px] w-full overflow-auto rounded-lg border border-[#D6E6F7] bg-[#F1F6FC] p-1'
+            : 'w-full overflow-hidden rounded-lg border border-[#D6E6F7] bg-[#F1F6FC]'
+        }
+      >
+        <div
+          className="relative mx-auto"
+          style={
+            scaleMode === 'native'
+              ? { width: `${nativeW}px`, height: `${nativeH}px` }
+              : {
+                  aspectRatio: `${nativeW} / ${nativeH}`,
+                  maxWidth: expanded ? '100%' : `${nativeW}px`,
+                }
+          }
+        >
+          <MockOverheadArucoCanvas
+            fps={cameraFps}
+            aspectRatio={activeAspect}
+            scaleMode={scaleMode}
+            expanded={expanded}
+          />
+          {inner80Overlay}
+        </div>
+      </div>
+    );
+  }
+
+  const liveAspectStyle = naturalDims
+    ? `${naturalDims.w} / ${naturalDims.h}`
+    : `${activeAspect}`;
+
+  return (
+    <div
+      className={
+        scaleMode === 'native'
+          ? 'max-h-[420px] w-full overflow-auto rounded-lg border border-[#D6E6F7] bg-[#F1F6FC]'
+          : 'w-full overflow-hidden rounded-lg border border-[#D6E6F7] bg-[#F1F6FC]'
+      }
+    >
+      {!streamError ? (
+        <div
+          className="relative mx-auto"
+          style={
+            scaleMode === 'native' && naturalDims
+              ? {
+                  width: `${naturalDims.w}px`,
+                  height: `${naturalDims.h}px`,
+                }
+              : {
+                  aspectRatio: liveAspectStyle,
+                  maxWidth:
+                    !expanded && naturalDims ? `${naturalDims.w}px` : '100%',
+                }
+          }
+        >
+          <img
+            src={mjpegUrl}
+            alt="ROS 2 Overhead MJPEG Feed"
+            onLoad={(e) => {
+              const nw = e.currentTarget.naturalWidth;
+              const nh = e.currentTarget.naturalHeight;
+              const dims = nw > 0 && nh > 0 ? { w: nw, h: nh } : null;
+              setNaturalDims(dims);
+              setStreamLoaded(true);
+              setStreamError(false);
+              onStatusChange?.(true, false, dims);
+            }}
+            onError={() => {
+              setStreamError(true);
+              setStreamLoaded(false);
+              onStatusChange?.(false, true, null);
+            }}
+            style={
+              scaleMode === 'native' && naturalDims
+                ? { width: `${naturalDims.w}px`, height: `${naturalDims.h}px` }
+                : undefined
+            }
+            className={
+              scaleMode === 'native' && naturalDims
+                ? 'block object-contain'
+                : 'block h-full w-full object-contain'
+            }
+          />
+          {streamLoaded && inner80Overlay}
+        </div>
+      ) : (
+        <div
+          className="flex w-full flex-col items-center justify-center gap-1.5 px-4 py-8 text-center"
+          style={{ aspectRatio: liveAspectStyle }}
+        >
+          <Camera className="h-6 w-6 text-[#0284C7]" />
+          <p className="text-xs font-semibold text-[#0F172A]">
+            MJPEG Stream Offline — Retrying automatically...
+          </p>
+          <p className="font-mono text-[11px] text-[#475569]">
+            Start{' '}
+            <code className="rounded bg-white px-1 py-0.5">
+              ros2 run ground_control video_server
+            </code>{' '}
+            ({videoUrl})
+          </p>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const CameraPanel: React.FC = () => {
+  const sourceMode = useSwarmStore((s) => s.sourceMode);
+  const defaultCameraTopic = useSwarmStore(
+    (s) => s.topicConfig.defaultCameraTopic
+  );
+  const discoveredTopics = useSwarmStore((s) => s.discoveredTopics);
+  const videoTopics = useSwarmStore((s) => s.videoTopics);
+  const profileId = useSwarmStore((s) => s.topicConfig.profileId);
+  const params = useSwarmStore((s) => s.formationParams);
+  const selectedCameraTopic = useSwarmStore((s) => s.selectedCameraTopic);
+  const cameraFps = useSwarmStore((s) => s.cameraFps);
+
+  const setSelectedCameraTopic = useSwarmStore(
+    (s) => s.setSelectedCameraTopic
+  );
+  const setCameraFps = useSwarmStore((s) => s.setCameraFps);
+  const reconnectCamera = useSwarmStore((s) => s.reconnectCamera);
+
+  const [streamError, setStreamError] = useState(false);
+  const [streamLoaded, setStreamLoaded] = useState(false);
+  const [naturalDims, setNaturalDims] = useState<{ w: number; h: number } | null>(
+    null
+  );
+  const [expanded, setExpanded] = useState(false);
+  const [scaleMode, setScaleMode] = useState<CameraScaleMode>('fit');
+  const [show80Fov, setShow80Fov] = useState(false);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setExpanded(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [expanded]);
+
+  const activeAspect =
+    params.cameraAspectRatio ??
+    PROFILE_CAMERA_DEFAULTS[profileId]?.aspectRatio ??
+    4 / 3;
+  const mockNativeDims = {
+    w: 640,
+    h: Math.max(200, Math.round(640 / Math.max(0.5, activeAspect))),
+  };
+  const displayedNativeDims =
+    sourceMode === 'mock' ? mockNativeDims : naturalDims;
+
+  const availableImageTopics = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const vt of videoTopics) {
+      map.set(vt.name, vt.type);
+    }
+    for (const wt of discoveredTopics) {
+      if (wt.is_image) {
+        map.set(wt.name, wt.type);
+      }
+    }
+    if (defaultCameraTopic && !map.has(defaultCameraTopic)) {
+      map.set(defaultCameraTopic, 'sensor_msgs/msg/Image');
+    }
+    if (selectedCameraTopic && !map.has(selectedCameraTopic)) {
+      map.set(selectedCameraTopic, 'sensor_msgs/msg/Image');
+    }
+    return Array.from(map.entries()).map(([name, type]) => ({ name, type }));
+  }, [videoTopics, discoveredTopics, defaultCameraTopic, selectedCameraTopic]);
+
   const panelBody = (
     <div
+      data-tour="camera-panel"
       className={`flex flex-col rounded-xl border border-[#D6E6F7] bg-white shadow-studio ${
         expanded ? 'w-full max-w-5xl' : ''
       }`}
@@ -274,16 +489,16 @@ export const CameraPanel: React.FC = () => {
           <span
             className={`rounded-full px-2 py-0.5 font-mono tabular-nums text-[10px] font-bold ${
               sourceMode === 'mock'
-                ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                ? 'border border-amber-200 bg-amber-50 text-amber-700'
                 : streamLoaded && !streamError
-                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                  : 'bg-rose-50 text-rose-700 border border-rose-200'
+                  ? 'border border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : 'border border-rose-200 bg-rose-50 text-rose-700'
             }`}
           >
             {sourceMode === 'mock'
               ? `SIM ${cameraFps} FPS`
               : streamLoaded && !streamError
-                ? `LIVE ${cameraFps} FPS`
+                ? `LIVE ${cameraFps} FPS${naturalDims ? ` (${naturalDims.w}×${naturalDims.h})` : ''}`
                 : 'WAITING'}
           </span>
         </div>
@@ -293,7 +508,7 @@ export const CameraPanel: React.FC = () => {
             aria-label="ROS Image Topic"
             value={selectedCameraTopic}
             onChange={(e) => setSelectedCameraTopic(e.target.value)}
-            className="max-w-[185px] truncate rounded-md border border-[#D6E6F7] bg-[#F1F6FC] px-2 py-1 font-mono text-[11px] font-medium text-[#0F172A] focus:border-[#0284C7] focus:outline-none"
+            className="max-w-[165px] truncate rounded-md border border-[#D6E6F7] bg-[#F1F6FC] px-2 py-1 font-mono text-[11px] font-medium text-[#0F172A] focus:border-[#0284C7] focus:outline-none"
           >
             {availableImageTopics.map((t) => (
               <option key={t.name} value={t.name}>
@@ -314,6 +529,42 @@ export const CameraPanel: React.FC = () => {
             <option value={30}>30 FPS</option>
             <option value={15}>15 FPS Eco</option>
           </select>
+
+          <button
+            type="button"
+            onClick={() =>
+              setScaleMode((m) => (m === 'fit' ? 'native' : 'fit'))
+            }
+            title="Toggle proportional Fit vs 1:1 Native pixel scale"
+            className={`rounded-md border px-2 py-1 font-mono text-[10px] font-bold transition ${
+              scaleMode === 'native'
+                ? 'border-[#0284C7] bg-[#0284C7] text-white'
+                : 'border-[#D6E6F7] bg-[#F8FBFF] text-[#475569] hover:bg-[#EBF4FF]'
+            }`}
+          >
+            {scaleMode === 'native' ? '1:1 Native' : 'Fit'}
+          </button>
+
+          {scaleMode === 'native' && displayedNativeDims && (
+            <span className="rounded border border-[#CBE0F5] bg-[#EFF6FF] px-1.5 py-0.5 font-mono tabular-nums text-[9px] font-bold text-[#0284C7]">
+              {displayedNativeDims.w}×{displayedNativeDims.h} native
+            </span>
+          )}
+
+          <button
+            type="button"
+            data-tour="camera-80-fov"
+            onClick={() => setShow80Fov((v) => !v)}
+            title="Toggle Inner 80% Safe Placement Zone Overlay"
+            className={`flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[10px] font-bold transition ${
+              show80Fov
+                ? 'border-emerald-500 bg-emerald-600 text-white'
+                : 'border-[#D6E6F7] bg-[#F8FBFF] text-[#475569] hover:bg-[#EBF4FF]'
+            }`}
+          >
+            <Scan className="h-3 w-3" />
+            <span>80% FOV</span>
+          </button>
 
           <button
             type="button"
@@ -339,43 +590,18 @@ export const CameraPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* 16:9 Viewport */}
+      {/* Native-Aspect Viewport */}
       <div className="relative p-2.5">
-        {sourceMode === 'mock' ? (
-          <MockOverheadArucoCanvas fps={cameraFps} />
-        ) : (
-          <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-[#D6E6F7] bg-[#F1F6FC]">
-            {!streamError ? (
-              <img
-                src={mjpegUrl}
-                alt="ROS 2 Overhead MJPEG Feed"
-                onLoad={() => {
-                  setStreamLoaded(true);
-                  setStreamError(false);
-                }}
-                onError={() => {
-                  setStreamError(true);
-                  setStreamLoaded(false);
-                }}
-                className="h-full w-full object-contain"
-              />
-            ) : (
-              <div className="flex h-full flex-col items-center justify-center gap-1.5 px-4 text-center">
-                <Camera className="h-6 w-6 text-[#0284C7]" />
-                <p className="text-xs font-semibold text-[#0F172A]">
-                  MJPEG Stream Offline — Retrying automatically...
-                </p>
-                <p className="font-mono text-[11px] text-[#475569]">
-                  Start{' '}
-                  <code className="rounded bg-white px-1 py-0.5">
-                    ros2 run ground_control video_server
-                  </code>{' '}
-                  ({videoUrl})
-                </p>
-              </div>
-            )}
-          </div>
-        )}
+        <CameraViewport
+          show80Fov={show80Fov}
+          scaleMode={scaleMode}
+          expanded={expanded}
+          onStatusChange={(loaded, errored, dims) => {
+            setStreamLoaded(loaded);
+            setStreamError(errored);
+            setNaturalDims(dims);
+          }}
+        />
       </div>
     </div>
   );
@@ -384,7 +610,12 @@ export const CameraPanel: React.FC = () => {
 
   return (
     <>
-      {panelBody}
+      <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#CBE0F5] bg-[#F8FBFF] p-8 text-center">
+        <Camera className="h-5 w-5 text-[#0284C7]" />
+        <p className="mt-1 text-xs font-bold text-[#0F172A]">
+          Camera Expanded in Overlay
+        </p>
+      </div>
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-6 backdrop-blur-sm">
         {panelBody}
       </div>

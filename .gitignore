@@ -5,10 +5,10 @@ install/
 logger/
 __pycache__/
 *.py[cod]
-node_modules/
+*.tsbuildinfo
+.pytest_cache/
+TRIM_MAX:
+logger.zip
 src/ground_control/web_portal/node_modules/
 src/ground_control/web_portal/dist/
-spec.md
-VERIFICATION_CHECKLIST.md
-swarm_gcs_architecture_specification.md
-antigravity_qa_verification_checklist.md
+preflight_logs/

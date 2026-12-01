@@ -15,7 +15,7 @@ import rclpy
 from rclpy.node import Node
 from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import SetParametersResult
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, Empty
 from std_srvs.srv import SetBool
 from custom_msgs.msg import PlutoMsg, SensorMsg
 
@@ -95,6 +95,8 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('setpoint_timeout_sec', 1.00)
         self.declare_parameter('arm_warmup_sec', 0.50)
         self.declare_parameter('require_sensors_to_arm', True)   # refuse to arm without fresh odom AND IMU
+        self.declare_parameter('bypass_odom_to_arm', False)      # GCS No-Cam Arm switch: allow in-place arm with IMU only
+        self.declare_parameter('no_odom_arm_throttle_pwm', 1000) # Safe ground-idle throttle (us) when armed with bypass_odom_to_arm & no odom
         self.declare_parameter('lost_throttle_offset', -20)       # blind hold (tag/IMU lost): throttle = rc_hover + this, so it eases down instead of climbing
         self.declare_parameter('enable_failsafe', False)          # False: never auto-LAND/disarm; hold level on sensor loss, resume when data returns
         self.declare_parameter('failsafe_land_delay_sec', 1.00)   # (only if enable_failsafe) hold hover this long before LAND
@@ -116,6 +118,10 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('max_vel_xy', 0.5)
         self.declare_parameter('max_vel_z', 0.35)
         self.declare_parameter('max_throttle_delta', 150)    # rc_throttle limited to rc_hover +/- this (us)
+        self.declare_parameter('land_speed_mps', 0.28)       # gentle monotonic descent speed for /dN_land & /swarm/land
+        self.declare_parameter('land_floor_z', 0.06)         # touchdown height (m) for clean auto-disarm
+        self.declare_parameter('land_touchdown_hold_sec', 0.30)
+        self.declare_parameter('land_max_duration_sec', 12.0)
 
         self.drone_id = int(self.get_parameter('drone_id').value)
         rate_hz = float(self.get_parameter('control_rate_hz').value)
@@ -163,6 +169,8 @@ class PlutoTrajectoryController(Node):
         self.setpoint_timeout = float(self.get_parameter('setpoint_timeout_sec').value)
         self.arm_warmup_sec = float(self.get_parameter('arm_warmup_sec').value)
         self.require_sensors_to_arm = bool(self.get_parameter('require_sensors_to_arm').value)
+        self.bypass_odom_to_arm = bool(self.get_parameter('bypass_odom_to_arm').value)
+        self.no_odom_arm_throttle_pwm = int(np.clip(int(self.get_parameter('no_odom_arm_throttle_pwm').value), 1000, 1350))
         self.enable_failsafe = bool(self.get_parameter('enable_failsafe').value)
         self.lost_throttle_offset = int(self.get_parameter('lost_throttle_offset').value)
         self.failsafe_land_delay = float(self.get_parameter('failsafe_land_delay_sec').value)
@@ -176,11 +184,20 @@ class PlutoTrajectoryController(Node):
         self.max_vel_xy = float(self.get_parameter('max_vel_xy').value)
         self.max_vel_z = float(self.get_parameter('max_vel_z').value)
         self.max_throttle_delta = int(self.get_parameter('max_throttle_delta').value)
+        self.land_speed_mps = max(0.08, float(self.get_parameter('land_speed_mps').value))
+        self.land_floor_z = float(self.get_parameter('land_floor_z').value)
+        self.land_touchdown_hold_sec = max(0.1, float(self.get_parameter('land_touchdown_hold_sec').value))
+        self.land_max_duration_sec = max(2.0, float(self.get_parameter('land_max_duration_sec').value))
         self.yaw_hold_pending = False
 
         # --- Controller internal state ---
         self.is_armed = False
         self.arm_start_time = None
+        self.operator_landing = False
+        self.operator_land_start = None
+        self.operator_land_xy = np.zeros(2, dtype=np.float64)
+        self.operator_land_z0 = 0.0
+        self.touchdown_since = None
         self.int_pos = np.zeros(3, dtype=np.float64)
         self.int_vel = np.zeros(3, dtype=np.float64)
         self.prev_err_vel = np.zeros(3, dtype=np.float64)
@@ -209,6 +226,7 @@ class PlutoTrajectoryController(Node):
         self.setpoint_topic = f'{prefix}_trajectory_setpoint'
         self.cmd_topic = f'{prefix}_drone_command'
         self.arm_name = f'{prefix}_arm'
+        self.land_topic = f'{prefix}_land'
         self.armed_status_topic = f'{prefix}_armed'
 
         self.sub_odom = self.create_subscription(
@@ -222,6 +240,21 @@ class PlutoTrajectoryController(Node):
         )
         self.sub_arm = self.create_subscription(
             Bool, self.arm_name, self._arm_topic_cb, 10
+        )
+        self.sub_land = self.create_subscription(
+            Empty, self.land_topic, self._land_cb, 10
+        )
+        self.sub_swarm_land = self.create_subscription(
+            Empty, '/swarm/land', self._land_cb, 10
+        )
+        self.sub_estop = self.create_subscription(
+            Empty, '/swarm/emergency_stop', self._estop_cb, 10
+        )
+        self.sub_bypass_loc = self.create_subscription(
+            Bool, '/swarm/bypass_localization', self._bypass_loc_cb, 10
+        )
+        self.sub_drone_bypass_loc = self.create_subscription(
+            Bool, f'{prefix}_bypass_localization', self._bypass_loc_cb, 10
         )
         self.srv_arm = self.create_service(
             SetBool, self.arm_name, self._arm_srv_cb
@@ -241,9 +274,18 @@ class PlutoTrajectoryController(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def _pid_parameters_cb(self, parameters):
-        """Keep the active controller gains in sync with GUI/CLI parameter updates."""
+        """Keep the active controller gains & bypass flags in sync with GUI/CLI updates."""
         updates = {}
+        scalar_updates = {}
         for parameter in parameters:
+            if parameter.name == 'bypass_odom_to_arm':
+                scalar_updates['bypass_odom_to_arm'] = bool(parameter.value)
+                continue
+            if parameter.name == 'no_odom_arm_throttle_pwm':
+                scalar_updates['no_odom_arm_throttle_pwm'] = int(
+                    np.clip(int(parameter.value), 1000, 1350)
+                )
+                continue
             if parameter.name not in ('kp_pos', 'ki_pos', 'kp_vel', 'ki_vel', 'kd_vel'):
                 continue
             values = np.asarray(parameter.value, dtype=np.float64)
@@ -257,7 +299,18 @@ class PlutoTrajectoryController(Node):
         # Only update internal gains after every requested gain passed validation.
         for name, values in updates.items():
             setattr(self, name, values)
+        for name, value in scalar_updates.items():
+            setattr(self, name, value)
         return SetParametersResult(successful=True)
+
+    def _bypass_loc_cb(self, msg: Bool):
+        enabled = bool(msg.data)
+        if enabled != self.bypass_odom_to_arm:
+            self.bypass_odom_to_arm = enabled
+            self.get_logger().warning(
+                f'Drone {self.drone_id}: bypass_odom_to_arm set to {enabled} '
+                f'({"No-Cam in-place arm allowed (IMU required)" if enabled else "Full odom + IMU required to arm"})'
+            )
 
     def _reset_integrators(self):
         self.int_pos.fill(0.0)
@@ -270,12 +323,25 @@ class PlutoTrajectoryController(Node):
                 t_now = self._now_sec()
                 odom_ok = self.last_odom_time is not None and (t_now - self.last_odom_time) <= self.odom_timeout
                 imu_ok = self.last_imu_time is not None and (t_now - self.last_imu_time) <= self.imu_timeout
-                if not (odom_ok and imu_ok):
+                if self.bypass_odom_to_arm:
+                    if not imu_ok:
+                        self.get_logger().error(
+                            f'Drone {self.drone_id}: REFUSING TO ARM (bypass_odom_to_arm=True) - '
+                            f'IMU MISSING/STALE ({self.imu_topic}). Connect Pluto Wi-Fi first.'
+                        )
+                        self.pub_armed.publish(Bool(data=False))
+                        return
+                    if not odom_ok:
+                        self.get_logger().warning(
+                            f'Drone {self.drone_id}: ARMING IN NO-CAM MODE (bypass_odom_to_arm=True, '
+                            f'odom missing -> holding safe ground idle {self.no_odom_arm_throttle_pwm} us)'
+                        )
+                elif not (odom_ok and imu_ok):
                     self.get_logger().error(
                         f'Drone {self.drone_id}: REFUSING TO ARM - '
                         f'odom {"ok" if odom_ok else "MISSING/STALE"} ({self.odom_topic}), '
                         f'IMU {"ok" if imu_ok else "MISSING/STALE"} ({self.imu_topic}). '
-                        f'Check with: ros2 topic hz <topic>')
+                        f'Enable Bypass Localization in GCS for no-cam bench arm, or check ros2 topic hz.')
                     self.pub_armed.publish(Bool(data=False))
                     return
             self._reset_integrators()
@@ -283,6 +349,9 @@ class PlutoTrajectoryController(Node):
             self.failsafe_landing = False
             self.failsafe_land_start = None
             self.last_land_cmd_sent = None
+            self.operator_landing = False
+            self.operator_land_start = None
+            self.touchdown_since = None
             self.arm_start_time = self._now_sec()
             if self.last_odom_time is not None:
                 self.pos_d = self.pos_meas.copy()
@@ -304,12 +373,43 @@ class PlutoTrajectoryController(Node):
             self.failsafe_landing = False
             self.failsafe_land_start = None
             self.last_land_cmd_sent = None
+            self.operator_landing = False
+            self.operator_land_start = None
+            self.touchdown_since = None
             self._reset_integrators()
             self.pub_armed.publish(Bool(data=False))
             self.get_logger().info(f'Drone {self.drone_id} DISARMED')
 
     def _arm_topic_cb(self, msg: Bool):
         self._set_armed(bool(msg.data))
+
+    def _land_cb(self, _msg: Empty):
+        if not self.is_armed or self.operator_landing:
+            return
+        if self.bypass_odom_to_arm and self.last_odom_time is None:
+            self.get_logger().info(
+                f'Drone {self.drone_id}: SAFE LAND in No-Cam bench mode -> clean DISARM'
+            )
+            self._set_armed(False)
+            self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
+            return
+        now = self._now_sec()
+        self.operator_landing = True
+        self.operator_land_start = now
+        self.touchdown_since = None
+        self.operator_land_xy = np.array([self.pos_meas[0], self.pos_meas[1]], dtype=np.float64)
+        self.operator_land_z0 = max(float(self.pos_meas[2]), self.land_floor_z)
+        self.get_logger().info(
+            f'Drone {self.drone_id}: SAFE LAND requested from z={self.operator_land_z0:.2f}m '
+            f'at {self.land_speed_mps:.2f} m/s (holding XY={self.operator_land_xy.round(2).tolist()})'
+        )
+
+    def _estop_cb(self, _msg: Empty):
+        self.get_logger().error(
+            f'Drone {self.drone_id}: /swarm/emergency_stop received -> IMMEDIATE DISARM'
+        )
+        self._set_armed(False)
+        self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
 
     def _arm_srv_cb(self, request: SetBool.Request, response: SetBool.Response):
         self._set_armed(bool(request.data))
@@ -345,6 +445,8 @@ class PlutoTrajectoryController(Node):
         return int(np.clip(round(raw), self.rc_hover_min, self.rc_hover_max))
 
     def _setpoint_cb(self, msg: Odometry):
+        if self.operator_landing:
+            return
         p = msg.pose.pose.position
         v = msg.twist.twist.linear
         self.pos_d = np.array([p.x, p.y, p.z], dtype=np.float64)
@@ -514,6 +616,12 @@ class PlutoTrajectoryController(Node):
 
         if not (odom_ok and imu_ok):
             self._reset_integrators()
+            # In No-Cam bench arm mode (never received odom), hold safe ground-idle throttle in place
+            if self.bypass_odom_to_arm and self.last_odom_time is None and imu_ok:
+                self._publish_pluto_msg(
+                    1500, 1500, self.no_odom_arm_throttle_pwm, 1500, armed=True
+                )
+                return
             if self.sensor_loss_start is None:
                 self.sensor_loss_start = now
                 self.get_logger().warn(
@@ -535,10 +643,41 @@ class PlutoTrajectoryController(Node):
             self.get_logger().info(
                 f'Drone {self.drone_id}: holding heading {math.degrees(self.yaw_d) % 360.0:.0f} deg')
 
+        if self.operator_landing:
+            elapsed = now - (self.operator_land_start if self.operator_land_start is not None else now)
+            z_target = max(self.land_floor_z, self.operator_land_z0 - self.land_speed_mps * elapsed)
+            self.pos_d = np.array(
+                [self.operator_land_xy[0], self.operator_land_xy[1], z_target], dtype=np.float64
+            )
+            self.vel_d = np.array(
+                [0.0, 0.0, -self.land_speed_mps if z_target > self.land_floor_z else 0.0],
+                dtype=np.float64,
+            )
+            if self.pos_meas[2] <= (self.land_floor_z + 0.02):
+                if self.touchdown_since is None:
+                    self.touchdown_since = now
+            else:
+                self.touchdown_since = None
+
+            td_ok = (
+                self.touchdown_since is not None
+                and (now - self.touchdown_since) >= self.land_touchdown_hold_sec
+            )
+            if td_ok or elapsed >= self.land_max_duration_sec:
+                self.get_logger().info(
+                    f'Drone {self.drone_id}: safe land touchdown complete (z={self.pos_meas[2]:.2f}m, t={elapsed:.1f}s) -> DISARMING'
+                )
+                self._set_armed(False)
+                self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
+                return
+
         # If setpoints have timed out or not yet arrived, hold current position with zero velocity
         setpoint_ok = (
-            self.last_setpoint_time is not None
-            and (now - self.last_setpoint_time) <= self.setpoint_timeout
+            self.operator_landing
+            or (
+                self.last_setpoint_time is not None
+                and (now - self.last_setpoint_time) <= self.setpoint_timeout
+            )
         )
         if not setpoint_ok:
             self.vel_d.fill(0.0)

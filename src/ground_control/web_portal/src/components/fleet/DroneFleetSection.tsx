@@ -1,9 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
+  ArrowDownToLine,
   BatteryCharging,
   Compass,
   Cpu,
+  Crosshair,
+  Gauge,
   LayoutGrid,
+  Power,
   PowerOff,
   Radio,
   RotateCcw,
@@ -11,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { SAFETY_THRESHOLDS } from '../../config/constants';
+import { VALIDATOR_THRESHOLDS } from '../../config/validatorConfig';
 import { useSwarmStore } from '../../store/swarmStore';
 import type { DroneLiveSnapshot, SwarmFaultSnapshot } from '../../types/swarm';
 
@@ -82,6 +89,10 @@ const GuardedKillDroneControl: React.FC<{
   fault: SwarmFaultSnapshot | null;
   compact?: boolean;
 }> = ({ drone, fault, compact = false }) => {
+  const armDrone = useSwarmStore((s) => s.armDrone);
+  const landDrone = useSwarmStore((s) => s.landDrone);
+  const calibrateDroneAcc = useSwarmStore((s) => s.calibrateDroneAcc);
+  const alignDroneNosePlusX = useSwarmStore((s) => s.alignDroneNosePlusX);
   const killOrEvictDrone = useSwarmStore((s) => s.killOrEvictDrone);
   const cancelActiveFault = useSwarmStore((s) => s.cancelActiveFault);
   const [confirming, setConfirming] = useState(false);
@@ -166,20 +177,115 @@ const GuardedKillDroneControl: React.FC<{
   }
 
   return (
-    <button
-      type="button"
-      onClick={() => setConfirming(true)}
-      className={`inline-flex items-center gap-1 rounded-md border font-bold transition ${
-        compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-[11px]'
-      } ${
-        drone.armed === true
-          ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
-          : 'border-rose-200 bg-white text-rose-700 hover:bg-rose-50'
-      }`}
+    <div className="inline-flex flex-wrap items-center gap-1">
+      {drone.armed !== true && (
+        <button
+          type="button"
+          onClick={() => void armDrone(drone.namespace)}
+          title={`Arm ${drone.namespace} (SetBool true)`}
+          className={`inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 font-bold text-emerald-700 hover:bg-emerald-100 transition ${
+            compact ? 'px-2 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'
+          }`}
+        >
+          <Power className="h-3 w-3" />
+          <span>Arm</span>
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => void landDrone(drone.namespace)}
+        title={`Safe Land ${drone.namespace} (/${drone.namespace}_land)`}
+        className={`inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 font-bold text-[#0284C7] hover:bg-sky-100 transition ${
+          compact ? 'px-2 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'
+        }`}
+      >
+        <ArrowDownToLine className="h-3 w-3" />
+        <span>Land</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setConfirming(true)}
+        title={`Disarm / Kill ${drone.namespace}`}
+        className={`inline-flex items-center gap-1 rounded-md border font-bold transition ${
+          compact ? 'px-2 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'
+        } ${
+          drone.armed === true
+            ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+            : 'border-rose-200 bg-white text-rose-700 hover:bg-rose-50'
+        }`}
+      >
+        <PowerOff className="h-3 w-3" />
+        <span>Disarm</span>
+      </button>
+      {!compact && drone.armed !== true && (
+        <>
+          <button
+            type="button"
+            onClick={() => void calibrateDroneAcc(drone.namespace)}
+            title={`Calibrate flat accelerometer on ${drone.namespace} (disarmed only)`}
+            className="inline-flex items-center gap-0.5 rounded-md border border-[#D6E6F7] bg-[#F8FBFF] px-1.5 py-1 text-[10px] font-bold text-[#475569] hover:bg-[#EBF4FF] hover:text-[#0284C7] transition"
+          >
+            <Gauge className="h-2.5 w-2.5" />
+            <span>Cal ACC</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void alignDroneNosePlusX(drone.namespace)}
+            title={`Align ${drone.namespace} ArUco marker nose offset to World +X`}
+            className="inline-flex items-center gap-0.5 rounded-md border border-[#D6E6F7] bg-[#F8FBFF] px-1.5 py-1 text-[10px] font-bold text-[#475569] hover:bg-[#EBF4FF] hover:text-[#0284C7] transition"
+          >
+            <Crosshair className="h-2.5 w-2.5" />
+            <span>+X</span>
+          </button>
+        </>
+      )}
+    </div>
+  );
+};
+
+const ArtificialHorizonDial: React.FC<{
+  rollDeg: number | null;
+  pitchDeg: number | null;
+  yawDeg: number | null;
+}> = ({ rollDeg, pitchDeg, yawDeg }) => {
+  const r = Math.max(-45, Math.min(45, rollDeg ?? 0));
+  const p = Math.max(-30, Math.min(30, pitchDeg ?? 0));
+  const y = yawDeg ?? 0;
+  const pitchOffsetPx = (p / 30) * 12;
+  const clipId = React.useId();
+
+  return (
+    <svg
+      width="46"
+      height="46"
+      viewBox="0 0 46 46"
+      className="shrink-0 rounded-full border border-[#CBDCEB] bg-[#F8FBFF] shadow-2xs"
+      aria-label="Artificial Horizon Attitude Dial"
     >
-      <PowerOff className="h-3 w-3" />
-      <span>Kill / Disarm</span>
-    </button>
+      <defs>
+        <clipPath id={clipId}>
+          <circle cx="23" cy="23" r="18.5" />
+        </clipPath>
+      </defs>
+      <g clipPath={`url(#${clipId})`}>
+        <g transform={`rotate(${-r} 23 23) translate(0 ${pitchOffsetPx})`}>
+          <rect x="-10" y="-20" width="66" height="43" fill="#BAE6FD" />
+          <rect x="-10" y="23" width="66" height="43" fill="#CBD5E1" />
+          <line x1="-10" y1="23" x2="56" y2="23" stroke="#0284C7" strokeWidth="1.4" />
+          <line x1="17" y1="17" x2="29" y2="17" stroke="#0369A1" strokeWidth="0.9" opacity="0.65" />
+          <line x1="17" y1="29" x2="29" y2="29" stroke="#334155" strokeWidth="0.9" opacity="0.65" />
+        </g>
+        {/* Fixed aircraft wing reticle */}
+        <line x1="11" y1="23" x2="19" y2="23" stroke="#0F172A" strokeWidth="1.8" strokeLinecap="round" />
+        <line x1="27" y1="23" x2="35" y2="23" stroke="#0F172A" strokeWidth="1.8" strokeLinecap="round" />
+        <circle cx="23" cy="23" r="1.8" fill="#E11D48" />
+      </g>
+      <circle cx="23" cy="23" r="18.5" fill="none" stroke="#94A3B8" strokeWidth="1" />
+      {/* Outer Yaw Compass Pointer */}
+      <g transform={`rotate(${y} 23 23)`}>
+        <polygon points="23,1.2 20.6,5.4 25.4,5.4" fill="#0284C7" />
+      </g>
+    </svg>
   );
 };
 
@@ -280,6 +386,12 @@ const DroneTelemetryCard: React.FC<{
               {drone.slotAngleDeg.toFixed(0)}°
             </span>
           )}
+          {drone.slotLineOffsetM !== null && !isEvicted && (
+            <span className="rounded bg-sky-50 px-1.5 py-0.2 font-mono text-[10px] font-bold text-sky-800 border border-sky-200">
+              s={drone.slotLineOffsetM >= 0 ? '+' : ''}
+              {drone.slotLineOffsetM.toFixed(2)}m
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1">
@@ -338,6 +450,79 @@ const DroneTelemetryCard: React.FC<{
             className={`h-full rounded-full ${getBatteryBarColor(drone.batteryPct)}`}
             style={{ width: `${drone.batteryPct ?? 0}%` }}
           />
+        </div>
+        {drone.armed === true &&
+          drone.batteryV !== null &&
+          drone.batteryV < VALIDATOR_THRESHOLDS.batteryInFlightCriticalV && (
+            <div className="mt-1.5 flex items-center justify-between rounded-md border border-rose-300 bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white animate-pulse">
+              <span className="flex items-center gap-1">
+                <AlertTriangle className="h-3 w-3" />
+                CRITICAL LOW BAT ({drone.batteryV.toFixed(2)}V)
+              </span>
+              <span>SAFE LAND NOW</span>
+            </div>
+          )}
+      </div>
+
+      {/* Live Attitude Horizon + 3-Axis Gyroscope & MagisV2 FC Strip */}
+      <div className="mt-2 flex items-center gap-2 rounded-lg border border-[#E6F0FA] bg-[#F8FBFF] p-2">
+        <ArtificialHorizonDial
+          rollDeg={drone.rollDeg}
+          pitchDeg={drone.pitchDeg}
+          yawDeg={drone.yawDeg}
+        />
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-center justify-between font-mono tabular-nums text-[10px]">
+            <span className="font-bold text-[#0F172A]">
+              R {drone.rollDeg !== null ? `${drone.rollDeg >= 0 ? '+' : ''}${drone.rollDeg.toFixed(1)}°` : 'N/A'}{' '}
+              · P {drone.pitchDeg !== null ? `${drone.pitchDeg >= 0 ? '+' : ''}${drone.pitchDeg.toFixed(1)}°` : 'N/A'}
+            </span>
+            <span className="font-semibold text-[#0284C7]">
+              ||a|| {drone.accNormMps2 !== null ? `${drone.accNormMps2.toFixed(2)}` : '—'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between rounded bg-white px-1.5 py-0.5 font-mono tabular-nums text-[9px] text-[#334155] border border-[#E6F0FA]">
+            <span className="flex items-center gap-0.5 font-bold text-[#475569]">
+              <Activity className="h-2.5 w-2.5 text-[#0284C7]" />
+              ω(dps)
+            </span>
+            <span>
+              {drone.gyroDps
+                ? `${drone.gyroDps.x >= 0 ? '+' : ''}${drone.gyroDps.x.toFixed(1)} / ${drone.gyroDps.y >= 0 ? '+' : ''}${drone.gyroDps.y.toFixed(1)} / ${drone.gyroDps.z >= 0 ? '+' : ''}${drone.gyroDps.z.toFixed(1)}`
+                : 'N/A'}
+            </span>
+          </div>
+          {drone.fcDiag && (
+            <div className="flex flex-wrap items-center justify-between gap-1 font-mono tabular-nums text-[9px] text-[#475569]">
+              <span className="rounded bg-sky-100/80 px-1 py-0.1 font-bold text-sky-900">
+                {drone.fcDiag.activeModes.length > 0
+                  ? drone.fcDiag.activeModes.join('+')
+                  : 'ANGLE'}
+              </span>
+              {drone.fcDiag.cycleTimeUs !== null && (
+                <span>{drone.fcDiag.cycleTimeUs}µs</span>
+              )}
+              {drone.fcDiag.i2cErrors !== null && (
+                <span title="MagisV2 I2C counter (advisory warning only)">
+                  I²C:{drone.fcDiag.i2cErrors}
+                </span>
+              )}
+              {drone.fcDiag.motorsPwm.length >= 8 && (
+                <span className="inline-flex items-end gap-0.5 h-2.5" title="Live M5–M8 PWM">
+                  {drone.fcDiag.motorsPwm.slice(4, 8).map((pwm, mIdx) => {
+                    const pct = Math.max(15, Math.min(100, ((pwm - 1000) / 1000) * 100));
+                    return (
+                      <span
+                        key={mIdx}
+                        className="w-1 rounded-t bg-[#0284C7]"
+                        style={{ height: `${pct}%` }}
+                      />
+                    );
+                  })}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -566,7 +751,9 @@ const CompactDroneTable: React.FC<{
                 <td className="px-2.5 py-2 text-[#0F172A]">
                   {d.slotAngleDeg !== null && !isEvicted
                     ? `${d.slotAngleDeg.toFixed(0)}° / `
-                    : ''}
+                    : d.slotLineOffsetM !== null && !isEvicted
+                      ? `s=${d.slotLineOffsetM >= 0 ? '+' : ''}${d.slotLineOffsetM.toFixed(2)}m / `
+                      : ''}
                   {d.yawDeg !== null ? `${d.yawDeg.toFixed(0)}°` : 'N/A'}
                 </td>
                 <td className="px-2.5 py-2">
@@ -617,7 +804,10 @@ export const DroneFleetSection: React.FC = () => {
     (fleetViewOverride === 'auto' && drones.length > 4);
 
   return (
-    <section className="mx-auto max-w-[1920px] px-3.5 pb-5 pt-3">
+    <section
+      data-tour="fleet-section"
+      className="mx-auto max-w-[1920px] px-3.5 pb-5 pt-3"
+    >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Radio className="h-4 w-4 text-[#0284C7]" />

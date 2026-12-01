@@ -56,9 +56,6 @@ function sampleCollinearWaveThroughTargets(
 ): [number, number, number][] {
   const n = sortedTargets.length;
   if (n < 2) return [];
-  if (n === 2) {
-    return [enuToThree(sortedTargets[0]), enuToThree(sortedTargets[1])];
-  }
 
   const pFirst = sortedTargets[0];
   const pLast = sortedTargets[n - 1];
@@ -74,7 +71,10 @@ function sampleCollinearWaveThroughTargets(
     cosProj += dz * Math.sin(theta);
   }
   const estPhase = Math.atan2(sinProj, cosProj);
-  const estAmp = (2 / n) * Math.hypot(sinProj, cosProj);
+  const estAmp =
+    n === 2
+      ? Math.abs(sortedTargets[0].z - meanZ)
+      : (2 / n) * Math.hypot(sinProj, cosProj);
 
   // Compute exact residuals at each discrete drone target so the curve passes 100% through every target
   const knotResiduals = sortedTargets.map((p, i) => {
@@ -385,6 +385,8 @@ const OverheadCameraFovFrustum: React.FC<{
 interface LineOverlayRenderState {
   wavePts: [number, number, number][];
   baselinePts: [[number, number, number], [number, number, number]] | null;
+  targetSpanPts: [[number, number, number], [number, number, number]] | null;
+  slotTicks: Array<[[number, number, number], [number, number, number]]>;
   stems: Array<[[number, number, number], [number, number, number]]>;
 }
 
@@ -400,6 +402,8 @@ const RosTargetFormationCurve3D: React.FC<{
   const [lineState, setLineState] = useState<LineOverlayRenderState>({
     wavePts: [],
     baselinePts: null,
+    targetSpanPts: null,
+    slotTicks: [],
     stems: [],
   });
   const [circlePts, setCirclePts] = useState<[number, number, number][]>([]);
@@ -416,7 +420,15 @@ const RosTargetFormationCurve3D: React.FC<{
 
     if (!modeAvailable) {
       setLineState((prev) =>
-        prev.wavePts.length === 0 ? prev : { wavePts: [], baselinePts: null, stems: [] }
+        prev.wavePts.length === 0 && prev.baselinePts === null
+          ? prev
+          : {
+              wavePts: [],
+              baselinePts: null,
+              targetSpanPts: null,
+              slotTicks: [],
+              stems: [],
+            }
       );
       setCirclePts((prev) => (prev.length === 0 ? prev : []));
       return;
@@ -468,7 +480,15 @@ const RosTargetFormationCurve3D: React.FC<{
 
     if (receivedTargets.length < 2) {
       setLineState((prev) =>
-        prev.wavePts.length === 0 ? prev : { wavePts: [], baselinePts: null, stems: [] }
+        prev.wavePts.length === 0 && prev.baselinePts === null
+          ? prev
+          : {
+              wavePts: [],
+              baselinePts: null,
+              targetSpanPts: null,
+              slotTicks: [],
+              stems: [],
+            }
       );
       setCirclePts((prev) => (prev.length === 0 ? prev : []));
       return;
@@ -487,15 +507,77 @@ const RosTargetFormationCurve3D: React.FC<{
       );
 
       const meanZ =
+        shForm?.z_base ??
         receivedTargets.reduce((s, p) => s + p.z, 0) / receivedTargets.length;
       const first = receivedTargets[0];
       const last = receivedTargets[receivedTargets.length - 1];
 
       const wavePts = sampleCollinearWaveThroughTargets(receivedTargets, 64);
-      const baselinePts: [[number, number, number], [number, number, number]] = [
+      let baselinePts: [[number, number, number], [number, number, number]] = [
         enuToThree({ x: first.x, y: first.y, z: meanZ }),
         enuToThree({ x: last.x, y: last.y, z: meanZ }),
       ];
+      let targetSpanPts:
+        | [[number, number, number], [number, number, number]]
+        | null = null;
+      const slotTicks: Array<[[number, number, number], [number, number, number]]> =
+        [];
+
+      if (shForm && typeof shForm.current_line_length_m === 'number') {
+        const axisRad = ((shForm.line_axis_deg ?? (inferredAxis === 'Y' ? 90 : 0)) * Math.PI) / 180;
+        const ux = Math.cos(axisRad);
+        const uy = Math.sin(axisRad);
+        const nx = -uy;
+        const ny = ux;
+        const cx0 = shForm.center_xy[0];
+        const cy0 = shForm.center_xy[1];
+        const halfCur = shForm.current_line_length_m * 0.5;
+        const halfTgt =
+          (shForm.target_line_length_m ?? shForm.current_line_length_m) * 0.5;
+        if (halfCur > 0.02) {
+          baselinePts = [
+            enuToThree({
+              x: cx0 - halfCur * ux,
+              y: cy0 - halfCur * uy,
+              z: meanZ,
+            }),
+            enuToThree({
+              x: cx0 + halfCur * ux,
+              y: cy0 + halfCur * uy,
+              z: meanZ,
+            }),
+          ];
+        }
+        if (
+          halfTgt > 0.02 &&
+          Math.abs(halfCur - halfTgt) > 0.008
+        ) {
+          targetSpanPts = [
+            enuToThree({
+              x: cx0 - halfTgt * ux,
+              y: cy0 - halfTgt * uy,
+              z: meanZ,
+            }),
+            enuToThree({
+              x: cx0 + halfTgt * ux,
+              y: cy0 + halfTgt * uy,
+              z: meanZ,
+            }),
+          ];
+        }
+        const nSlots = receivedTargets.length;
+        const dSlot = shForm.line_spacing_m ?? 0.7;
+        for (let k = 0; k < nSlots; k += 1) {
+          const sk = (k - (nSlots - 1) * 0.5) * dSlot;
+          const sx = cx0 + sk * ux;
+          const sy = cy0 + sk * uy;
+          slotTicks.push([
+            enuToThree({ x: sx - 0.06 * nx, y: sy - 0.06 * ny, z: meanZ }),
+            enuToThree({ x: sx + 0.06 * nx, y: sy + 0.06 * ny, z: meanZ }),
+          ]);
+        }
+      }
+
       const stems: Array<[[number, number, number], [number, number, number]]> =
         receivedTargets.map((p) => [
           enuToThree({ x: p.x, y: p.y, z: meanZ }),
@@ -503,7 +585,7 @@ const RosTargetFormationCurve3D: React.FC<{
         ]);
 
       setCirclePts((prev) => (prev.length === 0 ? prev : []));
-      setLineState({ wavePts, baselinePts, stems });
+      setLineState({ wavePts, baselinePts, targetSpanPts, slotTicks, stems });
     } else {
       const cx =
         receivedTargets.reduce((acc, p) => acc + p.x, 0) /
@@ -529,7 +611,15 @@ const RosTargetFormationCurve3D: React.FC<{
         .getPoints(64)
         .map((v): [number, number, number] => [v.x, v.y, v.z]);
       setLineState((prev) =>
-        prev.wavePts.length === 0 ? prev : { wavePts: [], baselinePts: null, stems: [] }
+        prev.wavePts.length === 0 && prev.baselinePts === null
+          ? prev
+          : {
+              wavePts: [],
+              baselinePts: null,
+              targetSpanPts: null,
+              slotTicks: [],
+              stems: [],
+            }
       );
       setCirclePts(sampled);
     }
@@ -539,18 +629,40 @@ const RosTargetFormationCurve3D: React.FC<{
     if (lineState.wavePts.length < 2) return null;
     return (
       <group>
-        {lineState.baselinePts && (
+        {lineState.targetSpanPts && (
           <Line
-            points={lineState.baselinePts}
-            color="#94B8D7"
-            lineWidth={1.3}
+            points={lineState.targetSpanPts}
+            color="#059669"
+            lineWidth={1.6}
             dashed
-            dashSize={0.07}
-            gapSize={0.05}
+            dashSize={0.05}
+            gapSize={0.04}
             transparent
             opacity={0.75}
           />
         )}
+        {lineState.baselinePts && (
+          <Line
+            points={lineState.baselinePts}
+            color="#94B8D7"
+            lineWidth={1.5}
+            dashed
+            dashSize={0.07}
+            gapSize={0.05}
+            transparent
+            opacity={0.82}
+          />
+        )}
+        {lineState.slotTicks.map((tick, idx) => (
+          <Line
+            key={`tick_${idx}`}
+            points={tick}
+            color="#0284C7"
+            lineWidth={1.8}
+            transparent
+            opacity={0.75}
+          />
+        ))}
         {lineState.stems.map((seg, idx) => (
           <Line
             key={idx}
@@ -794,26 +906,38 @@ const LiveDroneActor3D: React.FC<{
       trailLineObj.geometry.setDrawRange(0, 0);
     }
 
+    const hasPlannedPath = d.plannedPath.length >= 2;
     const showTargetTrail =
-      overlays.expectedPath && hasTarget && d.targetTrailCount >= 2;
+      overlays.expectedPath &&
+      (hasPlannedPath || (hasTarget && d.targetTrailCount >= 2));
     targetTrailLineObj.visible = showTargetTrail;
     if (showTargetTrail) {
       const attr = targetTrailLineObj.geometry.getAttribute(
         'position'
       ) as THREE.BufferAttribute;
-      const start =
-        d.targetTrailCount < TRAIL_HISTORY_POINTS ? 0 : d.targetTrailHead;
-      for (let i = 0; i < d.targetTrailCount; i += 1) {
-        const rIdx = ((start + i) % TRAIL_HISTORY_POINTS) * 3;
-        attr.setXYZ(
-          i,
-          d.targetTrailRing[rIdx],
-          d.targetTrailRing[rIdx + 2],
-          -d.targetTrailRing[rIdx + 1]
-        );
+      if (hasPlannedPath) {
+        const count = Math.min(d.plannedPath.length, TRAIL_HISTORY_POINTS);
+        for (let i = 0; i < count; i += 1) {
+          const pt = d.plannedPath[i];
+          attr.setXYZ(i, pt.x, pt.z, -pt.y);
+        }
+        attr.needsUpdate = true;
+        targetTrailLineObj.geometry.setDrawRange(0, count);
+      } else {
+        const start =
+          d.targetTrailCount < TRAIL_HISTORY_POINTS ? 0 : d.targetTrailHead;
+        for (let i = 0; i < d.targetTrailCount; i += 1) {
+          const rIdx = ((start + i) % TRAIL_HISTORY_POINTS) * 3;
+          attr.setXYZ(
+            i,
+            d.targetTrailRing[rIdx],
+            d.targetTrailRing[rIdx + 2],
+            -d.targetTrailRing[rIdx + 1]
+          );
+        }
+        attr.needsUpdate = true;
+        targetTrailLineObj.geometry.setDrawRange(0, d.targetTrailCount);
       }
-      attr.needsUpdate = true;
-      targetTrailLineObj.geometry.setDrawRange(0, d.targetTrailCount);
       targetTrailLineObj.computeLineDistances();
     } else {
       targetTrailLineObj.geometry.setDrawRange(0, 0);

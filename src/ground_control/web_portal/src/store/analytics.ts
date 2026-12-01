@@ -45,14 +45,21 @@ export function computeVisibleCrestWidth(
 export function computeVisibleFootprintAtHeight(
   ceilingHeight: number,
   zHeight: number,
-  hfovDeg: number
-): { halfWidthX: number; halfWidthY: number } {
+  hfovDeg: number,
+  aspectRatio = 4 / 3
+): { halfWidthX: number; halfWidthY: number; vfovDeg: number } {
   const clearance = Math.max(0.05, ceilingHeight - zHeight);
   const halfRad = (hfovDeg * 0.5 * Math.PI) / 180;
-  const halfHorizontal = clearance * Math.tan(halfRad);
+  const tanH = Math.tan(halfRad);
+  const effAspect = Math.max(0.5, aspectRatio);
+  const tanV = tanH / effAspect;
+  const halfHorizontal = clearance * tanH;
+  const halfVertical = clearance * tanV;
+  const vfovDeg = (2 * Math.atan(tanV) * 180) / Math.PI;
   return {
     halfWidthX: halfHorizontal,
-    halfWidthY: halfHorizontal * 0.82,
+    halfWidthY: halfVertical,
+    vfovDeg,
   };
 }
 
@@ -63,20 +70,17 @@ export function detectReportedModeFromFsm(
   if (swarmState?.task_mode) {
     return swarmState.task_mode;
   }
+  if (swarmState?.formation?.formation_type === 'LINE_WAVE') {
+    return 'line_wave';
+  }
+  if (swarmState?.formation?.formation_type === 'CIRCULAR_WAVE') {
+    return 'circle_wave';
+  }
   if (!rawFsmState) return null;
   const upper = rawFsmState.trim().toUpperCase();
   if (!upper) return null;
   if (upper.includes('LINE')) return 'line_wave';
-  if (
-    upper.includes('CIRC') ||
-    upper.includes('ORBIT') ||
-    upper.includes('FAULT_FLY_GRACE') ||
-    upper.includes('FAULT_HOVER_WAIT') ||
-    upper.includes('KILL_AND_CLEAR') ||
-    upper.includes('LEVEL_Z') ||
-    upper.includes('RECONFIG_XY') ||
-    upper.includes('DEGRADED_HOVER')
-  ) {
+  if (upper.includes('CIRC') || upper.includes('ORBIT')) {
     return 'circle_wave';
   }
   return null;
@@ -255,7 +259,8 @@ export function evaluateSwarmTelemetry(
       const fovFootprint = computeVisibleFootprintAtHeight(
         params.ceilingHeight,
         raw.position.z,
-        params.cameraHfovDeg
+        params.cameraHfovDeg,
+        params.cameraAspectRatio ?? 4 / 3
       );
       if (
         Math.abs(raw.position.x) > fovFootprint.halfWidthX ||
@@ -312,7 +317,18 @@ export function evaluateSwarmTelemetry(
       armed: raw.hasArmed ? raw.armed : null,
       position: hasOdom ? { ...raw.position } : null,
       velocity: hasOdom ? { ...raw.velocity } : null,
-      yawDeg: hasOdom ? raw.yawDeg : null,
+      rollDeg: raw.rollDeg,
+      pitchDeg: raw.pitchDeg,
+      yawDeg: raw.yawDeg,
+      gyroDps: raw.gyroDps ? { ...raw.gyroDps } : null,
+      accNormMps2: raw.accNormMps2,
+      fcDiag: raw.fcDiag
+        ? {
+            ...raw.fcDiag,
+            activeModes: [...raw.fcDiag.activeModes],
+            motorsPwm: [...raw.fcDiag.motorsPwm],
+          }
+        : null,
       targetPosition: hasTarget ? { ...raw.targetPosition } : null,
       targetYawDeg: hasTarget ? raw.targetYawDeg : null,
       driftDelta,
@@ -332,6 +348,7 @@ export function evaluateSwarmTelemetry(
         ? (evictedReasons.get(raw.namespace) ?? raw.evictedReason ?? 'evicted')
         : null,
       slotAngleDeg: droneReport?.slot_angle_deg ?? null,
+      slotLineOffsetM: droneReport?.slot_line_offset_m ?? null,
       wavePhaseDeg: droneReport?.wave_phase_deg ?? null,
     });
   }
@@ -459,11 +476,13 @@ export function evaluateSwarmTelemetry(
   }
 
   const lineMetrics: LineAccuracyMetrics = modeAvailable
-    ? computeLineAccuracy(snapshots, params)
+    ? computeLineAccuracy(snapshots, params, swarmSnap)
     : {
         collinearityErrorM: null,
         spacingErrorM: null,
         targetSpacingM: params.lineSpacing,
+        currentLineLengthM: null,
+        targetLineLengthM: null,
         perDroneDeltaZ: snapshots.map((d) => ({
           droneId: d.id,
           label: d.namespace,
@@ -523,29 +542,45 @@ export function evaluateSwarmTelemetry(
 
 function computeLineAccuracy(
   drones: DroneLiveSnapshot[],
-  params: FormationParams
+  params: FormationParams,
+  swarmSnap: SwarmSelfHealingSnapshot | null = null
 ): LineAccuracyMetrics {
   const perDroneDeltaZ = drones.map((d) => ({
     droneId: d.id,
     label: d.namespace,
     color: d.color,
-    dzM: d.driftDelta ? d.driftDelta.z : null,
+    dzM: d.selfHealingStatus === 'EVICTED' ? null : d.driftDelta ? d.driftDelta.z : null,
   }));
 
   const withBoth = drones.filter(
     (
       d
     ): d is DroneLiveSnapshot & { position: Vec3; targetPosition: Vec3 } =>
-      d.hasOdom && d.hasTarget && d.position !== null && d.targetPosition !== null
+      d.selfHealingStatus !== 'EVICTED' &&
+      d.hasOdom &&
+      d.hasTarget &&
+      d.position !== null &&
+      d.targetPosition !== null
   );
   const withOdom = drones.filter(
     (d): d is DroneLiveSnapshot & { position: Vec3 } =>
-      d.hasOdom && d.position !== null
+      d.selfHealingStatus !== 'EVICTED' && d.hasOdom && d.position !== null
   );
 
-  // Auto-detect active line axis from received ROS target poses if available
+  // Auto-detect active line axis from /swarm/state.formation or received ROS target poses
   let effectiveAxis: 'X' | 'Y' = params.lineAxis;
-  let effectiveSpacing = params.lineSpacing;
+  if (typeof swarmSnap?.formation?.line_axis_deg === 'number') {
+    const rad = (swarmSnap.formation.line_axis_deg * Math.PI) / 180;
+    effectiveAxis = Math.abs(Math.sin(rad)) > Math.abs(Math.cos(rad)) ? 'Y' : 'X';
+  }
+
+  let effectiveSpacing =
+    typeof swarmSnap?.formation?.line_spacing_m === 'number' &&
+    swarmSnap.formation.line_spacing_m > 0.1
+      ? swarmSnap.formation.line_spacing_m
+      : params.lineSpacing;
+
+  let fallbackLineLengthM: number | null = null;
   if (withBoth.length >= 2) {
     const xs = withBoth.map((d) => d.targetPosition.x);
     const ys = withBoth.map((d) => d.targetPosition.y);
@@ -558,14 +593,29 @@ function computeLineAccuracy(
           effectiveAxis === 'Y' ? d.targetPosition.y : d.targetPosition.x
         )
         .sort((a, b) => a - b);
+      fallbackLineLengthM =
+        sortedTargets[sortedTargets.length - 1] - sortedTargets[0];
       const avgTargetGap =
-        (sortedTargets[sortedTargets.length - 1] - sortedTargets[0]) /
-        Math.max(1, sortedTargets.length - 1);
-      if (avgTargetGap > 0.15) {
+        fallbackLineLengthM / Math.max(1, sortedTargets.length - 1);
+      if (
+        typeof swarmSnap?.formation?.line_spacing_m !== 'number' &&
+        avgTargetGap > 0.15
+      ) {
         effectiveSpacing = avgTargetGap;
       }
     }
+  } else if (withBoth.length === 1) {
+    fallbackLineLengthM = 0;
   }
+
+  const currentLineLengthM =
+    typeof swarmSnap?.formation?.current_line_length_m === 'number'
+      ? swarmSnap.formation.current_line_length_m
+      : fallbackLineLengthM;
+  const targetLineLengthM =
+    typeof swarmSnap?.formation?.target_line_length_m === 'number'
+      ? swarmSnap.formation.target_line_length_m
+      : currentLineLengthM;
 
   let collinearityErrorM: number | null = null;
   if (withBoth.length > 0) {
@@ -603,6 +653,8 @@ function computeLineAccuracy(
     collinearityErrorM,
     spacingErrorM,
     targetSpacingM: effectiveSpacing,
+    currentLineLengthM,
+    targetLineLengthM,
     perDroneDeltaZ,
   };
 }
@@ -695,6 +747,7 @@ export interface ReadinessCheckContext {
   videoHealthy: boolean;
   drones: DroneLiveSnapshot[];
   estopPublishable: boolean;
+  bypassLocalization?: boolean;
 }
 
 export function runPreFlightValidation(
@@ -782,33 +835,52 @@ export function runPreFlightValidation(
           : `All ${n} drones maintain >= ${minCycleDist.toFixed(2)} m 3D clearance across full wave cycle.`,
   });
 
-  // 2. 10 ft Overhead Camera FOV Coverage at Crest
+  // 2. 10 ft Overhead Camera 2D Rectangular FOV Coverage at Crest (HFOV + VFOV)
   const crestZ = params.zBase + params.amplitude;
-  const formationSpanM =
+  const aspectRatio = params.cameraAspectRatio ?? 4 / 3;
+  const crestFootprint = computeVisibleFootprintAtHeight(
+    params.ceilingHeight,
+    crestZ,
+    params.cameraHfovDeg,
+    aspectRatio
+  );
+  const dualBonusX = n >= 5 ? 0.30 : 0;
+  const usableHalfX = Math.max(0, crestFootprint.halfWidthX + dualBonusX - 0.10);
+  const usableHalfY = Math.max(0, crestFootprint.halfWidthY - 0.10);
+  const reqFovHalfX =
     mode === 'line_wave'
-      ? Math.max(0, (n - 1) * params.lineSpacing)
-      : 2 * params.circleRadius;
-  const effectiveFovSpanM =
-    mode === 'circle_wave' ? crestVisibleWidthM * 0.82 : crestVisibleWidthM;
+      ? params.lineAxis === 'X'
+        ? Math.max(0, ((n - 1) * params.lineSpacing) / 2)
+        : 0.05
+      : params.circleRadius;
+  const reqFovHalfY =
+    mode === 'line_wave'
+      ? params.lineAxis === 'Y'
+        ? Math.max(0, ((n - 1) * params.lineSpacing) / 2)
+        : 0.05
+      : params.circleRadius;
+  const marginX = usableHalfX - reqFovHalfX;
+  const marginY = usableHalfY - reqFovHalfY;
+  const worstMargin = Math.min(marginX, marginY);
 
   let fovStatus: ValidationSeverity = 'PASS';
-  if (crestZ >= params.ceilingHeight - 0.2 || formationSpanM > effectiveFovSpanM) {
+  if (crestZ >= params.ceilingHeight - 0.2 || worstMargin < 0) {
     fovStatus = 'FAIL';
-  } else if (formationSpanM > effectiveFovSpanM * 0.88) {
+  } else if (worstMargin < 0.10) {
     fovStatus = 'WARN';
   }
   assertions.push({
     key: 'camera_fov_crest',
-    title: '2. Overhead Camera FOV at Crest',
+    title: '2. 2D Rectangular Camera FOV at Crest',
     status: fovStatus,
-    measuredValue: `Span ${formationSpanM.toFixed(2)} m`,
-    limitText: `<= ${effectiveFovSpanM.toFixed(2)} m @ z=${crestZ.toFixed(2)} m`,
+    measuredValue: `X:${reqFovHalfX.toFixed(2)}m, Y:${reqFovHalfY.toFixed(2)}m`,
+    limitText: `X<=${usableHalfX.toFixed(2)}m, Y<=${usableHalfY.toFixed(2)}m (VFOV ${crestFootprint.vfovDeg.toFixed(1)}°)`,
     detail:
       fovStatus === 'FAIL'
-        ? `Outer drones clip lens frustum (${effectiveFovSpanM.toFixed(2)} m visible at crest z=${crestZ.toFixed(2)} m below ${params.ceilingHeight.toFixed(2)} m camera).`
+        ? `Crest footprint clips ${marginY < marginX ? 'vertical VFOV' : 'horizontal HFOV'} (AR ${aspectRatio.toFixed(2)} at z=${crestZ.toFixed(2)} m).`
         : fovStatus === 'WARN'
-          ? `Formation span uses >88% of camera frustum at wave crest; edge distortion risk.`
-          : `Full formation fits comfortably inside ${params.cameraHfovDeg.toFixed(0)} deg overhead camera frustum.`,
+          ? `Crest footprint within 10 cm of ${marginY < marginX ? 'VFOV' : 'HFOV'} frustum edge.`
+          : `Fits 2D rectangular frustum (margins X +${marginX.toFixed(2)}m, Y +${marginY.toFixed(2)}m).`,
   });
 
   // 3. Geofence & Ground-Effect Floor Clearance
@@ -921,14 +993,18 @@ export function runPreFlightValidation(
     sysDetail = 'ROS 2 WebSocket server (127.0.0.1:8765) is unreachable.';
   } else if (lowBatDrones.length > 0 || !readiness.estopPublishable) {
     sysStatus = 'FAIL';
-    sysMeasured = `E-Stop ${readiness.estopPublishable ? 'OK' : 'LOCKED'} | Bat ${lowBatDrones.length > 0 ? 'CRIT' : 'OK'}`;
+    sysMeasured = `Odom ${freshOdomCount}/${expectedActiveCount} | E-Stop ${readiness.estopPublishable ? 'OK' : 'LOCKED'}`;
     sysDetail = !readiness.estopPublishable
       ? 'Remote E-Stop topic is not in websocket_server publish_allowlist!'
-      : `Critical battery (<15%) reported on ${lowBatDrones.map((d) => d.namespace).join(', ')}.`;
+      : `Critical battery (<15%) reported on ${lowBatDrones.map((d) => d.namespace).join(', ')} — Safe Land required!`;
   } else if (freshOdomCount < expectedActiveCount) {
     sysStatus = 'WARN';
-    sysMeasured = `Odom ${freshOdomCount}/${expectedActiveCount} (Arming OK)`;
-    sysDetail = `Localization is inactive or stale (${freshOdomCount}/${expectedActiveCount} <250 ms), which is not required for arming; closed-loop trajectory flight still needs fresh odometry.`;
+    sysMeasured = readiness.bypassLocalization
+      ? `No-Cam Arm Mode (${freshOdomCount}/${expectedActiveCount} Odom)`
+      : `Odom ${freshOdomCount}/${expectedActiveCount} (Advisory)`;
+    sysDetail = readiness.bypassLocalization
+      ? 'Bypass Localization enabled — single-drone in-place arming unlocked without overhead camera.'
+      : `Only ${freshOdomCount}/${expectedActiveCount} active drones have fresh ROS odometry (<250 ms). Toggle Bypass Localization for No-Cam bench arm.`;
   } else if (!readiness.videoHealthy) {
     sysStatus = 'WARN';
     sysMeasured = `Odom ${freshOdomCount}/${expectedActiveCount} | Video Offline`;
@@ -946,7 +1022,7 @@ export function runPreFlightValidation(
     title: '5. Live System & Safety Readiness',
     status: sysStatus,
     measuredValue: sysMeasured,
-    limitText: 'WS + E-Stop + Bat (Odom optional to arm)',
+    limitText: 'WS + Odom <250ms + E-Stop',
     detail: sysDetail,
   });
 
@@ -969,20 +1045,23 @@ export function buildRosLaunchCommandString(
   mode: SwarmTaskMode,
   params: FormationParams
 ): string {
-  const waveFreq = params.tWave > 0 ? (1 / params.tWave).toFixed(3) : '0.167';
   if (mode === 'line_wave') {
+    const axisDeg = params.lineAxis === 'Y' ? '90.0' : '0.0';
     return [
-      'ros2 run drone_sim virtual_structure_generator.py --ros-args',
-      `-p task_mode:=line_wave`,
+      'ros2 run circular_wave_sim unified_healing_swarm --ros-args',
+      `-p task:=line_wave`,
       `-p num_drones:=${params.numDrones}`,
-      `-p spacing:=${params.lineSpacing.toFixed(2)}`,
-      `-p z_hover:=${params.zBase.toFixed(2)}`,
-      `-p wave_amplitude:=${params.amplitude.toFixed(2)}`,
-      `-p wave_freq:=${waveFreq}`,
+      `-p line_spacing:=${params.lineSpacing.toFixed(2)}`,
+      `-p line_axis_deg:=${axisDeg}`,
+      `-p z_base:=${params.zBase.toFixed(2)}`,
+      `-p amplitude:=${params.amplitude.toFixed(2)}`,
+      `-p t_wave:=${params.tWave.toFixed(1)}`,
+      `-p d_safe:=${params.dSafe.toFixed(2)}`,
     ].join(' ');
   }
   return [
-    'ros2 run circular_wave_sim circular_wave_generator --ros-args',
+    'ros2 run circular_wave_sim unified_healing_swarm --ros-args',
+    `-p task:=circular_wave`,
     `-p num_drones:=${params.numDrones}`,
     `-p radius:=${params.circleRadius.toFixed(2)}`,
     `-p z_base:=${params.zBase.toFixed(2)}`,

@@ -14,16 +14,37 @@ import {
   savePersistedTopicConfig,
   scaleDroneSlotsInConfig,
 } from '../config/topicConfig';
-import { FlightTelemetryRecorder } from '../services/flightRecorder';
+import {
+  FlightTelemetryRecorder,
+  triggerBrowserDownload,
+} from '../services/flightRecorder';
 import { MockSwarmSimulator } from '../services/mockSimulator';
 import { ConfigurableTopicAdapter } from '../services/topicAdapter';
 import { RosWebSocketClient } from '../services/wsClient';
+import {
+  MOTOR_TEST_LIMITS,
+  PRIMUS_V5_MOTOR_LAYOUT,
+  PROFILE_CAMERA_DEFAULTS,
+  VALIDATOR_THRESHOLDS,
+  VALIDATOR_TOPICS,
+} from '../config/validatorConfig';
 import {
   computeRecommendedMinRadius,
   evaluateSwarmTelemetry,
   runPreFlightValidation,
 } from './analytics';
 import { telemetryBuffer } from './telemetryBuffer';
+import {
+  evaluateTopBarGateSummary,
+  resolveUnifiedPreFlightStatus,
+} from './validatorEngine';
+import { TOUR_TRACKS } from '../config/tourConfig';
+import type {
+  TourAutoPanel,
+  TourRuntimeState,
+  TourStepConfig,
+  TourTrackId,
+} from '../types/tour';
 import type {
   ArmedSafetyGuardState,
   CommandActionKey,
@@ -54,6 +75,18 @@ import type {
   WsServiceEntry,
   WsTopicEntry,
 } from '../types/swarm';
+import type {
+  MockValidatorScenario,
+  MotorClearanceStatus,
+  MotorPulseState,
+  MotorTestCommandPayload,
+  OverrideRecord,
+  PhysicalChecklistState,
+  PreFlightAckPayload,
+  PreFlightOverrideModalState,
+  PreFlightStatusSnapshot,
+  ValidatorWorkspaceTab,
+} from '../types/validator';
 
 function formatClockNow(): string {
   const d = new Date();
@@ -103,6 +136,50 @@ const CLOSED_SAFETY_GUARD: ArmedSafetyGuardState = {
   intent: null,
 };
 
+const INITIAL_TOUR_STATE: TourRuntimeState = {
+  active: false,
+  trackId: 'cockpit',
+  stepIndex: 0,
+  openedPanel: null,
+};
+
+function computeTourPanelPatch(
+  prevOpenedPanel: Exclude<TourAutoPanel, 'none'> | null,
+  nextStep: TourStepConfig | undefined
+): {
+  openedPanel: Exclude<TourAutoPanel, 'none'> | null;
+  preFlightOpen?: boolean;
+  configDrawerOpen?: boolean;
+} {
+  const patch: {
+    openedPanel: Exclude<TourAutoPanel, 'none'> | null;
+    preFlightOpen?: boolean;
+    configDrawerOpen?: boolean;
+  } = { openedPanel: null };
+
+  if (
+    prevOpenedPanel === 'preflight' &&
+    nextStep?.autoOpenPanel !== 'preflight'
+  ) {
+    patch.preFlightOpen = false;
+  }
+  if (prevOpenedPanel === 'config' && nextStep?.autoOpenPanel !== 'config') {
+    patch.configDrawerOpen = false;
+  }
+
+  if (nextStep?.autoOpenPanel === 'preflight') {
+    patch.preFlightOpen = true;
+    patch.configDrawerOpen = false;
+    patch.openedPanel = 'preflight';
+  } else if (nextStep?.autoOpenPanel === 'config') {
+    patch.configDrawerOpen = true;
+    patch.preFlightOpen = false;
+    patch.openedPanel = 'config';
+  }
+
+  return patch;
+}
+
 function describeTransitionTarget(
   intent: GuardedTransitionIntent,
   currentMode: SwarmTaskMode
@@ -150,6 +227,18 @@ export interface SwarmStoreState {
   drones: DroneLiveSnapshot[];
   kpis: SwarmKpiSummary;
   preFlightReport: PreFlightReport;
+  preflightSnapshot: PreFlightStatusSnapshot;
+  physicalChecks: PhysicalChecklistState;
+  motorClearances: Record<string, MotorClearanceStatus>;
+  pulsedMotors: Record<string, string[]>;
+  motorPulse: MotorPulseState | null;
+  configuredTagSizeM: number;
+  originTagSizeM: number;
+  bypassLocalization: boolean;
+  mockValidatorScenario: MockValidatorScenario;
+  overrideModal: PreFlightOverrideModalState;
+  overrideHistory: OverrideRecord[];
+  flightLaunchedWithOverride: boolean;
   topicStats: TopicRuntimeStats[];
   inspectorPaused: boolean;
 
@@ -166,9 +255,13 @@ export interface SwarmStoreState {
   postFlightSummary: PostFlightSummary | null;
 
   preFlightOpen: boolean;
+  preferredValidatorTab: ValidatorWorkspaceTab;
+  validatorTabSyncNonce: number;
+  liveGraphsModalOpen: boolean;
   configDrawerOpen: boolean;
   topicsDrawerOpen: boolean;
   postFlightModalOpen: boolean;
+  tour: TourRuntimeState;
 
   initializeRuntime: () => () => void;
   setSourceMode: (mode: DataSourceMode) => void;
@@ -197,6 +290,10 @@ export interface SwarmStoreState {
   applyParamsToMockSim: () => void;
 
   executeCommand: (action: CommandActionKey, droneIndex?: number) => Promise<void>;
+  armDrone: (droneNamespace: string) => Promise<void>;
+  landDrone: (droneNamespace: string) => Promise<void>;
+  calibrateDroneAcc: (droneNamespace: string) => Promise<void>;
+  alignDroneNosePlusX: (droneNamespace: string) => Promise<void>;
   killOrEvictDrone: (droneNamespace: string, reason?: string) => Promise<void>;
   cancelActiveFault: (droneNamespace?: string) => Promise<void>;
   dismissCommandBanner: () => void;
@@ -213,16 +310,50 @@ export interface SwarmStoreState {
   setInspectorPaused: (paused: boolean) => void;
 
   setPreFlightOpen: (open: boolean) => void;
+  openPreFlightToTab: (tab: ValidatorWorkspaceTab) => void;
+  openPreFlightToFirstFailure: () => void;
+  setLiveGraphsModalOpen: (open: boolean) => void;
   setConfigDrawerOpen: (open: boolean) => void;
   setTopicsDrawerOpen: (open: boolean) => void;
   setPostFlightModalOpen: (open: boolean) => void;
   getWavePhaseRad: () => number;
+
+  startTour: (trackId?: TourTrackId) => void;
+  stopTour: () => void;
+  jumpToTourStep: (index: number) => void;
+  nextTourStep: () => void;
+  prevTourStep: () => void;
+
+  setPhysicalChecks: (
+    patch: Partial<PhysicalChecklistState>,
+    confirmAll?: boolean
+  ) => Promise<void>;
+  setMotorClearance: (
+    droneIdOrAll: string | 'ALL',
+    status: 'PASS' | 'FAIL' | 'PENDING'
+  ) => Promise<void>;
+  setConfiguredTagSizeM: (
+    tagSizeM: number,
+    originSizeM?: number
+  ) => Promise<void>;
+  setBypassLocalization: (enabled: boolean) => Promise<void>;
+  dispatchMotorTest: (req: MotorTestCommandPayload) => Promise<void>;
+  stopAllMotors: () => Promise<void>;
+  resetPreFlightForNextFlight: (preservePhysical?: boolean) => Promise<void>;
+  setMockValidatorScenario: (scenario: MockValidatorScenario) => Promise<void>;
+  requestGuardedFlightAction: (action: 'arm' | 'takeoff') => Promise<void>;
+  cancelPreFlightOverride: () => void;
+  confirmPreFlightOverrideAndProceed: () => Promise<void>;
+  exportPreFlightCertificateJson: () => void;
 }
 
 const initialConfig = loadPersistedTopicConfig();
+const initialCamDef = PROFILE_CAMERA_DEFAULTS[initialConfig.profileId];
 const initialParams: FormationParams = {
   ...DEFAULT_FORMATION_PARAMS,
   numDrones: initialConfig.drones.length,
+  cameraHfovDeg: initialCamDef.hfovDeg,
+  cameraAspectRatio: initialCamDef.aspectRatio,
 };
 
 telemetryBuffer.resetAllForCleanSession(initialConfig.drones);
@@ -231,6 +362,9 @@ let runtimeAdapter: ConfigurableTopicAdapter | null = null;
 let runtimeWsClient: RosWebSocketClient | null = null;
 let runtimeMockSim: MockSwarmSimulator | null = null;
 let armedFlightAnchorMs: number | null = null;
+let validatorWarmupAnchorMs: number = performance.now();
+let localPulseStartedMs = 0;
+let localPulseTimer: number | null = null;
 let ingestSuspended = false;
 let sessionEpoch = 1;
 let transitionSeq = 0;
@@ -240,6 +374,7 @@ const alertLatch = {
   driftIds: new Set<string>(),
   proxPairs: new Set<string>(),
   locLostIds: new Set<string>(),
+  lowBatIds: new Set<string>(),
   seenSwarmEvents: new Set<string>(),
   lastAckCmdId: '',
   geofence: false,
@@ -250,6 +385,7 @@ function clearAlertLatches(): void {
   alertLatch.driftIds.clear();
   alertLatch.proxPairs.clear();
   alertLatch.locLostIds.clear();
+  alertLatch.lowBatIds.clear();
   alertLatch.seenSwarmEvents.clear();
   alertLatch.lastAckCmdId = '';
   alertLatch.geofence = false;
@@ -283,6 +419,9 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
   ): Promise<void> => {
     const startSnap = get();
     if (startSnap.transitionState.active) return;
+    if (startSnap.tour.active) {
+      get().stopTour();
+    }
 
     const prevSource = startSnap.sourceMode;
     const nextSource: DataSourceMode =
@@ -546,6 +685,9 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     if (intent.kind === 'switch_source' && intent.nextSource === cur.sourceMode) {
       return;
     }
+    if (cur.tour.active) {
+      get().stopTour();
+    }
 
     if (cur.sourceMode === 'live') {
       const armedDrones = cur.drones.filter((d) => d.armed === true);
@@ -583,11 +725,63 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     estopPublishable: false,
   });
 
+  const initialPhysChecks: PhysicalChecklistState = {
+    tags_mounted: false,
+    tag_size_verified: false,
+    tag_nose_orientation: false,
+    arena_clear: false,
+  };
+  const initialTagSizeM =
+    PROFILE_CAMERA_DEFAULTS[initialConfig.profileId].tagSizeM ??
+    VALIDATOR_THRESHOLDS.defaultDroneTagSizeM;
+
+  const initialPreflightSnapshot = resolveUnifiedPreFlightStatus({
+    sourceMode: 'live',
+    profileId: initialConfig.profileId,
+    activeMode: 'circle_wave',
+    params: initialParams,
+    drones: initialEval.drones,
+    wsConnected: false,
+    discoveredTopics: [],
+    videoHealth: null,
+    liveRosSnapshot: null,
+    liveRosAgeMs: Infinity,
+    physicalChecks: initialPhysChecks,
+    motorClearances: {},
+    motorPulse: null,
+    pulsedMotors: {},
+    topicConfig: initialConfig,
+    configuredTagSizeM: initialTagSizeM,
+    originTagSizeM: VALIDATOR_THRESHOLDS.defaultOriginTagSizeM,
+    mockScenario: 'all_pass',
+    warmupStartedMs: validatorWarmupAnchorMs,
+    nowMs: performance.now(),
+    overrideCount: 0,
+  });
+
+  const publishPreflightAckIfLive = async (payload: PreFlightAckPayload) => {
+    const cur = get();
+    if (cur.sourceMode !== 'live' || !runtimeWsClient?.isConnected()) return;
+    const ackTopic =
+      cur.topicConfig.validatorTopics?.preflightAck ||
+      VALIDATOR_TOPICS.preflightAck;
+    const canPub = cur.discoveredTopics.some(
+      (t) => t.name === ackTopic && t.publishable
+    );
+    if (!canPub) return;
+    await runtimeWsClient.dispatchRawPublish(
+      ackTopic,
+      'std_msgs/msg/String',
+      { data: JSON.stringify(payload) },
+      700
+    );
+  };
+
   return {
     sourceMode: 'live',
     activeMode: 'circle_wave',
     vizTab: '3d',
-    linePlane: 'YZ',
+    linePlane: initialParams.lineAxis === 'X' ? 'XZ' : 'YZ',
     fleetViewOverride: 'auto',
     overlays: {
       expectedPath: true,
@@ -621,6 +815,18 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     drones: initialEval.drones,
     kpis: initialEval.kpis,
     preFlightReport: initialPreFlight,
+    preflightSnapshot: initialPreflightSnapshot,
+    physicalChecks: initialPhysChecks,
+    motorClearances: {},
+    pulsedMotors: {},
+    motorPulse: null,
+    configuredTagSizeM: initialTagSizeM,
+    originTagSizeM: VALIDATOR_THRESHOLDS.defaultOriginTagSizeM,
+    bypassLocalization: false,
+    mockValidatorScenario: 'all_pass',
+    overrideModal: { open: false, pendingCommand: null },
+    overrideHistory: [],
+    flightLaunchedWithOverride: false,
     topicStats: [],
     inspectorPaused: false,
 
@@ -644,9 +850,13 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     postFlightSummary: null,
 
     preFlightOpen: false,
+    preferredValidatorTab: 'sensors',
+    validatorTabSyncNonce: 0,
+    liveGraphsModalOpen: false,
     configDrawerOpen: false,
     topicsDrawerOpen: false,
     postFlightModalOpen: false,
+    tour: INITIAL_TOUR_STATE,
 
     initializeRuntime: () => {
       const state = get();
@@ -674,6 +884,10 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           if (typeof snap.hover_frozen === 'boolean') {
             set({ hoverFrozen: snap.hover_frozen });
           }
+          if (snap.estop_active === true) {
+            telemetryBuffer.setAllArmed(false, performance.now());
+            set({ hoverFrozen: false });
+          }
           if (Array.isArray(snap.recent_events)) {
             for (const ev of snap.recent_events) {
               const dedupKey = `${ev.ts}_${ev.type}_${ev.drone_id ?? ''}_${ev.detail}`;
@@ -683,11 +897,14 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
                 ev.type === 'DRONE_KILLED' ||
                 ev.type === 'FAULT_DETECTED' ||
                 ev.type === 'EARLY_PROXIMITY_HOLD' ||
-                ev.type === 'CORRELATED_FAULT'
+                ev.type === 'CORRELATED_FAULT' ||
+                ev.type === 'REMOTE_ESTOP'
                   ? 'ALERTS'
                   : 'FSM';
               const sev: EventSeverity =
-                ev.type === 'DRONE_KILLED' || ev.type === 'CORRELATED_FAULT'
+                ev.type === 'DRONE_KILLED' ||
+                ev.type === 'CORRELATED_FAULT' ||
+                ev.type === 'REMOTE_ESTOP'
                   ? 'error'
                   : ev.type === 'FAULT_DETECTED' ||
                       ev.type === 'EARLY_PROXIMITY_HOLD'
@@ -864,7 +1081,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
               alertLatch.driftIds.delete(d.id);
             }
 
-            if (d.hasOdom && d.locLost) {
+            if (!cur.bypassLocalization && d.hasOdom && d.locLost) {
               if (!alertLatch.locLostIds.has(d.id)) {
                 alertLatch.locLostIds.add(d.id);
                 pushLog(
@@ -882,6 +1099,39 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
                 `Localization Restored (${d.namespace})`,
                 `Fresh odometry lock resumed (${(d.locHz ?? 0).toFixed(0)} Hz).`
               );
+            }
+
+            // Live mid-flight critical low-battery Safe Land alert!
+            const inFlight =
+              Boolean(d.armed) ||
+              (d.rcPwm?.aux4 ?? 0) >= 1400 ||
+              (d.hasOdom && (d.position?.z ?? 0) > 0.18);
+            const critBat =
+              d.batteryV !== null &&
+              d.batteryV <
+                (inFlight
+                  ? VALIDATOR_THRESHOLDS.batteryInFlightCriticalV
+                  : VALIDATOR_THRESHOLDS.batteryAdvisoryV);
+            if (critBat && d.batteryV !== null) {
+              if (!alertLatch.lowBatIds.has(d.id)) {
+                alertLatch.lowBatIds.add(d.id);
+                pushLog(
+                  'ALERTS',
+                  'error',
+                  inFlight
+                    ? `CRITICAL IN-FLIGHT BATTERY (${d.namespace}: ${d.batteryV.toFixed(2)} V)`
+                    : `Low Pre-Flight Battery (${d.namespace}: ${d.batteryV.toFixed(2)} V)`,
+                  inFlight
+                    ? `1S LiPo dropped below ${VALIDATOR_THRESHOLDS.batteryInFlightCriticalV.toFixed(2)} V under load — click SAFE LAND immediately!`
+                    : `Replace 1S LiPo pack before arming.`
+                );
+              }
+            } else if (
+              d.batteryV !== null &&
+              d.batteryV > VALIDATOR_THRESHOLDS.batteryInFlightNominalV &&
+              alertLatch.lowBatIds.has(d.id)
+            ) {
+              alertLatch.lowBatIds.delete(d.id);
             }
           }
 
@@ -948,8 +1198,75 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
             videoHealthy: Boolean(cur.videoHealth?.ok),
             drones,
             estopPublishable,
+            bypassLocalization: cur.bypassLocalization,
           }
         );
+
+        let updatedPulse = cur.motorPulse;
+        if (updatedPulse?.active && localPulseStartedMs > 0) {
+          const remMs = Math.max(
+            0,
+            Math.round(updatedPulse.duration_ms - (nowMs - localPulseStartedMs))
+          );
+          updatedPulse = remMs > 0 ? { ...updatedPulse, remaining_ms: remMs } : null;
+        }
+
+        const liveRosSnap = telemetryBuffer.preflightStatus;
+        const liveRosAgeMs =
+          telemetryBuffer.lastPreflightMs > 0
+            ? nowMs - telemetryBuffer.lastPreflightMs
+            : Infinity;
+
+        // Auto-clear motor clearance & pulsed badges if a grounded drone tilts beyond limit
+        let nextMotorClearances = cur.motorClearances;
+        let nextPulsedMotors = cur.pulsedMotors;
+        let motorStateChanged = false;
+        if (!cur.preflightSnapshot.latched) {
+          for (const d of drones) {
+            const tiltMag = Math.hypot(d.rollDeg ?? 0, d.pitchDeg ?? 0);
+            if (tiltMag > MOTOR_TEST_LIMITS.invalidateTiltDeg) {
+              if (
+                nextMotorClearances[d.namespace] === 'PASS' ||
+                (nextPulsedMotors[d.namespace]?.length ?? 0) > 0
+              ) {
+                if (!motorStateChanged) {
+                  nextMotorClearances = { ...nextMotorClearances };
+                  nextPulsedMotors = { ...nextPulsedMotors };
+                  motorStateChanged = true;
+                }
+                nextMotorClearances[d.namespace] = 'PENDING';
+                delete nextPulsedMotors[d.namespace];
+              }
+            }
+          }
+        }
+
+        const preflightSnapshot = resolveUnifiedPreFlightStatus({
+          sourceMode: cur.sourceMode,
+          profileId: cur.topicConfig.profileId,
+          activeMode: cur.activeMode,
+          params: cur.formationParams,
+          drones,
+          wsConnected: cur.wsConnected,
+          discoveredTopics: cur.discoveredTopics,
+          videoHealth: cur.videoHealth,
+          liveRosSnapshot: liveRosSnap,
+          liveRosAgeMs,
+          physicalChecks: cur.physicalChecks,
+          motorClearances: nextMotorClearances,
+          motorPulse: updatedPulse,
+          pulsedMotors: nextPulsedMotors,
+          topicConfig: cur.topicConfig,
+          configuredTagSizeM: cur.configuredTagSizeM,
+          originTagSizeM: cur.originTagSizeM,
+          mockScenario: cur.mockValidatorScenario,
+          warmupStartedMs: validatorWarmupAnchorMs,
+          nowMs,
+          overrideCount: cur.overrideHistory.length,
+          bypassLocalization: cur.bypassLocalization,
+        });
+
+        telemetryBuffer.pushContinuousSample(drones, kpis, nowMs);
 
         if (flightRecorder.isRecording()) {
           flightRecorder.sampleTick(
@@ -957,7 +1274,12 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
             latestSwarmSnap?.fsm_state ?? cur.fsmStage,
             drones,
             kpis,
-            latestSwarmSnap?.formation?.target_radius ?? null
+            latestSwarmSnap?.formation?.target_radius ?? null,
+            latestSwarmSnap?.formation?.target_line_length_m ?? null,
+            cur.flightLaunchedWithOverride,
+            latestSwarmSnap?.fsm_state ?? null,
+            preflightSnapshot.swarm_verdict,
+            nowMs
           );
         }
 
@@ -985,6 +1307,14 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           rawFsmText: telemetryBuffer.rawFsmState,
           swarmState: latestSwarmSnap,
           preFlightReport,
+          preflightSnapshot,
+          ...(motorStateChanged
+            ? {
+                motorClearances: nextMotorClearances,
+                pulsedMotors: nextPulsedMotors,
+              }
+            : {}),
+          motorPulse: updatedPulse,
           flightElapsedSec: nextFlightSec,
           recordingElapsedSec: flightRecorder.elapsedSec(),
           topicStats: cur.topicsDrawerOpen
@@ -1101,20 +1431,34 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       } else {
         telemetryBuffer.resetAllForCleanSession(nextConfig.drones);
       }
+      const isExplicitPreset = nextConfig.profileId !== 'custom';
+      const camDef = PROFILE_CAMERA_DEFAULTS[nextConfig.profileId];
       const nextParams: FormationParams = {
         ...get().formationParams,
         numDrones: nextConfig.drones.length,
+        ...(isExplicitPreset
+          ? {
+              cameraHfovDeg: camDef.hfovDeg,
+              cameraAspectRatio: camDef.aspectRatio,
+            }
+          : {}),
       };
       runtimeAdapter?.updateConfig(nextConfig);
       runtimeMockSim?.updateConfigAndParams(nextConfig, nextParams, true);
 
       if (!isMock) {
         runtimeWsClient?.start(nextConfig.wsUrl);
+        void publishPreflightAckIfLive({
+          action: 'SET_PROFILE',
+          profile_id: nextConfig.profileId,
+          num_drones: nextConfig.drones.length,
+        });
       }
 
       set({
         topicConfig: nextConfig,
         formationParams: nextParams,
+        ...(isExplicitPreset ? { configuredTagSizeM: camDef.tagSizeM } : {}),
         selectedCameraTopic: nextConfig.defaultCameraTopic,
       });
     },
@@ -1149,7 +1493,15 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
             );
           }
         }
-        return { formationParams: next };
+        return {
+          formationParams: next,
+          linePlane:
+            patch.lineAxis !== undefined
+              ? patch.lineAxis === 'X'
+                ? 'XZ'
+                : 'YZ'
+              : s.linePlane,
+        };
       }),
 
     applyParamsToMockSim: () => {
@@ -1194,6 +1546,9 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         droneIndex
       );
       const isEStop = action === 'estop';
+      if (isEStop && cur.tour.active) {
+        get().stopTour();
+      }
 
       if (cur.sourceMode === 'mock') {
         const res = runtimeMockSim?.executeMockCommand(action, droneIndex) ?? {
@@ -1226,6 +1581,65 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       }
 
       if (!runtimeWsClient) return;
+
+      // Hardware Pluto fan-out: if /swarm/arm is not subscribed or per-drone /d{id}_arm SetBool services exist
+      if (
+        cur.topicConfig.profileId === 'hardware_pluto' &&
+        (action === 'arm' || action === 'disarm')
+      ) {
+        const wantArm = action === 'arm';
+        const activeSlots = cur.topicConfig.drones.filter((_, idx) => {
+          const liveD = cur.drones[idx];
+          return !liveD || liveD.selfHealingStatus !== 'EVICTED';
+        });
+        const srvTargets = activeSlots
+          .map((s) => `/${s.namespace}_arm`)
+          .filter((srvName) =>
+            cur.discoveredServices.some(
+              (srv) => srv.name === srvName && srv.callable
+            )
+          );
+        if (srvTargets.length > 0) {
+          const results = await Promise.all(
+            srvTargets.map((srvName) =>
+              runtimeWsClient!.dispatchCommand(
+                {
+                  label: wantArm ? 'Hardware Arm' : 'Hardware Disarm',
+                  transport: 'service',
+                  targetTemplate: srvName,
+                  interfaceType: 'std_srvs/srv/SetBool',
+                  payload: { data: wantArm },
+                },
+                srvName,
+                1500
+              )
+            )
+          );
+          const allOk = results.every((r) => r.ok);
+          telemetryBuffer.setAllArmed(wantArm, performance.now());
+          if (!wantArm) {
+            set({ flightLaunchedWithOverride: false });
+          }
+          set({
+            commandBanner: {
+              id: `bnr_${Date.now()}`,
+              isEStop: false,
+              ok: allOk,
+              title: `${binding.label} Fan-Out — ${allOk ? 'ROS ACK' : 'PARTIAL'}`,
+              detail: `Dispatched SetBool(${wantArm}) across ${srvTargets.join(', ')}`,
+              timestampMs: Date.now(),
+            },
+          });
+          pushLog(
+            'COMMANDS',
+            allOk ? 'success' : 'warn',
+            `${binding.label} Per-Drone SetBool`,
+            `Called ${srvTargets.join(', ')} -> ok=${allOk}`
+          );
+          return;
+        }
+      }
+
       const nextFrozen =
         action === 'hover_freeze' ? !cur.hoverFrozen : cur.hoverFrozen;
       const effectiveBinding =
@@ -1244,6 +1658,8 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           set({ hoverFrozen: false });
         } else if (action === 'per_drone_disarm' && slot) {
           telemetryBuffer.updateArmed(slot.id, false, performance.now());
+        } else if (action === 'per_drone_arm' && slot) {
+          telemetryBuffer.updateArmed(slot.id, true, performance.now());
         } else if (action === 'arm') {
           telemetryBuffer.setAllArmed(true, performance.now());
           set({ hoverFrozen: false });
@@ -1291,8 +1707,121 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
 
     dismissCommandBanner: () => set({ commandBanner: null }),
 
+    armDrone: async (droneNamespace) => {
+      const idx = get().topicConfig.drones.findIndex(
+        (d) => d.namespace === droneNamespace
+      );
+      if (idx >= 0) {
+        await get().executeCommand('per_drone_arm', idx);
+      }
+    },
+
+    landDrone: async (droneNamespace) => {
+      const idx = get().topicConfig.drones.findIndex(
+        (d) => d.namespace === droneNamespace
+      );
+      if (idx >= 0) {
+        await get().executeCommand('per_drone_land', idx);
+      }
+    },
+
+    calibrateDroneAcc: async (droneNamespace) => {
+      const cur = get();
+      const idx = cur.topicConfig.drones.findIndex(
+        (d) => d.namespace === droneNamespace
+      );
+      const srvName = `/${idx >= 0 ? `d${idx + 1}` : droneNamespace}_calibrate_acc`;
+      if (cur.sourceMode === 'mock') {
+        set({
+          commandBanner: {
+            id: `bnr_${Date.now()}`,
+            isEStop: false,
+            ok: true,
+            title: `ACC Calibration (${droneNamespace}) — ACK (Mock)`,
+            detail: `MSP_ACC_CALIBRATION (205) simulated for ${droneNamespace}`,
+            timestampMs: Date.now(),
+          },
+        });
+        pushLog('COMMANDS', 'success', `Calibrate ACC (${droneNamespace})`, `Simulated ${srvName}`);
+        return;
+      }
+      if (!runtimeWsClient) return;
+      const res = await runtimeWsClient.dispatchCommand(
+        {
+          label: `Calibrate ACC (${droneNamespace})`,
+          transport: 'service',
+          targetTemplate: srvName,
+          interfaceType: 'std_srvs/srv/Trigger',
+          payload: {},
+        },
+        srvName,
+        2000
+      );
+      set({
+        commandBanner: {
+          id: `bnr_${Date.now()}`,
+          isEStop: false,
+          ok: res.ok,
+          title: `Calibrate ACC (${droneNamespace}) — ${res.ok ? 'ROS ACK' : 'REFUSED'}`,
+          detail: res.message,
+          timestampMs: Date.now(),
+        },
+      });
+      pushLog('COMMANDS', res.ok ? 'success' : 'warn', `Calibrate ACC (${droneNamespace})`, res.message);
+    },
+
+    alignDroneNosePlusX: async (droneNamespace) => {
+      const cur = get();
+      const idx = cur.topicConfig.drones.findIndex(
+        (d) => d.namespace === droneNamespace
+      );
+      const topic = `/${idx >= 0 ? `d${idx + 1}` : droneNamespace}_align_nose`;
+      if (cur.sourceMode === 'mock' || !runtimeWsClient) {
+        set({
+          commandBanner: {
+            id: `bnr_${Date.now()}`,
+            isEStop: false,
+            ok: true,
+            title: `Align Nose +X (${droneNamespace}) — ACK`,
+            detail: `Calibrated marker_nose_deg along floor +X (${topic})`,
+            timestampMs: Date.now(),
+          },
+        });
+        pushLog('COMMANDS', 'success', `Align Nose +X (${droneNamespace})`, `Published align_plus_x -> ${topic}`);
+        return;
+      }
+      const res = await runtimeWsClient.dispatchRawPublish(
+        topic,
+        'std_msgs/msg/String',
+        { data: JSON.stringify({ mode: 'align_plus_x' }) },
+        900
+      );
+      set({
+        commandBanner: {
+          id: `bnr_${Date.now()}`,
+          isEStop: false,
+          ok: res.ok,
+          title: `Align Nose +X (${droneNamespace}) — ${res.ok ? 'ROS ACK' : 'FAILED'}`,
+          detail: res.message,
+          timestampMs: Date.now(),
+        },
+      });
+      pushLog('COMMANDS', res.ok ? 'success' : 'warn', `Align Nose +X (${droneNamespace})`, res.message);
+    },
+
     killOrEvictDrone: async (droneNamespace, reason = 'manual_disarm') => {
       const cur = get();
+      const idx = cur.topicConfig.drones.findIndex(
+        (d) => d.namespace === droneNamespace
+      );
+      // On physical Pluto hardware, always send direct /dN_arm SetBool(false) to trajectory_controller
+      if (
+        cur.sourceMode === 'live' &&
+        cur.topicConfig.profileId === 'hardware_pluto' &&
+        idx >= 0
+      ) {
+        await get().executeCommand('per_drone_disarm', idx);
+      }
       const cmdTopic = cur.topicConfig.swarmCommandTopic || '/swarm/command';
       const cmdPayload = {
         cmd_id: `gcs_${Date.now()}`,
@@ -1491,6 +2020,25 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     setInspectorPaused: (paused) => set({ inspectorPaused: paused }),
 
     setPreFlightOpen: (open) => set({ preFlightOpen: open }),
+    openPreFlightToTab: (tab) =>
+      set((s) => ({
+        preFlightOpen: true,
+        preferredValidatorTab: tab,
+        validatorTabSyncNonce: s.validatorTabSyncNonce + 1,
+      })),
+    openPreFlightToFirstFailure: () => {
+      const cur = get();
+      const summary = evaluateTopBarGateSummary(
+        cur.preflightSnapshot,
+        cur.topicConfig.profileId
+      );
+      set((s) => ({
+        preFlightOpen: true,
+        preferredValidatorTab: summary.firstFailingTab,
+        validatorTabSyncNonce: s.validatorTabSyncNonce + 1,
+      }));
+    },
+    setLiveGraphsModalOpen: (open) => set({ liveGraphsModalOpen: open }),
     setConfigDrawerOpen: (open) => set({ configDrawerOpen: open }),
     setTopicsDrawerOpen: (open) =>
       set({
@@ -1501,7 +2049,484 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       }),
     setPostFlightModalOpen: (open) => set({ postFlightModalOpen: open }),
 
+    startTour: (trackId = 'cockpit') => {
+      const cur = get();
+      if (
+        cur.sourceMode !== 'mock' ||
+        cur.transitionState.active ||
+        cur.safetyGuard.open ||
+        cur.overrideModal.open
+      ) {
+        return;
+      }
+      const track = TOUR_TRACKS[trackId];
+      if (!track || track.steps.length === 0) return;
+
+      const { openedPanel, ...panelPatch } = computeTourPanelPatch(
+        cur.tour.openedPanel,
+        track.steps[0]
+      );
+      set({
+        preFlightOpen: false,
+        configDrawerOpen: false,
+        ...panelPatch,
+        topicsDrawerOpen: false,
+        postFlightModalOpen: false,
+        liveGraphsModalOpen: false,
+        tour: {
+          active: true,
+          trackId,
+          stepIndex: 0,
+          openedPanel,
+        },
+      });
+    },
+
+    stopTour: () => {
+      const cur = get();
+      if (!cur.tour.active) return;
+      const closePatch: Partial<SwarmStoreState> = {};
+      if (cur.tour.openedPanel === 'preflight') {
+        closePatch.preFlightOpen = false;
+      } else if (cur.tour.openedPanel === 'config') {
+        closePatch.configDrawerOpen = false;
+      }
+      set({
+        ...closePatch,
+        tour: INITIAL_TOUR_STATE,
+      });
+    },
+
+    jumpToTourStep: (index) => {
+      const cur = get();
+      if (!cur.tour.active) return;
+      const track = TOUR_TRACKS[cur.tour.trackId];
+      if (!track || track.steps.length === 0) {
+        get().stopTour();
+        return;
+      }
+      const clamped = Math.max(
+        0,
+        Math.min(track.steps.length - 1, Math.floor(index))
+      );
+      const nextStep = track.steps[clamped];
+      const { openedPanel, ...panelPatch } = computeTourPanelPatch(
+        cur.tour.openedPanel,
+        nextStep
+      );
+      set({
+        ...panelPatch,
+        tour: {
+          ...cur.tour,
+          stepIndex: clamped,
+          openedPanel,
+        },
+      });
+    },
+
+    nextTourStep: () => {
+      const cur = get();
+      if (!cur.tour.active) return;
+      const track = TOUR_TRACKS[cur.tour.trackId];
+      if (!track || cur.tour.stepIndex >= track.steps.length - 1) {
+        get().stopTour();
+        return;
+      }
+      get().jumpToTourStep(cur.tour.stepIndex + 1);
+    },
+
+    prevTourStep: () => {
+      const cur = get();
+      if (!cur.tour.active || cur.tour.stepIndex <= 0) return;
+      get().jumpToTourStep(cur.tour.stepIndex - 1);
+    },
+
     getWavePhaseRad: () =>
       get().sourceMode === 'mock' ? (runtimeMockSim?.getWavePhaseRad() ?? 0) : 0,
+
+    setPhysicalChecks: async (patch, confirmAll = false) => {
+      const next: PhysicalChecklistState = confirmAll
+        ? {
+            tags_mounted: true,
+            tag_size_verified: true,
+            tag_nose_orientation: true,
+            arena_clear: true,
+          }
+        : { ...get().physicalChecks, ...patch };
+      set({ physicalChecks: next });
+      await publishPreflightAckIfLive({
+        action: 'SET_PHYSICAL_CHECKS',
+        checks: next,
+        confirm_all: confirmAll,
+      });
+    },
+
+    setMotorClearance: async (droneIdOrAll, status) => {
+      const cur = get();
+      const next = { ...cur.motorClearances };
+      if (droneIdOrAll === 'ALL') {
+        for (const d of cur.topicConfig.drones) {
+          next[d.namespace] = status;
+        }
+      } else {
+        next[droneIdOrAll] = status;
+      }
+      set({ motorClearances: next });
+      await publishPreflightAckIfLive({
+        action: 'SET_MOTOR_CLEARANCE',
+        all_drones: droneIdOrAll === 'ALL',
+        drone_id: droneIdOrAll === 'ALL' ? undefined : droneIdOrAll,
+        status,
+      });
+    },
+
+    setConfiguredTagSizeM: async (tagSizeM, originSizeM) => {
+      const clamped = Math.max(0.015, Math.min(0.5, tagSizeM));
+      const origClamped =
+        originSizeM !== undefined
+          ? Math.max(0.015, Math.min(0.5, originSizeM))
+          : get().originTagSizeM;
+      set({ configuredTagSizeM: clamped, originTagSizeM: origClamped });
+      await publishPreflightAckIfLive({
+        action: 'SET_TAG_SIZE',
+        drone_tag_size_m: clamped,
+        origin_tag_size_m: origClamped,
+      });
+    },
+
+    setBypassLocalization: async (enabled) => {
+      const next = Boolean(enabled);
+      set({ bypassLocalization: next });
+      const cur = get();
+      if (cur.sourceMode === 'live' && runtimeWsClient?.isConnected()) {
+        const canBypassTopic = cur.discoveredTopics.some(
+          (t) => t.name === '/swarm/bypass_localization' && t.publishable
+        );
+        if (canBypassTopic) {
+          await runtimeWsClient.dispatchRawPublish(
+            '/swarm/bypass_localization',
+            'std_msgs/msg/Bool',
+            { data: next },
+            700
+          );
+        }
+      }
+      await publishPreflightAckIfLive({
+        action: 'SET_BYPASS_LOCALIZATION',
+        enabled: next,
+      });
+      pushLog(
+        'COMMANDS',
+        next ? 'warn' : 'info',
+        next
+          ? 'Bypass Localization ENABLED (No-Cam Arm)'
+          : 'Bypass Localization DISABLED (Full Odom Mode)',
+        next
+          ? 'Localization matrix errors masked and trajectory_controller unlocked for in-place arming (IMU still required).'
+          : 'Restored overhead camera & odometry pre-flight requirements.'
+      );
+    },
+
+    dispatchMotorTest: async (req) => {
+      const cur = get();
+      if (req.scope === 'stop_all' || req.action === 'STOP_ALL' || req.stop) {
+        await get().stopAllMotors();
+        return;
+      }
+      const anyArmed = cur.drones.some(
+        (d) => d.armed === true && cur.sourceMode === 'live'
+      );
+      if (anyArmed) {
+        pushLog(
+          'ALERTS',
+          'error',
+          'Motor Spin Rejected (ARMED)',
+          'Bench motor spin test is strictly locked while any drone is ARMED.'
+        );
+        return;
+      }
+
+      const safePwm = Math.max(
+        MOTOR_TEST_LIMITS.minSpinPwm,
+        Math.min(
+          MOTOR_TEST_LIMITS.hardBackendCeilingPwm,
+          Math.round(req.pwm ?? MOTOR_TEST_LIMITS.defaultPwm)
+        )
+      );
+      const safeDur = Math.max(
+        MOTOR_TEST_LIMITS.minDurationMs,
+        Math.min(
+          MOTOR_TEST_LIMITS.maxDurationMs,
+          Math.round(req.duration_ms ?? MOTOR_TEST_LIMITS.defaultDurationMs)
+        )
+      );
+      const activeIds = cur.drones
+        .filter((d) => d.selfHealingStatus !== 'EVICTED')
+        .map((d) => d.namespace);
+      const fallbackNs = cur.topicConfig.drones[0]?.namespace ?? '';
+      const targetDrones =
+        req.scope === 'swarm'
+          ? activeIds
+          : [req.drone_id ?? activeIds[0] ?? fallbackNs].filter(Boolean);
+      if (targetDrones.length === 0) return;
+
+      const layoutMotorIds = (
+        cur.preflightSnapshot.motor_layout ?? PRIMUS_V5_MOTOR_LAYOUT
+      ).map((m) => m.id);
+      const targetMotors =
+        req.scope === 'motor'
+          ? [req.motor_id ?? layoutMotorIds[0] ?? 'M5']
+          : req.motors && req.motors.length > 0
+            ? req.motors
+            : [...layoutMotorIds];
+
+      if (localPulseTimer !== null) {
+        window.clearTimeout(localPulseTimer);
+        localPulseTimer = null;
+      }
+      localPulseStartedMs = performance.now();
+      const totalUiMs =
+        req.scope === 'swarm' && (req.mode ?? 'sequential') === 'sequential'
+          ? safeDur * targetDrones.length + 200 * Math.max(0, targetDrones.length - 1)
+          : safeDur;
+
+      const nextPulsed: Record<string, string[]> = { ...cur.pulsedMotors };
+      for (const ns of targetDrones) {
+        const existing = new Set(nextPulsed[ns] ?? []);
+        for (const mId of targetMotors) existing.add(mId);
+        nextPulsed[ns] = Array.from(existing);
+      }
+
+      set({
+        pulsedMotors: nextPulsed,
+        motorPulse: {
+          active: true,
+          scope: req.scope,
+          mode: req.mode ?? 'sequential',
+          drones: targetDrones,
+          motors: targetMotors,
+          pwm: safePwm,
+          duration_ms: totalUiMs,
+          remaining_ms: totalUiMs,
+        },
+      });
+      localPulseTimer = window.setTimeout(() => {
+        set({ motorPulse: null });
+        localPulseTimer = null;
+      }, totalUiMs + 60);
+
+      const motorTestTopic =
+        cur.topicConfig.validatorTopics?.motorTest || VALIDATOR_TOPICS.motorTest;
+      if (cur.sourceMode === 'live' && runtimeWsClient?.isConnected()) {
+        const canMotorTopic = cur.discoveredTopics.some(
+          (t) => t.name === motorTestTopic && t.publishable
+        );
+        if (canMotorTopic) {
+          await runtimeWsClient.dispatchRawPublish(
+            motorTestTopic,
+            'std_msgs/msg/String',
+            {
+              data: JSON.stringify({
+                ...req,
+                pwm: safePwm,
+                duration_ms: safeDur,
+              }),
+            },
+            700
+          );
+        }
+      }
+
+      pushLog(
+        'COMMANDS',
+        'info',
+        `Motor Test (${req.scope.toUpperCase()})`,
+        `Spinning ${targetMotors.join(',')} on ${targetDrones.join(',')} @ ${safePwm} us (${safeDur} ms).`
+      );
+    },
+
+    stopAllMotors: async () => {
+      if (localPulseTimer !== null) {
+        window.clearTimeout(localPulseTimer);
+        localPulseTimer = null;
+      }
+      set({ motorPulse: null });
+      const cur = get();
+      const motorTestTopic =
+        cur.topicConfig.validatorTopics?.motorTest || VALIDATOR_TOPICS.motorTest;
+      if (cur.sourceMode === 'live' && runtimeWsClient?.isConnected()) {
+        const canMotorTopic = cur.discoveredTopics.some(
+          (t) => t.name === motorTestTopic && t.publishable
+        );
+        if (canMotorTopic) {
+          await runtimeWsClient.dispatchRawPublish(
+            motorTestTopic,
+            'std_msgs/msg/String',
+            {
+              data: JSON.stringify({
+                scope: 'stop_all',
+                action: 'STOP_ALL',
+                stop: true,
+                pwm: MOTOR_TEST_LIMITS.idlePwm,
+              }),
+            },
+            700
+          );
+        }
+      }
+      pushLog(
+        'COMMANDS',
+        'warn',
+        'STOP ALL MOTORS Dispatched',
+        `Zeroed all 8 MSP motor slots (${MOTOR_TEST_LIMITS.idlePwm} us) across fleet.`
+      );
+    },
+
+    resetPreFlightForNextFlight: async (preservePhysical = false) => {
+      validatorWarmupAnchorMs = performance.now();
+      const resetPhys: PhysicalChecklistState = preservePhysical
+        ? get().physicalChecks
+        : {
+            tags_mounted: false,
+            tag_size_verified: false,
+            tag_nose_orientation: false,
+            arena_clear: false,
+          };
+      set({
+        physicalChecks: resetPhys,
+        motorClearances: {},
+        pulsedMotors: {},
+        motorPulse: null,
+        flightLaunchedWithOverride: false,
+      });
+      await publishPreflightAckIfLive({
+        action: 'RESET_FLIGHT',
+        preserve_physical: preservePhysical,
+      });
+      pushLog(
+        'FSM',
+        'info',
+        'Pre-Flight Reset for Next Flight',
+        'Unlatched ground checks, cleared motor clearances, and restarted 2.5 s sensor warmup.'
+      );
+    },
+
+    setMockValidatorScenario: async (scenario) => {
+      if (scenario === 'warmup') {
+        validatorWarmupAnchorMs = performance.now();
+      } else {
+        validatorWarmupAnchorMs = performance.now() - 4000;
+      }
+      set({
+        mockValidatorScenario: scenario,
+        ...(scenario === 'all_pass'
+          ? {
+              physicalChecks: {
+                tags_mounted: true,
+                tag_size_verified: true,
+                tag_nose_orientation: true,
+                arena_clear: true,
+              },
+            }
+          : {}),
+      });
+      await publishPreflightAckIfLive({
+        action: 'SET_MOCK_SCENARIO',
+        scenario,
+      });
+      pushLog(
+        'FSM',
+        'info',
+        `Validator Scenario -> ${scenario}`,
+        `Switched Pre-Flight test scenario to '${scenario}'.`
+      );
+    },
+
+    requestGuardedFlightAction: async (action) => {
+      const cur = get();
+      const snap = cur.preflightSnapshot;
+      const summary = evaluateTopBarGateSummary(snap, cur.topicConfig.profileId);
+      if (summary.tone === 'GREEN') {
+        set({ flightLaunchedWithOverride: false });
+        await get().executeCommand(action);
+        return;
+      }
+      set({
+        overrideModal: {
+          open: true,
+          pendingCommand: action,
+        },
+      });
+    },
+
+    cancelPreFlightOverride: () =>
+      set({ overrideModal: { open: false, pendingCommand: null } }),
+
+    confirmPreFlightOverrideAndProceed: async () => {
+      const cur = get();
+      const pending = cur.overrideModal.pendingCommand;
+      if (!pending) {
+        set({ overrideModal: { open: false, pendingCommand: null } });
+        return;
+      }
+      const snap = cur.preflightSnapshot;
+      const rec: OverrideRecord = {
+        id: `ovr_${Date.now()}`,
+        timestampIso: new Date().toISOString(),
+        command: pending,
+        verdictAtOverride: snap.swarm_verdict,
+        warningCount: snap.warnings.length,
+        warnings: [...snap.warnings],
+      };
+      set((s) => ({
+        overrideModal: { open: false, pendingCommand: null },
+        overrideHistory: [rec, ...s.overrideHistory],
+        flightLaunchedWithOverride: true,
+      }));
+
+      const summaryReasons = snap.warnings
+        .slice(0, 4)
+        .map((w) => `[${w.status}] ${w.scope}.${w.check_id}: ${w.reason}`)
+        .join(' | ');
+      pushLog(
+        'ALERTS',
+        'warn',
+        `PREFLIGHT_OVERRIDE (${pending.toUpperCase()} — ${snap.swarm_verdict})`,
+        `Operator acknowledged ${snap.warnings.length} active warning(s) and proceeded: ${summaryReasons}`
+      );
+
+      await publishPreflightAckIfLive({
+        action: 'RECORD_OVERRIDE',
+        command: pending,
+        warnings: snap.warnings,
+        acknowledged: true,
+      });
+
+      await get().executeCommand(pending);
+    },
+
+    exportPreFlightCertificateJson: () => {
+      const cur = get();
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const cert = {
+        certificate_type: 'SWARM_PREFLIGHT_READINESS_CERTIFICATE',
+        generated_at_iso: new Date().toISOString(),
+        source_mode: cur.sourceMode,
+        snapshot: cur.preflightSnapshot,
+        formation_params: cur.formationParams,
+        override_audit_log: cur.overrideHistory,
+      };
+      triggerBrowserDownload(
+        `preflight_certificate_${cur.activeMode}_${stamp}.json`,
+        JSON.stringify(cert, null, 2),
+        'application/json;charset=utf-8;'
+      );
+      pushLog(
+        'COMMANDS',
+        'success',
+        'Exported Pre-Flight Certificate',
+        `Downloaded JSON certificate (verdict=${cur.preflightSnapshot.swarm_verdict}).`
+      );
+    },
   };
 });

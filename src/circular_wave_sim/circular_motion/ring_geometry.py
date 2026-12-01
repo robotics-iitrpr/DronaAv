@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Pure-Python ring geometry, minimum-displacement slot assignment, and kinematics.
+"""Pure-Python ring & line geometry, non-crossing slot assignment, and kinematics.
 
 Strictly ROS-independent (zero rclpy imports) and Python 3.10 syntax-compatible
-so every geometric and analytical feedforward invariant can be unit-tested offline.
+so every geometric, contraction, safe-landing, and analytical feedforward invariant
+across BOTH Task 1 (Line Wave) and Task 2 (Circular Wave) can be unit-tested offline.
 """
 
+import itertools
 import math
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 
 def compute_target_radius(
@@ -557,5 +559,483 @@ def eval_safe_land_z_vz(
     s, ds_dt = quintic_profile(tau, dur)
     dz = zt_f - z0_f
     return z0_f + dz * s, dz * ds_dt
+
+
+# ======================================================================
+# Task 1 — Line Wave Geometry, Collision-Free Slot Assignment & Splines
+# ======================================================================
+
+
+def compute_line_spacing(
+    requested_spacing: float = 0.70,
+    d_safe: float = 0.40,
+) -> float:
+    """Compute safe adjacent inter-drone spacing d for Task 1 Line Wave.
+
+    Defaults to 0.70 m (10 ft ceiling camera FOV-safe for N=4: 3*0.70 = 2.10 m
+    span at z_base=1.30 m, amplitude=0.25 m) and clamps >= max(0.46, 1.15*d_safe).
+    """
+    min_safe = max(0.46, 1.15 * max(0.05, float(d_safe)))
+    req = float(requested_spacing)
+    if req <= 0.0:
+        req = 0.70
+    return max(min_safe, req)
+
+
+def compute_line_unit_vectors(
+    line_axis_deg: float = 0.0,
+) -> Tuple[Tuple[float, float], Tuple[float, float]]:
+    """Return unit axis u_line=(cos, sin) and left normal n_line=(-sin, cos)."""
+    rad = math.radians(float(line_axis_deg))
+    cos_a = math.cos(rad)
+    sin_a = math.sin(rad)
+    return (cos_a, sin_a), (-sin_a, cos_a)
+
+
+def compute_target_line_length(
+    n_active: int,
+    line_spacing: float = 0.70,
+    d_safe: float = 0.40,
+) -> float:
+    """Compute total line length L(N) = (N - 1) * d (0.0 when N <= 1)."""
+    if int(n_active) <= 1:
+        return 0.0
+    d_eff = compute_line_spacing(line_spacing, d_safe)
+    return float(int(n_active) - 1) * d_eff
+
+
+def compute_line_slot_offsets(
+    n_active: int,
+    line_spacing: float = 0.70,
+    d_safe: float = 0.40,
+) -> List[float]:
+    """Compute centered signed offsets s_k along u_line for k = 0 .. N-1.
+
+    Examples:
+      - N == 4: [-1.5d, -0.5d, +0.5d, +1.5d]
+      - N == 3: [-1.0d,  0.0,  +1.0d]
+      - N == 2: [-0.5d, +0.5d]
+      - N == 1: [0.0]
+    """
+    n = int(n_active)
+    if n <= 0:
+        return []
+    if n == 1:
+        return [0.0]
+    d_eff = compute_line_spacing(line_spacing, d_safe)
+    mid = 0.5 * float(n - 1)
+    return [(float(k) - mid) * d_eff for k in range(n)]
+
+
+def compute_max_camera_fov_line_half_span(
+    ceiling_height: float = 3.05,
+    z_base: float = 1.30,
+    amplitude: float = 0.25,
+    camera_hfov_deg: float = 80.0,
+    margin: float = 0.20,
+) -> float:
+    """Compute maximum visible half-line span at wave crest inside 10 ft camera FOV."""
+    return compute_max_camera_fov_radius(
+        ceiling_height=ceiling_height,
+        z_base=z_base,
+        amplitude=amplitude,
+        camera_hfov_deg=camera_hfov_deg,
+        margin=margin,
+    )
+
+
+def check_line_camera_fov(
+    n_active: int,
+    line_spacing: float = 0.70,
+    ceiling_height: float = 3.05,
+    z_base: float = 1.30,
+    amplitude: float = 0.25,
+    camera_hfov_deg: float = 80.0,
+    margin: float = 0.20,
+    d_safe: float = 0.40,
+) -> Tuple[bool, float, float]:
+    """Verify L(N)/2 <= (ceiling_height - (z_base + |A|))*tan(hfov/2) - margin.
+
+    Returns:
+      (fits_single_camera, half_line_length_m, max_half_span_m)
+    """
+    half_len = 0.5 * compute_target_line_length(n_active, line_spacing, d_safe)
+    max_half = compute_max_camera_fov_line_half_span(
+        ceiling_height=ceiling_height,
+        z_base=z_base,
+        amplitude=amplitude,
+        camera_hfov_deg=camera_hfov_deg,
+        margin=margin,
+    )
+    return (half_len <= max_half + 1e-9), half_len, max_half
+
+
+def _solve_hungarian_min_cost(cost_matrix: List[List[float]]) -> List[int]:
+    """Exact O(N^3) Kuhn-Munkres assignment returning column index for each row."""
+    n = len(cost_matrix)
+    if n == 0:
+        return []
+    u = [0.0] * (n + 1)
+    v = [0.0] * (n + 1)
+    p = [0] * (n + 1)
+    way = [0] * (n + 1)
+
+    for i in range(1, n + 1):
+        p[0] = i
+        j0 = 0
+        minv = [float('inf')] * (n + 1)
+        used = [False] * (n + 1)
+        while True:
+            used[j0] = True
+            i0 = p[j0]
+            delta = float('inf')
+            j1 = 0
+            row_i0 = cost_matrix[i0 - 1]
+            for j in range(1, n + 1):
+                if not used[j]:
+                    cur = row_i0[j - 1] - u[i0] - v[j]
+                    if cur < minv[j]:
+                        minv[j] = cur
+                        way[j] = j0
+                    if minv[j] < delta:
+                        delta = minv[j]
+                        j1 = j
+            for j in range(n + 1):
+                if used[j]:
+                    u[p[j]] += delta
+                    v[j] -= delta
+                else:
+                    minv[j] -= delta
+            j0 = j1
+            if p[j0] == 0:
+                break
+        while True:
+            j1 = way[j0]
+            p[j0] = p[j1]
+            j0 = j1
+            if j0 == 0:
+                break
+
+    perm = [0] * n
+    for j in range(1, n + 1):
+        if p[j] > 0:
+            perm[p[j] - 1] = j - 1
+    return perm
+
+
+def _pair_min_linear_separation_2d(
+    p_a: Tuple[float, float],
+    q_a: Tuple[float, float],
+    p_b: Tuple[float, float],
+    q_b: Tuple[float, float],
+) -> float:
+    """Exact minimum 2D distance over s in [0, 1] for synchronized affine motion."""
+    ax = float(p_a[0]) - float(p_b[0])
+    ay = float(p_a[1]) - float(p_b[1])
+    bx = (float(q_a[0]) - float(q_b[0])) - ax
+    by = (float(q_a[1]) - float(q_b[1])) - ay
+    b_norm_sq = bx * bx + by * by
+    if b_norm_sq <= 1e-12:
+        return math.hypot(ax, ay)
+    s_star = max(0.0, min(1.0, -(ax * bx + ay * by) / b_norm_sq))
+    return math.hypot(ax + s_star * bx, ay + s_star * by)
+
+
+def _segments_cross_2d(
+    p1: Tuple[float, float],
+    q1: Tuple[float, float],
+    p2: Tuple[float, float],
+    q2: Tuple[float, float],
+    eps: float = 1e-9,
+) -> bool:
+    """Return True if 2D segments p1->q1 and p2->q2 intersect or overlap."""
+    def _orient(
+        a: Tuple[float, float], b: Tuple[float, float], c: Tuple[float, float]
+    ) -> float:
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    def _on_seg(
+        a: Tuple[float, float], b: Tuple[float, float], c: Tuple[float, float]
+    ) -> bool:
+        return (
+            min(a[0], b[0]) - eps <= c[0] <= max(a[0], b[0]) + eps
+            and min(a[1], b[1]) - eps <= c[1] <= max(a[1], b[1]) + eps
+        )
+
+    o1 = _orient(p1, q1, p2)
+    o2 = _orient(p1, q1, q2)
+    o3 = _orient(p2, q2, p1)
+    o4 = _orient(p2, q2, q1)
+
+    if ((o1 > eps and o2 < -eps) or (o1 < -eps and o2 > eps)) and (
+        (o3 > eps and o4 < -eps) or (o3 < -eps and o4 > eps)
+    ):
+        return True
+    if abs(o1) <= eps and _on_seg(p1, q1, p2):
+        return True
+    if abs(o2) <= eps and _on_seg(p1, q1, q2):
+        return True
+    if abs(o3) <= eps and _on_seg(p2, q2, p1):
+        return True
+    if abs(o4) <= eps and _on_seg(p2, q2, q1):
+        return True
+    return False
+
+
+def solve_initial_line_assignment(
+    current_xy: Dict[str, Tuple[float, float]],
+    cx: float = 0.0,
+    cy: float = 0.0,
+    line_spacing: float = 0.70,
+    line_axis_deg: float = 0.0,
+    d_safe: float = 0.40,
+) -> Tuple[
+    List[str],
+    Dict[str, Tuple[float, float]],
+    Dict[str, float],
+    Dict[str, float],
+]:
+    """Assign arbitrary 2D spawn positions (square, circle, scattered) to line slots.
+
+    Guarantees minimum total squared 2D Euclidean distance with zero path crossings
+    and deterministic tie-breaking (exact permutation search for N <= 8, Hungarian
+    O(N^3) for N > 8).
+
+    Returns:
+      (ordered_ids_k0_to_kN, target_xy_by_id, slot_offset_by_id, wave_phase_by_id)
+    """
+    n = len(current_xy)
+    if n == 0:
+        return [], {}, {}, {}
+
+    (u_x, u_y), (n_x, n_y) = compute_line_unit_vectors(line_axis_deg)
+    offsets = compute_line_slot_offsets(n, line_spacing, d_safe)
+    targets: List[Tuple[float, float]] = [
+        (float(cx) + s_k * u_x, float(cy) + s_k * u_y) for s_k in offsets
+    ]
+
+    if n == 1:
+        only_id = next(iter(current_xy.keys()))
+        return (
+            [only_id],
+            {only_id: targets[0]},
+            {only_id: 0.0},
+            {only_id: 0.0},
+        )
+
+    # Sort input drones deterministically by (proj_u, proj_n, drone_id)
+    sorted_drones: List[str] = sorted(
+        current_xy.keys(),
+        key=lambda ns: (
+            round((float(current_xy[ns][0]) - float(cx)) * u_x + (float(current_xy[ns][1]) - float(cy)) * u_y, 9),
+            round((float(current_xy[ns][0]) - float(cx)) * n_x + (float(current_xy[ns][1]) - float(cy)) * n_y, 9),
+            ns,
+        ),
+    )
+    starts: List[Tuple[float, float]] = [
+        (float(current_xy[ns][0]), float(current_xy[ns][1]))
+        for ns in sorted_drones
+    ]
+
+    if n <= 8:
+        # Exact permutation search: perm[slot_k] = drone_idx_in_sorted_drones
+        best_key: Optional[Tuple[int, float, float, Tuple[int, ...]]] = None
+        best_slot_to_drone: Tuple[int, ...] = tuple(range(n))
+
+        for perm in itertools.permutations(range(n)):
+            sq_cost = 0.0
+            for slot_k, d_idx in enumerate(perm):
+                dx = starts[d_idx][0] - targets[slot_k][0]
+                dy = starts[d_idx][1] - targets[slot_k][1]
+                sq_cost += dx * dx + dy * dy
+
+            crossings = 0
+            min_clear = float('inf')
+            for a_k in range(n):
+                pa = starts[perm[a_k]]
+                qa = targets[a_k]
+                for b_k in range(a_k + 1, n):
+                    pb = starts[perm[b_k]]
+                    qb = targets[b_k]
+                    if _segments_cross_2d(pa, qa, pb, qb):
+                        crossings += 1
+                    d_ab = _pair_min_linear_separation_2d(pa, qa, pb, qb)
+                    if d_ab < min_clear:
+                        min_clear = d_ab
+
+            # Quantize squared distance to 1e-7 so symmetric 2x2 square ties
+            # prefer strictly wider path clearance and deterministic order.
+            cand_key = (
+                crossings,
+                round(sq_cost, 7),
+                -round(min_clear, 7),
+                perm,
+            )
+            if best_key is None or cand_key < best_key:
+                best_key = cand_key
+                best_slot_to_drone = perm
+
+        ordered_ids = [sorted_drones[d_idx] for d_idx in best_slot_to_drone]
+    else:
+        cost_matrix: List[List[float]] = []
+        for d_idx in range(n):
+            row: List[float] = []
+            for slot_k in range(n):
+                dx = starts[d_idx][0] - targets[slot_k][0]
+                dy = starts[d_idx][1] - targets[slot_k][1]
+                # Tiny monotonic tie-breaker breaks symmetric ties deterministically
+                tie = 1e-9 * float(abs(d_idx - slot_k))
+                row.append(dx * dx + dy * dy + tie)
+            cost_matrix.append(row)
+        drone_to_slot = _solve_hungarian_min_cost(cost_matrix)
+        slot_to_drone = [0] * n
+        for d_idx, slot_k in enumerate(drone_to_slot):
+            slot_to_drone[slot_k] = d_idx
+        ordered_ids = [sorted_drones[d_idx] for d_idx in slot_to_drone]
+
+    step_phi = (2.0 * math.pi) / float(n)
+    target_xy: Dict[str, Tuple[float, float]] = {}
+    slot_offsets: Dict[str, float] = {}
+    wave_phases: Dict[str, float] = {}
+    for slot_k, ns in enumerate(ordered_ids):
+        target_xy[ns] = targets[slot_k]
+        slot_offsets[ns] = offsets[slot_k]
+        wave_phases[ns] = -float(slot_k) * step_phi
+
+    return ordered_ids, target_xy, slot_offsets, wave_phases
+
+
+def solve_line_contraction_slots(
+    current_xy: Dict[str, Tuple[float, float]],
+    cx: float = 0.0,
+    cy: float = 0.0,
+    line_spacing: float = 0.70,
+    line_axis_deg: float = 0.0,
+    d_safe: float = 0.40,
+) -> Tuple[
+    List[str],
+    Dict[str, Tuple[float, float]],
+    Dict[str, float],
+    Dict[str, float],
+]:
+    """Assign surviving drones onto contracted L(N_new) = (N_new - 1)*d line slots.
+
+    Projects (x - cx, y - cy) onto u_line, sorts strictly by (proj_u, proj_n, id)
+    preserving ascending order along the line (zero crossings, <= 0.5*d shift on
+    single settled-slot eviction, and spacing >= d at every instant).
+    """
+    n_new = len(current_xy)
+    if n_new == 0:
+        return [], {}, {}, {}
+
+    (u_x, u_y), (n_x, n_y) = compute_line_unit_vectors(line_axis_deg)
+    offsets = compute_line_slot_offsets(n_new, line_spacing, d_safe)
+
+    if n_new == 1:
+        only_id = next(iter(current_xy.keys()))
+        return (
+            [only_id],
+            {only_id: (float(cx), float(cy))},
+            {only_id: 0.0},
+            {only_id: 0.0},
+        )
+
+    ordered_ids = sorted(
+        current_xy.keys(),
+        key=lambda ns: (
+            round((float(current_xy[ns][0]) - float(cx)) * u_x + (float(current_xy[ns][1]) - float(cy)) * u_y, 9),
+            round((float(current_xy[ns][0]) - float(cx)) * n_x + (float(current_xy[ns][1]) - float(cy)) * n_y, 9),
+            ns,
+        ),
+    )
+
+    step_phi = (2.0 * math.pi) / float(n_new)
+    target_xy: Dict[str, Tuple[float, float]] = {}
+    slot_offsets: Dict[str, float] = {}
+    wave_phases: Dict[str, float] = {}
+    for k, ns in enumerate(ordered_ids):
+        s_k = offsets[k]
+        slot_offsets[ns] = s_k
+        target_xy[ns] = (float(cx) + s_k * u_x, float(cy) + s_k * u_y)
+        wave_phases[ns] = -float(k) * step_phi
+
+    return ordered_ids, target_xy, slot_offsets, wave_phases
+
+
+class LineReconfigSpline:
+    """2D/3D Cartesian line alignment & contraction spline with C1 Hermite re-seeding."""
+
+    def __init__(
+        self,
+        cx: float,
+        cy: float,
+        z_base: float,
+        x0: float,
+        y0: float,
+        vx0: float,
+        vy0: float,
+        x_target: float,
+        y_target: float,
+        duration: float,
+        line_axis_deg: float = 0.0,
+        z0: Optional[float] = None,
+        vz0: float = 0.0,
+    ) -> None:
+        self.cx = float(cx)
+        self.cy = float(cy)
+        self.z_base = float(z_base)
+        self.x0 = float(x0)
+        self.y0 = float(y0)
+        self.z0 = float(z_base) if z0 is None else float(z0)
+        self.vx0 = float(vx0)
+        self.vy0 = float(vy0)
+        self.vz0 = float(vz0)
+        self.x_target = float(x_target)
+        self.y_target = float(y_target)
+        self.duration = max(1e-3, float(duration))
+        (self.u_x, self.u_y), _ = compute_line_unit_vectors(line_axis_deg)
+
+        speed0 = math.sqrt(
+            self.vx0 * self.vx0 + self.vy0 * self.vy0 + self.vz0 * self.vz0
+        )
+        self.use_hermite = speed0 > 1e-4
+
+    def evaluate(
+        self, elapsed: float
+    ) -> Tuple[
+        Tuple[float, float, float],
+        Tuple[float, float, float],
+        float,
+    ]:
+        """Return (pos_xyz, vel_xyz, proj_u_now) at spline time elapsed."""
+        tau = max(0.0, min(1.0, float(elapsed) / self.duration))
+        if self.use_hermite:
+            x_val, vx_val = hermite_eval(
+                self.x0, self.vx0, self.x_target, 0.0, tau, self.duration
+            )
+            y_val, vy_val = hermite_eval(
+                self.y0, self.vy0, self.y_target, 0.0, tau, self.duration
+            )
+            if abs(self.z0 - self.z_base) > 1e-6 or abs(self.vz0) > 1e-4:
+                z_val, vz_val = hermite_eval(
+                    self.z0, self.vz0, self.z_base, 0.0, tau, self.duration
+                )
+            else:
+                z_val, vz_val = self.z_base, 0.0
+        else:
+            s, ds_dt = quintic_profile(tau, self.duration)
+            dx = self.x_target - self.x0
+            dy = self.y_target - self.y0
+            dz = self.z_base - self.z0
+            x_val = self.x0 + dx * s
+            y_val = self.y0 + dy * s
+            z_val = self.z0 + dz * s
+            vx_val = dx * ds_dt
+            vy_val = dy * ds_dt
+            vz_val = dz * ds_dt if abs(dz) > 1e-6 else 0.0
+
+        proj_u = (x_val - self.cx) * self.u_x + (y_val - self.cy) * self.u_y
+        return (x_val, y_val, z_val), (vx_val, vy_val, vz_val), proj_u
+
 
 

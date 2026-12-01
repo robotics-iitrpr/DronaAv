@@ -20,9 +20,10 @@ Published Topics per Drone (<ns> in X3_1 .. X3_N, k = 1 .. N):
 """
 
 from functools import partial
+import json
 import math
 import time
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Set, Tuple
 
 import numpy as np
 import rclpy
@@ -30,7 +31,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped, Twist, Vector3Stamped
 from nav_msgs.msg import Odometry
-from std_msgs.msg import Bool, Empty, Int32MultiArray
+from std_msgs.msg import Bool, Empty, Int32MultiArray, String
 from std_srvs.srv import SetBool
 
 try:
@@ -172,7 +173,11 @@ class PlutoCascadedRCController(Node):
             ns: CascadedDroneState(self.dt, alpha) for ns in self.namespaces
         }
         self.drone_armed: Dict[str, bool] = {ns: auto_arm for ns in self.namespaces}
-        self.landed_drones: set = set()
+        self.evicted_drones: Set[str] = set()
+        self.estop_latched: bool = False
+        self.landing_active: bool = False
+        self.swarm_fsm_state: str = 'WAITING_ODOM'
+        self.landed_drones: Set[str] = set()
         self.touchdown_accum: Dict[str, float] = {ns: 0.0 for ns in self.namespaces}
 
         self.odom_cache: Dict[str, dict] = {}
@@ -247,10 +252,13 @@ class PlutoCascadedRCController(Node):
                 )
 
         self.create_subscription(Empty, '/swarm/reset', self._reset_cb, 10)
+        self.create_subscription(Empty, '/swarm/land', self._land_cb, 10)
         self.create_subscription(Empty, '/swarm/start_wave', self._rearm_all_cb, 10)
         self.create_subscription(Empty, '/swarm/takeoff', self._rearm_all_cb, 10)
         self.create_subscription(Bool, '/swarm/arm', self._global_arm_cb, 10)
         self.create_subscription(Empty, '/swarm/emergency_stop', self._estop_cb, 10)
+        self.create_subscription(String, '/swarm/command', self._swarm_cmd_cb, 10)
+        self.create_subscription(String, '/swarm/state', self._swarm_state_cb, 10)
         self.timer = self.create_timer(self.dt, self._control_step)
 
         hw_tag = (
@@ -267,34 +275,152 @@ class PlutoCascadedRCController(Node):
         prev = self.drone_armed.get(ns, False)
         self.drone_armed[ns] = bool(arm)
         if arm:
+            self.evicted_drones.discard(ns)
             self.landed_drones.discard(ns)
             self.touchdown_accum[ns] = 0.0
+        else:
+            self.target_cache.pop(ns, None)
+            self.ff_vel_cache.pop(ns, None)
+            self.controllers[ns].reset()
         if arm != prev:
             self.controllers[ns].reset()
             self.armed_pubs[ns].publish(Bool(data=bool(arm)))
 
+    def _evict_hardware_drone(self, ns: str) -> None:
+        """STRICT HARDWARE SAFETY: disarm immediately to 1500/1500/1000/1500 (NEVER dive-bomb)."""
+        if ns not in self.namespaces:
+            return
+        self.evicted_drones.add(ns)
+        self._set_drone_armed(ns, False)
+        idx = self.namespaces.index(ns)
+        stamp_msg = self.get_clock().now().to_msg()
+        self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, self._disarmed_rc())
+
     def _per_drone_arm_cb(self, msg: Bool, ns: str) -> None:
-        self._set_drone_armed(ns, bool(msg.data))
+        if bool(msg.data) and self.estop_latched:
+            return
+        if not bool(msg.data):
+            self._evict_hardware_drone(ns)
+        else:
+            self._set_drone_armed(ns, True)
 
     def _per_drone_arm_srv(self, req: SetBool.Request, resp: SetBool.Response, ns: str):
-        self._set_drone_armed(ns, bool(req.data))
+        if bool(req.data) and self.estop_latched:
+            resp.success = False
+            resp.message = 'Remote E-Stop latched; reset session before arming'
+            return resp
+        if not bool(req.data):
+            self._evict_hardware_drone(ns)
+        else:
+            self._set_drone_armed(ns, True)
         resp.success = True
         resp.message = f'{ns} {"armed" if self.drone_armed[ns] else "disarmed"}'
         return resp
 
     def _global_arm_cb(self, msg: Bool) -> None:
+        desired = bool(msg.data)
+        if desired:
+            self.estop_latched = False
+            self.evicted_drones.clear()
+            self.landing_active = False
         for ns in self.namespaces:
-            self._set_drone_armed(ns, bool(msg.data))
+            self._set_drone_armed(ns, desired)
 
     def _rearm_all_cb(self, _msg: Empty) -> None:
+        if self.estop_latched:
+            return
+        self.evicted_drones.clear()
+        self.landing_active = False
         for ns in self.namespaces:
             self._set_drone_armed(ns, True)
 
+    def _land_cb(self, _msg: Empty) -> None:
+        if not self.estop_latched:
+            self.landing_active = True
+
     def _estop_cb(self, _msg: Empty) -> None:
-        for ns in self.namespaces:
+        """Immediate fleet-wide hardware disarm: 1500/1500/1000/1500 + AUX4=disarm."""
+        self.estop_latched = True
+        self.landing_active = False
+        self.target_cache.clear()
+        self.ff_vel_cache.clear()
+        stamp_msg = self.get_clock().now().to_msg()
+        disarm_rc = self._disarmed_rc()
+        for idx, ns in enumerate(self.namespaces):
             self._set_drone_armed(ns, False)
+            self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, disarm_rc)
+
+    def _swarm_cmd_cb(self, msg: String) -> None:
+        raw = msg.data.strip()
+        if not raw.startswith('{'):
+            return
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(payload, dict):
+            return
+        action = str(payload.get('action', '')).strip().upper()
+        if action == 'ESTOP':
+            self._estop_cb(Empty())
+        elif action == 'KILL_DRONE':
+            did = str(payload.get('drone_id', '')).strip()
+            if did:
+                self._evict_hardware_drone(did)
+        elif action == 'LAND_ALL':
+            self._land_cb(Empty())
+        elif action == 'RESET_SESSION':
+            self._reset_cb(Empty())
+
+    def _swarm_state_cb(self, msg: String) -> None:
+        raw = msg.data.strip()
+        if not raw:
+            return
+        if not raw.startswith('{'):
+            self.swarm_fsm_state = raw.upper()
+            self.landing_active = self.swarm_fsm_state == 'LAND'
+            return
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(payload, dict):
+            return
+
+        if payload.get('estop_active') is True:
+            if not self.estop_latched:
+                self._estop_cb(Empty())
+            return
+
+        fsm_str = str(payload.get('fsm_state', '')).strip().upper()
+        if fsm_str:
+            self.swarm_fsm_state = fsm_str
+            if fsm_str == 'LAND':
+                self.landing_active = True
+            elif fsm_str in (
+                'WAITING_ODOM',
+                'TAKEOFF',
+                'ALIGN_CIRCLE',
+                'ALIGN_LINE',
+                'CIRCULAR_WAVE',
+                'LINE_WAVE',
+            ):
+                self.landing_active = False
+                if fsm_str == 'WAITING_ODOM' and payload.get('estop_active') is False:
+                    self.estop_latched = False
+
+        evicted_list = payload.get('evicted_drones', [])
+        if isinstance(evicted_list, list):
+            for entry in evicted_list:
+                if isinstance(entry, dict):
+                    did = str(entry.get('drone_id', '')).strip()
+                    if did and did not in self.evicted_drones:
+                        self._evict_hardware_drone(did)
 
     def _reset_cb(self, _msg: Empty) -> None:
+        self.estop_latched = False
+        self.evicted_drones.clear()
+        self.landing_active = False
         self.odom_cache.clear()
         self.target_cache.clear()
         self.ff_vel_cache.clear()
@@ -339,7 +465,11 @@ class PlutoCascadedRCController(Node):
         }
 
     def _target_cb(self, msg: PoseStamped, ns: str) -> None:
-        if time.monotonic() < self.idle_until_wall:
+        if (
+            self.estop_latched
+            or ns in self.evicted_drones
+            or time.monotonic() < self.idle_until_wall
+        ):
             return
         p = msg.pose.position
         q = msg.pose.orientation
@@ -356,7 +486,11 @@ class PlutoCascadedRCController(Node):
     def _pluto_setpoint_cb(self, msg: Odometry, ns: str) -> None:
         """Fallback setpoint listener for /dN_trajectory_setpoint when /<ns>/target_pose is idle."""
         now = time.monotonic()
-        if now < self.idle_until_wall:
+        if (
+            self.estop_latched
+            or ns in self.evicted_drones
+            or now < self.idle_until_wall
+        ):
             return
         if ns in self.target_cache and (now - self.target_cache[ns]['time']) <= 0.15:
             return
@@ -378,7 +512,11 @@ class PlutoCascadedRCController(Node):
         }
 
     def _ff_vel_cb(self, msg: Twist, ns: str) -> None:
-        if time.monotonic() < self.idle_until_wall:
+        if (
+            self.estop_latched
+            or ns in self.evicted_drones
+            or time.monotonic() < self.idle_until_wall
+        ):
             return
         v = msg.linear
         if all(math.isfinite(val) for val in (v.x, v.y, v.z)):
@@ -391,7 +529,13 @@ class PlutoCascadedRCController(Node):
         rep = np.zeros(3, dtype=np.float64)
         pi = self.odom_cache[ns]['pos']
         for other in self.namespaces:
-            if other == ns or other not in self.odom_cache:
+            if (
+                other == ns
+                or other in self.evicted_drones
+                or other in self.landed_drones
+                or not self.drone_armed.get(other, True)
+                or other not in self.odom_cache
+            ):
                 continue
             if (now - self.odom_cache[other]['time']) > self.cmd_timeout:
                 continue
@@ -399,6 +543,8 @@ class PlutoCascadedRCController(Node):
             dist = float(np.linalg.norm(diff))
             if 1e-4 < dist < self.repulsion_radius:
                 rep += (self.repulsion_gain * (self.repulsion_radius - dist) / dist) * diff
+        if self.landing_active or self.swarm_fsm_state in ('LAND', 'COMPLETED'):
+            rep[2] = 0.0
         return rep
 
     def _compute_attitude_and_thrust(
@@ -418,11 +564,16 @@ class PlutoCascadedRCController(Node):
         # Stage 1: Outer Position PI + Velocity Feedforward + APF Repulsion
         err_pos = pos_d - pos_meas
         ctrl.int_pos = np.clip(ctrl.int_pos + err_pos * self.dt, -0.60, 0.60)
+        is_landing = self.landing_active or self.swarm_fsm_state in ('LAND', 'COMPLETED')
+        if is_landing:
+            ctrl.int_pos[2] = min(0.0, float(ctrl.int_pos[2]))
         v_cmd = np.clip(
             vel_d + self.kp_pos * err_pos + self.ki_pos * ctrl.int_pos + v_rep,
             -1.50,
             1.50,
         )
+        if is_landing:
+            v_cmd[2] = float(np.clip(v_cmd[2], -0.45, 0.0))
 
         # Stage 2: Inner Velocity PID + Feedforward Acceleration -> Global Acceleration
         err_vel = v_cmd - vel_est

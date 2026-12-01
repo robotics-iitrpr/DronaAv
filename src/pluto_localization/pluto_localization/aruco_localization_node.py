@@ -16,6 +16,7 @@ deliberately does not publish them, to avoid two publishers on that topic.
 Derived from aruco_pose_floor.py (same detection, filtering and floor calibration).
 """
 
+import json
 import math
 import os
 import sys
@@ -29,7 +30,14 @@ import rclpy
 from nav_msgs.msg import Odometry, Path
 from rclpy.duration import Duration
 from rclpy.node import Node
-from std_msgs.msg import Bool
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import CompressedImage, Image
+from std_msgs.msg import Bool, String
+
+try:
+    from cv_bridge import CvBridge
+except ImportError:
+    CvBridge = None
 
 # ==========================================
 # Tuning (units: centimetres inside this file, metres on the ROS topics)
@@ -145,6 +153,70 @@ class LatestFrameCamera:
         self.cap.release()
 
 
+class RosTopicCamera:
+    """Latest-frame camera adapter reading from a ROS 2 sensor_msgs/Image topic (Docker/Airlink)."""
+
+    def __init__(self, node: Node, topic: str = '/camera/image_raw'):
+        self.node = node
+        self.topic = topic
+        self.bridge = CvBridge() if CvBridge is not None else None
+        self.lock = threading.Lock()
+        self.frame = None
+        self.new = False
+        self.cap_count = 0
+        self.ts = 0.0
+        self.read_ts = 0.0
+        self.subscription = self.node.create_subscription(
+            Image, topic, self._image_cb, qos_profile_sensor_data
+        )
+
+    def _decode_image(self, msg: Image):
+        if self.bridge is not None:
+            try:
+                return self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+            except Exception:
+                pass
+        enc = str(msg.encoding).lower()
+        buf = np.frombuffer(msg.data, dtype=np.uint8)
+        if enc in ('bgr8', 'rgb8'):
+            img = buf.reshape((msg.height, msg.width, 3))
+            return img[:, :, ::-1].copy() if enc == 'rgb8' else img.copy()
+        if enc in ('mono8', '8uc1'):
+            gray = buf.reshape((msg.height, msg.width))
+            return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+        return None
+
+    def _image_cb(self, msg: Image):
+        img = self._decode_image(msg)
+        if img is None:
+            return
+        with self.lock:
+            self.frame = img
+            self.new = True
+            self.cap_count += 1
+            self.ts = time.perf_counter()
+
+    def opened(self):
+        return True
+
+    def start(self):
+        pass
+
+    def read(self):
+        with self.lock:
+            if not self.new:
+                return None
+            self.new = False
+            self.read_ts = self.ts
+            return self.frame
+
+    def release(self):
+        try:
+            self.node.destroy_subscription(self.subscription)
+        except Exception:
+            pass
+
+
 # ==========================================
 # Per-marker track (constant-velocity Kalman filter on tvec = x, y, z in cm, camera frame)
 # ==========================================
@@ -158,6 +230,7 @@ class Track:
         self.t = None
         self.v = None                    # velocity in camera frame, cm/s
         self.R = None
+        self.yaw_world = None            # smoothed drone nose yaw in world frame (rad, CCW from +X)
         self.last_seen = 0.0
         self.reproj = 0.0
         self.jitter = np.zeros(3)
@@ -171,6 +244,7 @@ class Track:
         self.last_ts = None
         self.t = None
         self.v = None
+        self.yaw_world = None
 
     def predict_pos(self, ts):
         """Extrapolate marker camera-frame position (cm) to timestamp ts for ROI cropping."""
@@ -299,8 +373,10 @@ class ArucoLocalization(Node):
 
         self.declare_parameter('drone_id', 1)
         self.declare_parameter('marker_id', -1)             # -1 = the only marker in view
-        self.declare_parameter('marker_size_cm', 7.8)       # outer black square (85 mm tag)
+        self.declare_parameter('marker_ids', '')            # optional CSV e.g. '0,1,2,3' -> /d1..d4_odom
+        self.declare_parameter('marker_size_cm', 7.8)       # outer black square (78 mm tag)
         self.declare_parameter('camera_index', 2)
+        self.declare_parameter('camera_topic', '')          # if non-empty (e.g. '/camera/image_raw'), subscribe instead of V4L2
         self.declare_parameter('frame_width', 1280)         # MUST match the calibration resolution
         self.declare_parameter('frame_height', 720)
         self.declare_parameter('fps', 30)
@@ -311,14 +387,25 @@ class ArucoLocalization(Node):
         self.declare_parameter('restore_camera_settings', True)
         self.declare_parameter('use_calibration_resolution', True)
         self.declare_parameter('north_angle_deg', 0.0)      # Magnetic North, measured from floor +X, CCW from above
+        self.declare_parameter('marker_nose_deg', 90.0)     # Physical nose angle CCW from ArUco +X (90 = tag top +Y)
+        self.declare_parameter('floor_calibration_file', 'floor_calibration.json')
         self.declare_parameter('detect_scale', 1.0)         # lower (0.75 / 0.5) only if too slow
         self.declare_parameter('roi_size_px', 360)          # crop around KF-predicted tag (<=0 disables ROI)
         self.declare_parameter('display_scale', 0.5)
+        self.declare_parameter('headless', False)           # True skips cv2.imshow (auto-enabled if DISPLAY unset)
+        self.declare_parameter('debug_image_fps', 15.0)     # /overhead_camera/aruco_debug JPEG stream cap
         self.declare_parameter('corner_refine', 'apriltag')  # 'apriltag' (line-fit, least z noise) or 'subpix'
 
         self.drone_id = int(self.get_parameter('drone_id').value)
         self.marker_id = int(self.get_parameter('marker_id').value)
+        raw_mids = str(self.get_parameter('marker_ids').value or '').strip()
+        self.marker_to_drone = {}
+        if raw_mids:
+            parsed = [int(tok.strip()) for tok in raw_mids.split(',') if tok.strip()]
+            for idx, mid in enumerate(parsed):
+                self.marker_to_drone[mid] = idx + 1
         self.camera_index = int(self.get_parameter('camera_index').value)
+        self.camera_topic = str(self.get_parameter('camera_topic').value or '').strip()
         self.frame_w = int(self.get_parameter('frame_width').value)
         self.frame_h = int(self.get_parameter('frame_height').value)
         self.fps = int(self.get_parameter('fps').value)
@@ -332,6 +419,14 @@ class ArucoLocalization(Node):
         self.detect_scale = float(self.get_parameter('detect_scale').value)
         self.roi_size_px = int(self.get_parameter('roi_size_px').value)
         self.display_scale = float(self.get_parameter('display_scale').value)
+        self.headless = bool(self.get_parameter('headless').value) or (
+            sys.platform.startswith('linux') and not os.environ.get('DISPLAY')
+        )
+        self.debug_image_fps = max(1.0, float(self.get_parameter('debug_image_fps').value))
+        self.marker_nose_deg = float(self.get_parameter('marker_nose_deg').value)
+        self.floor_calib_file = os.path.expanduser(
+            str(self.get_parameter('floor_calibration_file').value)
+        )
         phi = math.radians(float(self.get_parameter('north_angle_deg').value))
         self.cphi, self.sphi = math.cos(phi), math.sin(phi)
 
@@ -401,18 +496,43 @@ class ArucoLocalization(Node):
         prefix = f'/d{self.drone_id}'
         self.pub_odom = self.create_publisher(Odometry, f'{prefix}_odom', 10)
         self.pub_arm = self.create_publisher(Bool, f'{prefix}_arm', 10)
+        self.odom_pubs = {self.drone_id: self.pub_odom}
+        self.arm_pubs = {self.drone_id: self.pub_arm}
+        for did in set(self.marker_to_drone.values()):
+            if did not in self.odom_pubs:
+                self.odom_pubs[did] = self.create_publisher(Odometry, f'/d{did}_odom', 10)
+                self.arm_pubs[did] = self.create_publisher(Bool, f'/d{did}_arm', 10)
+        self.pub_debug_image = self.create_publisher(
+            CompressedImage, '/overhead_camera/aruco_debug', 10
+        )
+        self.pub_aruco_diag = self.create_publisher(String, '/aruco/diagnostics', 10)
+        self.pub_origin_locked = self.create_publisher(Bool, '/aruco/origin_locked', 10)
+        self._last_debug_pub = 0.0
+        self._last_diag_pub = 0.0
+        self._prev_gray_small = None
+        self._frozen_streak = 0
+        self._latest_fps = 0.0
+
         self.create_subscription(Odometry, f'{prefix}_trajectory_setpoint', self._setpoint_cb, 10)
         self.create_subscription(Path, f'{prefix}_trajectory_path', self._path_cb, 10)
         self.create_subscription(Bool, f'{prefix}_armed', self._armed_cb, 10)
+        self.create_subscription(String, f'{prefix}_align_nose', self._align_nose_cb, 10)
 
-        # Apply the tuned V4L2 settings once, before run() opens the stream.
-        self._restore_camera_settings()
+        # Apply the tuned V4L2 settings once (only when using direct local camera).
+        if not self.camera_topic:
+            self._restore_camera_settings()
+        self._load_saved_floor_calibration()
 
+        mode_str = (
+            f'multi-drone map {self.marker_to_drone}'
+            if self.marker_to_drone
+            else f'drone {self.drone_id} -> {prefix}_odom (marker_id={"any" if self.marker_id < 0 else self.marker_id})'
+        )
+        src_str = f'ROS topic {self.camera_topic}' if self.camera_topic else f'camera_index={self.camera_index}'
         self.get_logger().info(
-            f'ArUco localization for drone {self.drone_id} -> {prefix}_odom | '
-            f'marker_id={"any (single marker)" if self.marker_id < 0 else self.marker_id}, '
-            f'north_angle={math.degrees(phi):.1f} deg. '
-            'Calibrate the floor first: rest the drone on the floor and press P at 6+ spread-out spots.')
+            f'ArUco localization [{mode_str}] via {src_str} | '
+            f'north_angle={math.degrees(phi):.1f} deg | headless={self.headless}.'
+        )
 
     def _restore_camera_settings(self):
         """Apply saved real V4L2 controls once; never while streaming."""
@@ -516,12 +636,108 @@ class ArucoLocalization(Node):
         f = self._world_to_floor(w_cm)
         return pl['origin'] + f[0] * pl['ex'] + f[1] * pl['ey'] + f[2] * pl['n']
 
-    def _refit(self):
+    def _refit(self, save=True):
         self.plane = fit_plane(self.cal_points) if len(self.cal_points) >= 3 else None
         if self.plane:
             self.get_logger().info(
                 f"Floor plane from {self.plane['count']} points | fit RMS {self.plane['rms']:.2f} cm | "
                 f"camera tilt from vertical {self.plane['tilt']:.1f} deg")
+        if save:
+            self._save_floor_calibration()
+
+    def _align_nose_cb(self, msg: String):
+        try:
+            req = json.loads(msg.data)
+        except json.JSONDecodeError:
+            return
+        mode = req.get('mode', '')
+        if mode == 'delta':
+            self._adjust_nose_deg(float(req.get('deg', 0.0)))
+        elif mode == 'set':
+            self.marker_nose_deg = ((float(req.get('deg', 90.0)) + 180.0) % 360.0) - 180.0
+            for tr in self.tracks.values():
+                tr.yaw_world = None
+            self._save_floor_calibration()
+        elif mode == 'align_plus_x':
+            self._align_nose_to_world_x()
+
+    def _adjust_nose_deg(self, delta_deg: float):
+        self.marker_nose_deg = ((self.marker_nose_deg + float(delta_deg) + 180.0) % 360.0) - 180.0
+        for tr in self.tracks.values():
+            tr.yaw_world = None
+        self._save_floor_calibration()
+
+    def _align_nose_to_world_x(self):
+        if self.plane is None or len(self.tracks) != 1:
+            return
+        tr = next(iter(self.tracks.values()))
+        if tr.R is None:
+            return
+        dx_cam = self._world_to_cam(np.array([1.0, 0.0, 0.0])) - self._world_to_cam(np.array([0.0, 0.0, 0.0]))
+        cx = float(tr.R[:, 0] @ dx_cam)
+        cy = float(tr.R[:, 1] @ dx_cam)
+        if math.hypot(cx, cy) < 1e-6:
+            return
+        self.marker_nose_deg = math.degrees(math.atan2(cy, cx))
+        tr.yaw_world = 0.0
+        self._save_floor_calibration()
+
+    def _save_floor_calibration(self):
+        if not self.floor_calib_file:
+            return
+        try:
+            payload = {
+                'marker_size_cm': round(float(self.half * 2.0), 4),
+                'marker_nose_deg': round(float(self.marker_nose_deg), 3),
+                'cal_points': [np.asarray(p, dtype=float).tolist() for p in self.cal_points],
+            }
+            with open(self.floor_calib_file, 'w', encoding='utf-8') as f:
+                json.dump(payload, f, indent=2)
+        except OSError as exc:
+            self.get_logger().warning(f'Could not save {self.floor_calib_file}: {exc}')
+
+    def _load_saved_floor_calibration(self):
+        if not self.floor_calib_file or not os.path.exists(self.floor_calib_file):
+            return
+        try:
+            with open(self.floor_calib_file, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if 'marker_nose_deg' in data:
+                self.marker_nose_deg = float(data['marker_nose_deg'])
+            cur_size = float(self.half * 2.0)
+            saved_size = float(data.get('marker_size_cm', cur_size))
+            scale = (cur_size / saved_size) if saved_size > 0.1 else 1.0
+            pts = data.get('cal_points', [])
+            if isinstance(pts, list) and len(pts) >= 3:
+                self.cal_points = [np.asarray(p, dtype=np.float64) * scale for p in pts if len(p) == 3]
+                self._refit(save=(abs(scale - 1.0) > 1e-4))
+                self.get_logger().info(
+                    f'Restored saved floor ({len(self.cal_points)} pts) from {self.floor_calib_file}'
+                )
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.get_logger().warning(f'Ignoring invalid {self.floor_calib_file}: {exc}')
+
+    def _nose_cam_vec(self, R):
+        off = math.radians(self.marker_nose_deg)
+        v = math.cos(off) * R[:, 0] + math.sin(off) * R[:, 1]
+        nrm = float(np.linalg.norm(v))
+        return v / nrm if nrm > 1e-6 else R[:, 1]
+
+    def _update_track_yaw(self, track):
+        if self.plane is None or track.R is None:
+            return
+        w_nose = self._vel_to_world(self._nose_cam_vec(track.R))
+        if math.hypot(float(w_nose[0]), float(w_nose[1])) < 1e-4:
+            return
+        raw_yaw = math.atan2(float(w_nose[1]), float(w_nose[0]))
+        if track.yaw_world is None:
+            track.yaw_world = raw_yaw
+        else:
+            diff = math.atan2(math.sin(raw_yaw - track.yaw_world), math.cos(raw_yaw - track.yaw_world))
+            track.yaw_world = math.atan2(
+                math.sin(track.yaw_world + 0.45 * diff),
+                math.cos(track.yaw_world + 0.45 * diff),
+            )
 
     def _velocity_info(self, track):
         """(speed, horizontal, vertical, components) in cm/s for the on-screen readout."""
@@ -535,7 +751,9 @@ class ArucoLocalization(Node):
         return speed, float(np.hypot(vw[0], vw[1])), float(vw[2]), vw
 
     # ------------------------------------------------------------------ publishing
-    def _publish_odom(self, track, t_frame):
+    def _publish_odom(self, track, t_frame, drone_id=None):
+        did = self.drone_id if drone_id is None else int(drone_id)
+        pub = self.odom_pubs.get(did, self.pub_odom)
         p_cm = self._to_world(track.t)
         v_cms = self._vel_to_world(track.v) if track.v is not None else np.zeros(3)
         v_cms = np.clip(v_cms, -MAX_PUB_SPEED_MS * 100.0, MAX_PUB_SPEED_MS * 100.0)
@@ -543,23 +761,122 @@ class ArucoLocalization(Node):
             self._warn_throttled('nonfinite', 'Non-finite pose/velocity, skipping this frame.')
             return
 
+        self._update_track_yaw(track)
         latency = min(max(time.perf_counter() - t_frame, 0.0), 0.2)
         msg = Odometry()
         msg.header.stamp = (self.get_clock().now() - Duration(seconds=latency)).to_msg()
         msg.header.frame_id = 'world'
-        msg.child_frame_id = f'd{self.drone_id}_marker'
+        msg.child_frame_id = f'd{did}_marker'
         msg.pose.pose.position.x = float(p_cm[0]) / 100.0
         msg.pose.pose.position.y = float(p_cm[1]) / 100.0
         msg.pose.pose.position.z = float(p_cm[2]) / 100.0
-        msg.pose.pose.orientation.w = 1.0          # orientation is not measured/used by the controller
+        if track.yaw_world is not None and math.isfinite(track.yaw_world):
+            half_y = 0.5 * float(track.yaw_world)
+            msg.pose.pose.orientation.x = 0.0
+            msg.pose.pose.orientation.y = 0.0
+            msg.pose.pose.orientation.z = math.sin(half_y)
+            msg.pose.pose.orientation.w = math.cos(half_y)
+        else:
+            msg.pose.pose.orientation.w = 1.0
         msg.twist.twist.linear.x = float(v_cms[0]) / 100.0
         msg.twist.twist.linear.y = float(v_cms[1]) / 100.0
         msg.twist.twist.linear.z = float(v_cms[2]) / 100.0
-        self.pub_odom.publish(msg)
+        pub.publish(msg)
         self.last_pub_wall = time.time()
         self.pub_count += 1
-        if not self.actual_trail or np.linalg.norm(p_cm - self.actual_trail[-1]) >= 1.5:
-            self.actual_trail.append(p_cm.copy())
+        if did == self.drone_id:
+            if not self.actual_trail or np.linalg.norm(p_cm - self.actual_trail[-1]) >= 1.5:
+                self.actual_trail.append(p_cm.copy())
+
+    def _publish_gcs_outputs(self, frame, gray, fresh, ids, t_frame):
+        """Publish /overhead_camera/aruco_debug (CompressedImage) and /aruco/diagnostics for GCS."""
+        now_wall = time.time()
+        # 1. Zero-idle-cost JPEG stream for ground_control/video_server & React CameraPanel
+        if (
+            self.pub_debug_image.get_subscription_count() > 0
+            and (now_wall - self._last_debug_pub) >= (1.0 / self.debug_image_fps)
+        ):
+            ok, encoded = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+            if ok:
+                cmsg = CompressedImage()
+                cmsg.header.stamp = self.get_clock().now().to_msg()
+                cmsg.header.frame_id = 'overhead_camera'
+                cmsg.format = 'jpeg'
+                cmsg.data = encoded.tobytes()
+                self.pub_debug_image.publish(cmsg)
+                self._last_debug_pub = now_wall
+
+        # 2. Optical & tracking diagnostics at ~10 Hz for Pre-Flight Validator
+        if (now_wall - self._last_diag_pub) < 0.10:
+            return
+        self._last_diag_pub = now_wall
+
+        small_gray = cv2.resize(gray, (160, 90), interpolation=cv2.INTER_AREA)
+        if self._prev_gray_small is not None and np.array_equal(small_gray, self._prev_gray_small):
+            self._frozen_streak += 1
+        else:
+            self._frozen_streak = 0
+        self._prev_gray_small = small_gray
+
+        exp_mean = float(np.mean(small_gray))
+        glare_pct = float(np.mean(small_gray >= 250) * 100.0)
+        sharpness = float(cv2.Laplacian(small_gray, cv2.CV_64F).var())
+
+        dup_cnt = 0
+        if ids is not None:
+            flat_ids = [int(x) for x in ids.flatten()]
+            dup_cnt = len(flat_ids) - len(set(flat_ids))
+
+        fh, fw = gray.shape[:2]
+        detections = []
+        for mid, tr in fresh.items():
+            did = self.marker_to_drone.get(mid, self.drone_id)
+            in_80 = True
+            cam_roll_deg, cam_pitch_deg, cam_yaw_deg = 0.0, 0.0, 0.0
+            if tr.t is not None and tr.t[2] > 1.0:
+                pr, _ = cv2.projectPoints(
+                    tr.t.reshape(1, 1, 3), np.zeros(3), np.zeros(3),
+                    self.camera_matrix, self.dist_coeffs,
+                )
+                ux, uy = float(pr[0, 0, 0]), float(pr[0, 0, 1])
+                in_80 = (0.10 * fw <= ux <= 0.90 * fw) and (0.10 * fh <= uy <= 0.90 * fh)
+            if tr.R is not None and self.plane is not None:
+                n_world = self._vel_to_world(tr.R[:, 2])
+                n_norm = float(np.linalg.norm(n_world))
+                if n_norm > 1e-6:
+                    nw = n_world / n_norm
+                    cam_roll_deg = math.degrees(math.atan2(float(nw[1]), max(1e-6, abs(float(nw[2])))))
+                    cam_pitch_deg = math.degrees(math.atan2(-float(nw[0]), max(1e-6, abs(float(nw[2])))))
+            if tr.yaw_world is not None:
+                cam_yaw_deg = math.degrees(float(tr.yaw_world))
+            detections.append({
+                'drone_id': int(did),
+                'namespace': f'd{did}',
+                'marker_id': int(mid),
+                'detected': True,
+                'cam_roll_deg': round(cam_roll_deg, 2),
+                'cam_pitch_deg': round(cam_pitch_deg, 2),
+                'cam_yaw_deg': round(cam_yaw_deg, 2),
+                'in_inner_80_fov': bool(in_80),
+            })
+
+        origin_ok = self.plane is not None
+        self.pub_origin_locked.publish(Bool(data=origin_ok))
+        payload = {
+            'timestamp': now_wall,
+            'fps': round(float(self._latest_fps), 1),
+            'frame_age_ms': round(max(0.0, (time.perf_counter() - t_frame) * 1000.0), 1),
+            'marker_size_m': round(float(self.half * 2.0) / 100.0, 5),
+            'origin_locked': origin_ok,
+            'origin_lock_pct': 100.0 if origin_ok else 0.0,
+            'duplicate_id_count': int(dup_cnt),
+            'exposure_mean': round(exp_mean, 1),
+            'glare_clipped_pct': round(glare_pct, 2),
+            'laplacian_sharpness': round(sharpness, 1),
+            'frozen_frame': bool(self._frozen_streak >= 10),
+            'detections': detections,
+        }
+        self.pub_aruco_diag.publish(String(data=json.dumps(payload, separators=(',', ':'))))
 
     def _set_arm(self, arm):
         if arm:
@@ -589,7 +906,7 @@ class ArucoLocalization(Node):
 
     def _roi_box(self, t_frame, fw, fh):
         """Return Kalman-predicted ROI (x0, y0, x1, y1) around the tracked tag, or None for full-frame."""
-        if self.roi_detector is None or self.roi_size_px <= 0:
+        if self.roi_detector is None or self.roi_size_px <= 0 or len(self.marker_to_drone) > 1:
             return None
         tr = self.tracks.get(self.marker_id) if self.marker_id >= 0 else (
             next(iter(self.tracks.values())) if len(self.tracks) == 1 else None
@@ -666,7 +983,10 @@ class ArucoLocalization(Node):
         if ids is not None:
             for i, marker_id in enumerate(ids.flatten()):
                 mid = int(marker_id)
-                if self.marker_id >= 0 and mid != self.marker_id:
+                if self.marker_to_drone:
+                    if mid not in self.marker_to_drone:
+                        continue
+                elif self.marker_id >= 0 and mid != self.marker_id:
                     continue
                 track = self.tracks.setdefault(mid, Track())
 
@@ -722,12 +1042,17 @@ class ArucoLocalization(Node):
 
                 self._annotate_marker(frame, mid, track, img_pts, rvec, tvec)
 
-        # --- publish /dN_odom (only with a floor calibration and an unambiguous marker) ---
+        # --- publish /dN_odom (only with a floor calibration and mapped/unambiguous marker) ---
         if self.plane is not None and fresh:
-            if len(fresh) > 1:
+            if self.marker_to_drone:
+                for mid, tr in fresh.items():
+                    did = self.marker_to_drone.get(mid)
+                    if did is not None:
+                        self._publish_odom(tr, t_frame, drone_id=did)
+            elif len(fresh) > 1:
                 self._warn_throttled(
-                    'multi', 'Several markers in view and marker_id is not set -> not publishing. '
-                             'Set the marker_id parameter to the drone\'s marker.')
+                    'multi', 'Several markers in view and marker_id/marker_ids is not set -> not publishing. '
+                             'Set marker_id (single drone) or marker_ids:="0,1,2,3" (swarm).')
             else:
                 self._publish_odom(next(iter(fresh.values())), t_frame)
 
@@ -744,6 +1069,7 @@ class ArucoLocalization(Node):
                       (0, 140, 255), 1)
         self._draw_camera_x_arrow(frame)
         self._draw_setpoint(frame)
+        self._publish_gcs_outputs(frame, gray, fresh, ids, t_frame)
 
     def _compose_ui(self, frame, fps=0.0, cam_fps=0.0):
         """Render telemetry & status into a right-hand sidebar outside the camera feed."""
@@ -1059,20 +1385,29 @@ class ArucoLocalization(Node):
 
     # ------------------------------------------------------------------ main loop
     def run(self):
-        self.cam = LatestFrameCamera(
-            self.camera_index, self.frame_w, self.frame_h,
-            self.fps, self.image_format)
-        if not self.cam.opened():
-            raise RuntimeError(f'Could not open camera at index {self.camera_index}.')
-        self.cam.start()
+        if self.camera_topic:
+            self.cam = RosTopicCamera(self, self.camera_topic)
+        else:
+            self.cam = LatestFrameCamera(
+                self.camera_index, self.frame_w, self.frame_h,
+                self.fps, self.image_format)
+            if not self.cam.opened():
+                raise RuntimeError(f'Could not open camera at index {self.camera_index}.')
+            self.cam.start()
 
         first = None
         t0 = time.time()
-        while first is None and time.time() - t0 < 3:
+        wait_limit = 15.0 if self.camera_topic else 3.0
+        while first is None and rclpy.ok() and (time.time() - t0 < wait_limit):
+            if self.camera_topic:
+                rclpy.spin_once(self, timeout_sec=0.02)
             first = self.cam.read()
-            time.sleep(0.01)
+            if first is None:
+                time.sleep(0.01)
         if first is None:
-            raise RuntimeError('No frames received from the camera.')
+            raise RuntimeError(
+                f'No frames received from {"ROS topic " + self.camera_topic if self.camera_topic else "camera"}.'
+            )
 
         h, w = first.shape[:2]
         if (w, h) != (self.frame_w, self.frame_h):
@@ -1089,15 +1424,19 @@ class ArucoLocalization(Node):
         fps = 0.0
         cam_fps = 0.0
         window = f'ArUco localization d{self.drone_id}'
-        cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+        if not self.headless:
+            cv2.namedWindow(window, cv2.WINDOW_NORMAL)
 
         while rclpy.ok():
             rclpy.spin_once(self, timeout_sec=0.0)
 
             frame = self.cam.read()
             if frame is None:
-                if not self._handle_key(cv2.waitKey(1) & 0xFF):
-                    break
+                if not self.headless:
+                    if not self._handle_key(cv2.waitKey(1) & 0xFF):
+                        break
+                else:
+                    time.sleep(0.002)
                 continue
 
             self._process_frame(frame, self.cam.read_ts)
@@ -1106,6 +1445,7 @@ class ArucoLocalization(Node):
             if time.time() - fps_t >= 1.0:
                 dt = time.time() - fps_t
                 fps = fps_count / dt
+                self._latest_fps = fps
                 cam_fps = self.cam.cap_count / dt
                 self.pub_hz = self.pub_count / dt
                 self.cam.cap_count = 0
@@ -1113,12 +1453,13 @@ class ArucoLocalization(Node):
                 fps_count = 0
                 fps_t = time.time()
 
-            canvas = self._compose_ui(frame, fps=fps, cam_fps=cam_fps)
-            preview = cv2.resize(canvas, None, fx=self.display_scale, fy=self.display_scale,
-                                 interpolation=cv2.INTER_LINEAR) if (not self.fullscreen and self.display_scale != 1.0) else canvas
-            cv2.imshow(window, preview)
-            if not self._handle_key(cv2.waitKey(1) & 0xFF):
-                break
+            if not self.headless:
+                canvas = self._compose_ui(frame, fps=fps, cam_fps=cam_fps)
+                preview = cv2.resize(canvas, None, fx=self.display_scale, fy=self.display_scale,
+                                     interpolation=cv2.INTER_LINEAR) if (not self.fullscreen and self.display_scale != 1.0) else canvas
+                cv2.imshow(window, preview)
+                if not self._handle_key(cv2.waitKey(1) & 0xFF):
+                    break
 
     def shutdown(self):
         # Intentionally does NOT publish a disarm: if the drone is flying, cutting the motors
@@ -1126,7 +1467,8 @@ class ArucoLocalization(Node):
         # failsafe takes over (brief hover, then a gentle descent).
         if self.cam is not None:
             self.cam.release()
-        cv2.destroyAllWindows()
+        if not self.headless:
+            cv2.destroyAllWindows()
         self.destroy_node()
 
 

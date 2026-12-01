@@ -11,10 +11,14 @@ def generate_launch_description():
                               description='Drone ID (1..4); publishes /d<ID>_odom'),
         DeclareLaunchArgument('marker_id', default_value='-1',
                               description='ArUco id on the drone (-1 = the only marker in view)'),
+        DeclareLaunchArgument('marker_ids', default_value='',
+                              description='Optional CSV of marker IDs for multi-drone tracking (e.g. "0,1,2,3" -> /d1..d4_odom)'),
         DeclareLaunchArgument('marker_size_cm', default_value='8.5',
                               description='Outer black square of the ArUco tag, in cm'),
         DeclareLaunchArgument('camera_index', default_value='2',
-                              description='OpenCV camera index of the overhead camera'),
+                              description='OpenCV camera index of the overhead camera (ignored if camera_topic is set)'),
+        DeclareLaunchArgument('camera_topic', default_value='',
+                              description='Optional ROS 2 sensor_msgs/Image topic (e.g. /camera/image_raw for Docker/Airlink)'),
         DeclareLaunchArgument('frame_width', default_value='1280',
                               description='Camera capture width in pixels'),
         DeclareLaunchArgument('frame_height', default_value='720',
@@ -35,8 +39,16 @@ def generate_launch_description():
                               description='Apply saved V4L2 controls once at startup'),
         DeclareLaunchArgument('north_angle_deg', default_value='0.0',
                               description='Angle of Magnetic North from the floor +X axis (deg, CCW from above)'),
+        DeclareLaunchArgument('marker_nose_deg', default_value='90.0',
+                              description='Physical drone nose angle CCW from ArUco +X (90 = tag top +Y is nose)'),
+        DeclareLaunchArgument('floor_calibration_file', default_value='floor_calibration.json',
+                              description='JSON file for persisting floor plane calibration and nose offset'),
         DeclareLaunchArgument('roi_size_px', default_value='360',
                               description='Kalman-predicted ROI crop size in pixels (<=0 disables ROI)'),
+        DeclareLaunchArgument('headless', default_value='false',
+                              description='Disable local OpenCV GUI window (recommended inside Docker/Airlink)'),
+        DeclareLaunchArgument('debug_image_fps', default_value='15.0',
+                              description='Max FPS for /overhead_camera/aruco_debug CompressedImage stream'),
     ]
 
     node = Node(
@@ -44,12 +56,13 @@ def generate_launch_description():
         executable='aruco_localization',
         name=['aruco_localization_d', LaunchConfiguration('drone_id')],
         output='screen',
-        # ParameterValue forces the declared type, so e.g. north_angle_deg:=0 is read as 0.0
         parameters=[{
             'drone_id': ParameterValue(LaunchConfiguration('drone_id'), value_type=int),
             'marker_id': ParameterValue(LaunchConfiguration('marker_id'), value_type=int),
+            'marker_ids': ParameterValue(LaunchConfiguration('marker_ids'), value_type=str),
             'marker_size_cm': ParameterValue(LaunchConfiguration('marker_size_cm'), value_type=float),
             'camera_index': ParameterValue(LaunchConfiguration('camera_index'), value_type=int),
+            'camera_topic': ParameterValue(LaunchConfiguration('camera_topic'), value_type=str),
             'frame_width': ParameterValue(LaunchConfiguration('frame_width'), value_type=int),
             'frame_height': ParameterValue(LaunchConfiguration('frame_height'), value_type=int),
             'fps': ParameterValue(LaunchConfiguration('fps'), value_type=int),
@@ -63,7 +76,12 @@ def generate_launch_description():
             'restore_camera_settings': ParameterValue(
                 LaunchConfiguration('restore_camera_settings'), value_type=bool),
             'north_angle_deg': ParameterValue(LaunchConfiguration('north_angle_deg'), value_type=float),
+            'marker_nose_deg': ParameterValue(LaunchConfiguration('marker_nose_deg'), value_type=float),
+            'floor_calibration_file': ParameterValue(
+                LaunchConfiguration('floor_calibration_file'), value_type=str),
             'roi_size_px': ParameterValue(LaunchConfiguration('roi_size_px'), value_type=int),
+            'headless': ParameterValue(LaunchConfiguration('headless'), value_type=bool),
+            'debug_image_fps': ParameterValue(LaunchConfiguration('debug_image_fps'), value_type=float),
         }],
     )
 

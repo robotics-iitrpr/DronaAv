@@ -320,8 +320,11 @@ export const Circle2DView: React.FC = () => {
           continue;
         }
 
-        // Received ROS target trail
-        if (overlays.expectedPath && d.hasTarget && d.targetTrailCount >= 2) {
+        // Received ROS planned path (/dN_trajectory_path) or target trail
+        if (
+          overlays.expectedPath &&
+          (d.plannedPath.length >= 2 || (d.hasTarget && d.targetTrailCount >= 2))
+        ) {
           const tPts = telemetryBuffer.readOrderedTargetTrail(d.id);
           ctx.save();
           ctx.strokeStyle = d.color;

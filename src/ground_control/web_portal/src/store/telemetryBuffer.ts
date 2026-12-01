@@ -3,14 +3,20 @@ import {
   Z_WAVEFORM_HISTORY_POINTS,
 } from '../config/constants';
 import type {
+  ContinuousDronePoint,
+  ContinuousTelemetrySample,
+  DroneFcDiagnostics,
+  DroneLiveSnapshot,
   DroneSelfHealingStatus,
   DroneSlotConfig,
   RcPwmReadout,
+  SwarmKpiSummary,
   SwarmSelfHealingSnapshot,
   TopicRuntimeStats,
   Vec3,
   WsTopicEntry,
 } from '../types/swarm';
+import type { PreFlightStatusSnapshot } from '../types/validator';
 
 export interface ZWaveformPoint {
   tSec: number;
@@ -32,7 +38,12 @@ export interface MutableDroneTelemetry {
   armedSinceMs: number | null;
   position: Vec3;
   velocity: Vec3;
+  rollDeg: number | null;
+  pitchDeg: number | null;
   yawDeg: number | null;
+  gyroDps: Vec3 | null;
+  accNormMps2: number | null;
+  fcDiag: DroneFcDiagnostics | null;
   targetPosition: Vec3;
   targetYawDeg: number | null;
   cmdVel: Vec3 | null;
@@ -50,6 +61,7 @@ export interface MutableDroneTelemetry {
   targetTrailRing: Float32Array;
   targetTrailHead: number;
   targetTrailCount: number;
+  plannedPath: Vec3[];
   zHistory: ZWaveformPoint[];
   lastZSampleMs: number;
   selfHealingStatus: DroneSelfHealingStatus;
@@ -81,7 +93,12 @@ function createEmptyDroneTelemetry(slot: DroneSlotConfig): MutableDroneTelemetry
     armedSinceMs: null,
     position: { x: 0, y: 0, z: 0 },
     velocity: { x: 0, y: 0, z: 0 },
+    rollDeg: null,
+    pitchDeg: null,
     yawDeg: null,
+    gyroDps: null,
+    accNormMps2: null,
+    fcDiag: null,
     targetPosition: { x: 0, y: 0, z: 0 },
     targetYawDeg: null,
     cmdVel: null,
@@ -99,6 +116,7 @@ function createEmptyDroneTelemetry(slot: DroneSlotConfig): MutableDroneTelemetry
     targetTrailRing: new Float32Array(TRAIL_HISTORY_POINTS * 3),
     targetTrailHead: 0,
     targetTrailCount: 0,
+    plannedPath: [],
     zHistory: [],
     lastZSampleMs: 0,
     selfHealingStatus: 'ACTIVE',
@@ -113,6 +131,15 @@ class HighRateTelemetryBuffer {
   public originTagLocked: boolean | null = null;
   public rawFsmState: string | null = null;
   public swarmState: SwarmSelfHealingSnapshot | null = null;
+  public preflightStatus: PreFlightStatusSnapshot | null = null;
+  public lastPreflightMs = 0;
+  public arucoDiagnostics: Record<string, unknown> | null = null;
+  public lastArucoDiagMs = 0;
+  public fcStatusByDroneId: Map<
+    string,
+    { payload: Record<string, unknown>; rxMs: number }
+  > = new Map();
+  public continuousHistory: ContinuousTelemetrySample[] = [];
   private startEpochMs = performance.now();
 
   public syncSlots(slots: DroneSlotConfig[]): void {
@@ -149,6 +176,12 @@ class HighRateTelemetryBuffer {
     this.originTagLocked = null;
     this.rawFsmState = null;
     this.swarmState = null;
+    this.preflightStatus = null;
+    this.lastPreflightMs = 0;
+    this.arucoDiagnostics = null;
+    this.lastArucoDiagMs = 0;
+    this.fcStatusByDroneId.clear();
+    this.continuousHistory = [];
     this.startEpochMs = performance.now();
     this.syncSlots(slots);
   }
@@ -248,7 +281,9 @@ class HighRateTelemetryBuffer {
     pos: Vec3,
     vel: Vec3 | null,
     yawDeg: number | null,
-    nowMs: number
+    nowMs: number,
+    rollDeg: number | null = null,
+    pitchDeg: number | null = null
   ): void {
     const d = this.drones.get(droneId);
     if (!d) return;
@@ -268,6 +303,12 @@ class HighRateTelemetryBuffer {
       d.velocity.x = vel.x;
       d.velocity.y = vel.y;
       d.velocity.z = vel.z;
+    }
+    if (rollDeg !== null && Number.isFinite(rollDeg)) {
+      d.rollDeg = rollDeg;
+    }
+    if (pitchDeg !== null && Number.isFinite(pitchDeg)) {
+      d.pitchDeg = pitchDeg;
     }
     if (yawDeg !== null && Number.isFinite(yawDeg)) {
       d.yawDeg = yawDeg;
@@ -404,9 +445,28 @@ class HighRateTelemetryBuffer {
     return pts;
   }
 
+  public updatePlannedPath(droneId: string, rawPts: Vec3[]): void {
+    const d = this.drones.get(droneId);
+    if (!d) return;
+    if (rawPts.length <= TRAIL_HISTORY_POINTS) {
+      d.plannedPath = rawPts;
+      return;
+    }
+    const sampled: Vec3[] = [];
+    const stride = (rawPts.length - 1) / (TRAIL_HISTORY_POINTS - 1);
+    for (let i = 0; i < TRAIL_HISTORY_POINTS; i += 1) {
+      sampled.push(rawPts[Math.min(rawPts.length - 1, Math.round(i * stride))]);
+    }
+    d.plannedPath = sampled;
+  }
+
   public readOrderedTargetTrail(droneId: string): Vec3[] {
     const d = this.drones.get(droneId);
-    if (!d || !d.hasTarget || d.targetTrailCount === 0) return [];
+    if (!d) return [];
+    if (d.plannedPath.length >= 2) {
+      return d.plannedPath;
+    }
+    if (!d.hasTarget || d.targetTrailCount === 0) return [];
     const pts: Vec3[] = new Array<Vec3>(d.targetTrailCount);
     const start =
       d.targetTrailCount < TRAIL_HISTORY_POINTS ? 0 : d.targetTrailHead;
@@ -423,13 +483,64 @@ class HighRateTelemetryBuffer {
 
   public clearTrailsAndHistory(): void {
     this.startEpochMs = performance.now();
+    this.continuousHistory = [];
     for (const d of this.drones.values()) {
       d.trailHead = 0;
       d.trailCount = 0;
       d.targetTrailHead = 0;
       d.targetTrailCount = 0;
+      d.plannedPath = [];
       d.zHistory = [];
       d.lastZSampleMs = 0;
+    }
+  }
+
+  public pushContinuousSample(
+    drones: DroneLiveSnapshot[],
+    kpis: SwarmKpiSummary,
+    nowMs: number
+  ): void {
+    const tSec = Number(
+      (Math.max(0, nowMs - this.startEpochMs) * 0.001).toFixed(2)
+    );
+    const points: ContinuousDronePoint[] = drones.map((d) => ({
+      droneId: d.id,
+      namespace: d.namespace,
+      color: d.color,
+      active: d.selfHealingStatus !== 'EVICTED',
+      x: d.position ? d.position.x : null,
+      y: d.position ? d.position.y : null,
+      z: d.position ? d.position.z : null,
+      tx: d.targetPosition ? d.targetPosition.x : null,
+      ty: d.targetPosition ? d.targetPosition.y : null,
+      tz: d.targetPosition ? d.targetPosition.z : null,
+      driftCm: d.drift3dM !== null ? d.drift3dM * 100 : null,
+      rollDeg: d.rollDeg ?? null,
+      pitchDeg: d.pitchDeg ?? null,
+      yawDeg: d.yawDeg,
+      gyroXDps: d.gyroDps ? d.gyroDps.x : null,
+      gyroYDps: d.gyroDps ? d.gyroDps.y : null,
+      gyroZDps: d.gyroDps ? d.gyroDps.z : null,
+      gyroNormDps: d.gyroDps
+        ? Math.hypot(d.gyroDps.x, d.gyroDps.y, d.gyroDps.z)
+        : null,
+      accNormMps2: d.accNormMps2 ?? null,
+      speedMps: d.velocity
+        ? Math.hypot(d.velocity.x, d.velocity.y, d.velocity.z)
+        : null,
+      batteryV: d.batteryV,
+      locHz: d.locHz,
+      rcThrottle: d.rcPwm ? d.rcPwm.throttle : null,
+    }));
+
+    this.continuousHistory.push({
+      tSec,
+      minSepM: kpis.minSeparationM,
+      rmsDriftCm: kpis.rmsDriftCm,
+      drones: points,
+    });
+    if (this.continuousHistory.length > 300) {
+      this.continuousHistory.shift();
     }
   }
 

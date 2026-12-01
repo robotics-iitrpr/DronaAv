@@ -28,7 +28,10 @@ export const SwarmHealthPanel: React.FC = () => {
     kpis.originTagLocked !== false;
 
   return (
-    <div className="rounded-xl border border-[#D6E6F7] bg-white p-3 shadow-studio">
+    <div
+      data-tour="swarm-health"
+      className="rounded-xl border border-[#D6E6F7] bg-white p-3 shadow-studio"
+    >
       <div className="mb-2 flex items-center justify-between">
         <h2 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
           Swarm Health & Safety KPIs

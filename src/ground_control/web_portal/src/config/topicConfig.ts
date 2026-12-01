@@ -1,5 +1,6 @@
 import { DRONE_IDENTITY_PALETTE } from './constants';
 import { buildDroneSlots, PRESET_PROFILES } from './profiles';
+import { VALIDATOR_TOPICS } from './validatorConfig';
 import type {
   DroneSlotConfig,
   ProfileId,
@@ -124,6 +125,13 @@ export function loadPersistedTopicConfig(): TopicConfig {
       parsed.fieldPaths &&
       parsed.commands
     ) {
+      const basePreset =
+        parsed.profileId &&
+        parsed.profileId !== 'custom' &&
+        parsed.profileId in PRESET_PROFILES
+          ? PRESET_PROFILES[parsed.profileId]
+          : PRESET_PROFILES.sim_circular_x3;
+      const vt = parsed.validatorTopics;
       return {
         ...parsed,
         swarmCommandTopic:
@@ -136,6 +144,32 @@ export function loadPersistedTopicConfig(): TopicConfig {
           parsed.mockFaultTopic.trim()
             ? parsed.mockFaultTopic.trim()
             : '/swarm/mock_fault',
+        validatorTopics: {
+          preflightStatus:
+            typeof vt?.preflightStatus === 'string' && vt.preflightStatus.trim()
+              ? vt.preflightStatus.trim()
+              : VALIDATOR_TOPICS.preflightStatus,
+          preflightAck:
+            typeof vt?.preflightAck === 'string' && vt.preflightAck.trim()
+              ? vt.preflightAck.trim()
+              : VALIDATOR_TOPICS.preflightAck,
+          preflightDryrun:
+            typeof vt?.preflightDryrun === 'string' && vt.preflightDryrun.trim()
+              ? vt.preflightDryrun.trim()
+              : VALIDATOR_TOPICS.preflightDryrun,
+          motorTest:
+            typeof vt?.motorTest === 'string' && vt.motorTest.trim()
+              ? vt.motorTest.trim()
+              : VALIDATOR_TOPICS.motorTest,
+          arucoDiagnostics:
+            typeof vt?.arucoDiagnostics === 'string' && vt.arucoDiagnostics.trim()
+              ? vt.arucoDiagnostics.trim()
+              : VALIDATOR_TOPICS.arucoDiagnostics,
+          fcStatusTemplate:
+            typeof vt?.fcStatusTemplate === 'string'
+              ? vt.fcStatusTemplate
+              : basePreset.validatorTopics.fcStatusTemplate,
+        },
       } as TopicConfig;
     }
   } catch {

@@ -1,4 +1,5 @@
 import type {
+  ContinuousTelemetrySample,
   DroneLiveSnapshot,
   FlightSampleRow,
   PostFlightSummary,
@@ -41,18 +42,33 @@ export class FlightTelemetryRecorder {
     fsmStage: string | null,
     drones: DroneLiveSnapshot[],
     kpis: SwarmKpiSummary,
-    targetRadiusM: number | null = null
+    targetRadiusM: number | null = null,
+    targetLineLengthM: number | null = null,
+    preflightOverrideActive = false,
+    fsmShState: string | null = null,
+    preflightVerdict: string | null = null,
+    nowMs: number = performance.now()
   ): void {
     if (!this.active) return;
-    const tSec = Number(((performance.now() - this.startPerfMs) * 0.001).toFixed(3));
+    const tSec = Number(((nowMs - this.startPerfMs) * 0.001).toFixed(3));
     for (const d of drones) {
+      const speedMps = d.velocity
+        ? Math.hypot(d.velocity.x, d.velocity.y, d.velocity.z)
+        : null;
+      const odomAgeMs =
+        d.hasOdom && d.lastOdomMs > 0 ? Math.max(0, nowMs - d.lastOdomMs) : null;
       this.rows.push({
         tSec,
         mode,
         fsmStage: fsmStage ?? 'N/A',
+        fsmShState: fsmShState ?? null,
         droneId: d.namespace,
         droneStatus: d.selfHealingStatus,
         targetRadiusM: fmtOrNull(targetRadiusM, 3),
+        targetLineLengthM: fmtOrNull(targetLineLengthM, 3),
+        slotAngleDeg: fmtOrNull(d.slotAngleDeg, 2),
+        slotLineOffsetM: fmtOrNull(d.slotLineOffsetM, 3),
+        wavePhaseDeg: fmtOrNull(d.wavePhaseDeg, 2),
         x: fmtOrNull(d.position?.x, 4),
         y: fmtOrNull(d.position?.y, 4),
         z: fmtOrNull(d.position?.z, 4),
@@ -63,8 +79,25 @@ export class FlightTelemetryRecorder {
         dy: fmtOrNull(d.driftDelta?.y, 4),
         dz: fmtOrNull(d.driftDelta?.z, 4),
         err3d: fmtOrNull(d.drift3dM, 4),
+        swarmRmsDriftCm: fmtOrNull(kpis.rmsDriftCm, 2),
+        vx: fmtOrNull(d.velocity?.x, 4),
+        vy: fmtOrNull(d.velocity?.y, 4),
+        vz: fmtOrNull(d.velocity?.z, 4),
+        speedMps: fmtOrNull(speedMps, 4),
+        rollDeg: fmtOrNull(d.rollDeg, 2),
+        pitchDeg: fmtOrNull(d.pitchDeg, 2),
         yawDeg: fmtOrNull(d.yawDeg, 2),
+        cmdVx: fmtOrNull(d.cmdVel?.x, 4),
+        cmdVy: fmtOrNull(d.cmdVel?.y, 4),
+        cmdVz: fmtOrNull(d.cmdVel?.z, 4),
+        rcRoll: fmtOrNull(d.rcPwm?.roll, 0),
+        rcPitch: fmtOrNull(d.rcPwm?.pitch, 0),
+        rcThrottle: fmtOrNull(d.rcPwm?.throttle, 0),
+        rcYaw: fmtOrNull(d.rcPwm?.yaw, 0),
         batteryV: fmtOrNull(d.batteryV, 3),
+        batteryPct: fmtOrNull(d.batteryPct, 1),
+        locHz: fmtOrNull(d.locHz, 1),
+        odomAgeMs: fmtOrNull(odomAgeMs, 1),
         minSepM: fmtOrNull(kpis.minSeparationM, 4),
         locOk:
           d.selfHealingStatus === 'EVICTED'
@@ -72,6 +105,8 @@ export class FlightTelemetryRecorder {
             : d.hasOdom && !d.locLost
               ? 1
               : 0,
+        preflightVerdict: preflightVerdict ?? null,
+        preflightOverride: preflightOverrideActive ? 1 : 0,
       });
     }
   }
@@ -134,9 +169,21 @@ export class FlightTelemetryRecorder {
   }
 }
 
-function csvCell(val: string | number | null): string {
+function csvCell(val: string | number | null | undefined): string {
   if (val === null || val === undefined) return 'N/A';
-  return String(val);
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? String(val) : 'N/A';
+  }
+  const str = String(val);
+  if (
+    str.includes(',') ||
+    str.includes('"') ||
+    str.includes('\n') ||
+    str.includes('\r')
+  ) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
 }
 
 export function buildCsvContent(rows: FlightSampleRow[]): string {
@@ -144,9 +191,14 @@ export function buildCsvContent(rows: FlightSampleRow[]): string {
     't_sec',
     'mode',
     'fsm_stage',
+    'fsm_sh_state',
     'drone_id',
     'drone_status',
     'target_radius_m',
+    'target_line_length_m',
+    'slot_angle_deg',
+    'slot_line_offset_m',
+    'wave_phase_deg',
     'x',
     'y',
     'z',
@@ -157,10 +209,29 @@ export function buildCsvContent(rows: FlightSampleRow[]): string {
     'dy',
     'dz',
     'err_3d',
+    'swarm_rms_drift_cm',
+    'vx',
+    'vy',
+    'vz',
+    'speed_mps',
+    'roll_deg',
+    'pitch_deg',
     'yaw_deg',
+    'cmd_vx',
+    'cmd_vy',
+    'cmd_vz',
+    'rc_roll',
+    'rc_pitch',
+    'rc_throttle',
+    'rc_yaw',
     'battery_v',
+    'battery_pct',
+    'loc_hz',
+    'odom_age_ms',
     'min_sep_m',
     'loc_ok',
+    'preflight_verdict',
+    'preflight_override',
   ].join(',');
 
   const body = rows.map((r) =>
@@ -168,9 +239,14 @@ export function buildCsvContent(rows: FlightSampleRow[]): string {
       csvCell(r.tSec),
       csvCell(r.mode),
       csvCell(r.fsmStage),
+      csvCell(r.fsmShState),
       csvCell(r.droneId),
       csvCell(r.droneStatus),
       csvCell(r.targetRadiusM),
+      csvCell(r.targetLineLengthM),
+      csvCell(r.slotAngleDeg),
+      csvCell(r.slotLineOffsetM),
+      csvCell(r.wavePhaseDeg),
       csvCell(r.x),
       csvCell(r.y),
       csvCell(r.z),
@@ -181,14 +257,94 @@ export function buildCsvContent(rows: FlightSampleRow[]): string {
       csvCell(r.dy),
       csvCell(r.dz),
       csvCell(r.err3d),
+      csvCell(r.swarmRmsDriftCm),
+      csvCell(r.vx),
+      csvCell(r.vy),
+      csvCell(r.vz),
+      csvCell(r.speedMps),
+      csvCell(r.rollDeg),
+      csvCell(r.pitchDeg),
       csvCell(r.yawDeg),
+      csvCell(r.cmdVx),
+      csvCell(r.cmdVy),
+      csvCell(r.cmdVz),
+      csvCell(r.rcRoll),
+      csvCell(r.rcPitch),
+      csvCell(r.rcThrottle),
+      csvCell(r.rcYaw),
       csvCell(r.batteryV),
+      csvCell(r.batteryPct),
+      csvCell(r.locHz),
+      csvCell(r.odomAgeMs),
       csvCell(r.minSepM),
       csvCell(r.locOk),
+      csvCell(r.preflightVerdict),
+      csvCell(r.preflightOverride ?? 0),
     ].join(',')
   );
 
   return [header, ...body].join('\n');
+}
+
+export function downloadContinuousWindowCsv(
+  samples: ContinuousTelemetrySample[]
+): void {
+  const header = [
+    't_sec',
+    'drone_id',
+    'active',
+    'x',
+    'y',
+    'z',
+    'tx',
+    'ty',
+    'tz',
+    'drift_cm',
+    'roll_deg',
+    'pitch_deg',
+    'yaw_deg',
+    'speed_mps',
+    'battery_v',
+    'loc_hz',
+    'rc_throttle',
+    'min_sep_m',
+    'swarm_rms_drift_cm',
+  ].join(',');
+
+  const lines: string[] = [header];
+  for (const s of samples) {
+    for (const d of s.drones) {
+      lines.push(
+        [
+          csvCell(fmtOrNull(s.tSec, 2)),
+          csvCell(d.namespace),
+          d.active ? '1' : '0',
+          csvCell(fmtOrNull(d.x, 4)),
+          csvCell(fmtOrNull(d.y, 4)),
+          csvCell(fmtOrNull(d.z, 4)),
+          csvCell(fmtOrNull(d.tx, 4)),
+          csvCell(fmtOrNull(d.ty, 4)),
+          csvCell(fmtOrNull(d.tz, 4)),
+          csvCell(fmtOrNull(d.driftCm, 2)),
+          csvCell(fmtOrNull(d.rollDeg, 2)),
+          csvCell(fmtOrNull(d.pitchDeg, 2)),
+          csvCell(fmtOrNull(d.yawDeg, 2)),
+          csvCell(fmtOrNull(d.speedMps, 4)),
+          csvCell(fmtOrNull(d.batteryV, 3)),
+          csvCell(fmtOrNull(d.locHz, 1)),
+          csvCell(fmtOrNull(d.rcThrottle, 0)),
+          csvCell(fmtOrNull(s.minSepM, 4)),
+          csvCell(fmtOrNull(s.rmsDriftCm, 2)),
+        ].join(',')
+      );
+    }
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  triggerBrowserDownload(
+    `swarm_live_graphs_30s_${stamp}.csv`,
+    lines.join('\n'),
+    'text/csv;charset=utf-8;'
+  );
 }
 
 export function triggerBrowserDownload(
