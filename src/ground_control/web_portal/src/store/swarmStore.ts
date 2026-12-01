@@ -1908,6 +1908,8 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         track.steps[0]
       );
       set({
+        preFlightOpen: false,
+        configDrawerOpen: false,
         ...panelPatch,
         topicsDrawerOpen: false,
         postFlightModalOpen: false,
