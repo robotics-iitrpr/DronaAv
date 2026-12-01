@@ -5,6 +5,7 @@ import {
 import type {
   ContinuousDronePoint,
   ContinuousTelemetrySample,
+  DroneFcDiagnostics,
   DroneLiveSnapshot,
   DroneSelfHealingStatus,
   DroneSlotConfig,
@@ -40,6 +41,9 @@ export interface MutableDroneTelemetry {
   rollDeg: number | null;
   pitchDeg: number | null;
   yawDeg: number | null;
+  gyroDps: Vec3 | null;
+  accNormMps2: number | null;
+  fcDiag: DroneFcDiagnostics | null;
   targetPosition: Vec3;
   targetYawDeg: number | null;
   cmdVel: Vec3 | null;
@@ -92,6 +96,9 @@ function createEmptyDroneTelemetry(slot: DroneSlotConfig): MutableDroneTelemetry
     rollDeg: null,
     pitchDeg: null,
     yawDeg: null,
+    gyroDps: null,
+    accNormMps2: null,
+    fcDiag: null,
     targetPosition: { x: 0, y: 0, z: 0 },
     targetYawDeg: null,
     cmdVel: null,
@@ -511,6 +518,13 @@ class HighRateTelemetryBuffer {
       rollDeg: d.rollDeg ?? null,
       pitchDeg: d.pitchDeg ?? null,
       yawDeg: d.yawDeg,
+      gyroXDps: d.gyroDps ? d.gyroDps.x : null,
+      gyroYDps: d.gyroDps ? d.gyroDps.y : null,
+      gyroZDps: d.gyroDps ? d.gyroDps.z : null,
+      gyroNormDps: d.gyroDps
+        ? Math.hypot(d.gyroDps.x, d.gyroDps.y, d.gyroDps.z)
+        : null,
+      accNormMps2: d.accNormMps2 ?? null,
       speedMps: d.velocity
         ? Math.hypot(d.velocity.x, d.velocity.y, d.velocity.z)
         : null,

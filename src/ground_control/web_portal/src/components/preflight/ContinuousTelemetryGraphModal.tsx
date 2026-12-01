@@ -476,7 +476,7 @@ export const ContinuousTelemetryGraphModal: React.FC = () => {
     });
 
   const tabs: { id: GraphTabId; label: string }[] = [
-    { id: 'attitude', label: '1. IMU Attitude (R/P/Y)' },
+    { id: 'attitude', label: '1. Attitude & 3-Axis Gyro' },
     { id: 'position', label: '2. Position & Alt (Z/X/Y)' },
     { id: 'drift_sep', label: '3. Drift & Separation d_min' },
     { id: 'power_vision', label: '4. 1S LiPo & Vision Hz' },
@@ -630,7 +630,7 @@ export const ContinuousTelemetryGraphModal: React.FC = () => {
                 title="IMU Attitude (Roll / Pitch / Yaw)"
                 unit="deg"
                 tValues={tValues}
-                heightPx={360}
+                heightPx={205}
                 hoverIdx={hoverIdx}
                 onHoverIdx={setHoverIdx}
                 emptyNote="N/A — Awaiting Roll/Pitch IMU attitude from FC or Odometry"
@@ -683,6 +683,85 @@ export const ContinuousTelemetryGraphModal: React.FC = () => {
                   }
                   return list;
                 })}
+              />
+
+              <StudioTimeSeriesCanvas
+                title="Live 3-Axis Gyroscope Rates (ωx Roll · ωy Pitch · ωz Yaw)"
+                unit="dps"
+                tValues={tValues}
+                heightPx={195}
+                hoverIdx={hoverIdx}
+                onHoverIdx={setHoverIdx}
+                suggestedRange={[-8, 8]}
+                emptyNote="N/A — Awaiting MagisV2 / SensorMsg 3-axis gyroscope telemetry"
+                guides={[
+                  {
+                    y: VALIDATOR_THRESHOLDS.gyroBiasNominalDps,
+                    label: `+${VALIDATOR_THRESHOLDS.gyroBiasNominalDps} dps Idle`,
+                    color: '#059669',
+                  },
+                  {
+                    y: -VALIDATOR_THRESHOLDS.gyroBiasNominalDps,
+                    label: `-${VALIDATOR_THRESHOLDS.gyroBiasNominalDps} dps Idle`,
+                    color: '#059669',
+                  },
+                  {
+                    y: VALIDATOR_THRESHOLDS.gyroBiasAdvisoryDps,
+                    label: `+${VALIDATOR_THRESHOLDS.gyroBiasAdvisoryDps} dps Bias`,
+                    color: '#D97706',
+                  },
+                  {
+                    y: -VALIDATOR_THRESHOLDS.gyroBiasAdvisoryDps,
+                    label: `-${VALIDATOR_THRESHOLDS.gyroBiasAdvisoryDps} dps Bias`,
+                    color: '#D97706',
+                  },
+                ]}
+                series={visibleDrones.flatMap((d) => [
+                  {
+                    id: `${d.namespace}_gx`,
+                    label: `${d.namespace} ωx`,
+                    color: d.color,
+                    values: extractDroneSeries(d.namespace, (p) => p.gyroX ?? null),
+                  },
+                  {
+                    id: `${d.namespace}_gy`,
+                    label: `${d.namespace} ωy`,
+                    color: d.color,
+                    dashed: true,
+                    values: extractDroneSeries(d.namespace, (p) => p.gyroY ?? null),
+                  },
+                  {
+                    id: `${d.namespace}_gz`,
+                    label: `${d.namespace} ωz`,
+                    color: '#64748B',
+                    dashed: true,
+                    values: extractDroneSeries(d.namespace, (p) => p.gyroZ ?? null),
+                  },
+                ])}
+              />
+
+              <StudioTimeSeriesCanvas
+                title="Accelerometer Gravity Norm ||a||"
+                unit="m/s²"
+                tValues={tValues}
+                heightPx={150}
+                hoverIdx={hoverIdx}
+                onHoverIdx={setHoverIdx}
+                suggestedRange={[9.0, 10.6]}
+                emptyNote="N/A — Awaiting accelerometer telemetry"
+                guides={[
+                  {
+                    y: VALIDATOR_THRESHOLDS.gravityMps2,
+                    label: `1g = ${VALIDATOR_THRESHOLDS.gravityMps2.toFixed(2)} m/s²`,
+                    color: '#059669',
+                  },
+                ]}
+                series={visibleDrones.map((d) => ({
+                  id: `${d.namespace}_acc`,
+                  label: `${d.namespace} ||a||`,
+                  color: d.color,
+                  values: extractDroneSeries(d.namespace, (p) => p.accNorm ?? null),
+                }))}
               />
             </div>
           )}

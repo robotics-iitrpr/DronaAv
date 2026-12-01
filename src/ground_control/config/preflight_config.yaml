@@ -173,6 +173,8 @@ thresholds:
   battery:
     nominal_v: 3.90
     advisory_v: 3.75
+    in_flight_nominal_v: 3.68       # Load-compensated 1S LiPo warn threshold while airborne
+    in_flight_critical_v: 3.52      # Load-compensated 1S LiPo SAFE LAND alert while airborne
     hysteresis_v: 0.03
     spread_nominal_v: 0.15
     spread_advisory_v: 0.25

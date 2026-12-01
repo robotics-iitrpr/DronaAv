@@ -117,6 +117,9 @@ const CHECK_LABELS: Record<string, string> = {
   i2c_bus: 'I2C Bus (Advisory)',
   fc_sensors_loop: 'FC Loop & ACC Trim',
   bms_health: 'BMS SoC & Current',
+  motors_idle: 'Disarmed Motors Idle',
+  rc_loopback: 'MSP_RC Echo Loopback',
+  floor_z_zero: 'Floor Z Zero Calib',
 };
 
 function formatAspectLabel(aspectRatio: number): string {
@@ -209,6 +212,9 @@ export const PreFlightValidatorModal: React.FC = () => {
   const requestGuardedFlightAction = useSwarmStore(
     (s) => s.requestGuardedFlightAction
   );
+  const bypassLocalization = useSwarmStore((s) => s.bypassLocalization);
+  const setBypassLocalization = useSwarmStore((s) => s.setBypassLocalization);
+  const calibrateDroneAcc = useSwarmStore((s) => s.calibrateDroneAcc);
 
   const [tab, setTab] = useState<ValidatorWorkspaceTab>(preferredValidatorTab);
   const [expandedRowNs, setExpandedRowNs] = useState<string | null>(null);
@@ -549,7 +555,12 @@ export const PreFlightValidatorModal: React.FC = () => {
                 {snapshot.latched && (
                   <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 font-mono text-[10px] font-bold text-[#0284C7]">
                     <Lock className="h-3 w-3" />
-                    GROUND LATCHED (IN-FLIGHT)
+                    IN-FLIGHT LATCH (GROUND MASKED · LOW-BAT LIVE)
+                  </span>
+                )}
+                {(bypassLocalization || snapshot.bypass_localization) && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-900">
+                    NO-CAM ARM MODE (LOC BYPASSED)
                   </span>
                 )}
                 {sourceMode === 'live' && !snapshot.validator_node_online && (
@@ -582,8 +593,25 @@ export const PreFlightValidatorModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Right Header Controls: Profile, Mock Scenario, Reset, Live Graphs, Export, Close */}
+          {/* Right Header Controls: Bypass Loc Switch, Profile, Mock Scenario, Reset, Live Graphs, Export, Close */}
           <div className="flex flex-wrap items-center gap-1.5">
+            <label
+              title="Mask localization errors in Pre-Flight Matrix AND allow trajectory_controller to arm in place without camera"
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition select-none ${
+                bypassLocalization
+                  ? 'border-amber-400 bg-amber-50 text-amber-900'
+                  : 'border-[#D6E6F7] bg-[#F8FBFF] text-[#0F172A] hover:bg-[#F1F6FC]'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={bypassLocalization}
+                onChange={(e) => void setBypassLocalization(e.target.checked)}
+                className="h-3.5 w-3.5 accent-amber-600"
+              />
+              <span>Bypass Localization (No-Cam Arm)</span>
+            </label>
+
             <select
               aria-label="Validator Hardware Profile"
               value={profileId}
@@ -874,16 +902,24 @@ export const PreFlightValidatorModal: React.FC = () => {
                           </div>
 
                           {/* Compact Numeric Telemetry Subheader */}
-                          <div className="mt-1.5 grid grid-cols-4 gap-1 rounded-lg bg-[#F8FBFF] px-2 py-1 font-mono tabular-nums text-[9px] text-[#475569]">
-                            <div>
+                          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 rounded-lg bg-[#F8FBFF] px-2 py-1 font-mono tabular-nums text-[9px] text-[#475569]">
+                            <span>
                               Tilt:{' '}
                               <strong className="text-[#0F172A]">
                                 {d.checks.imu_level.value !== null
                                   ? `${d.checks.imu_level.value}°`
                                   : 'N/A'}
                               </strong>
-                            </div>
-                            <div>
+                            </span>
+                            <span>
+                              ω(dps):{' '}
+                              <strong className="text-[#0F172A]">
+                                {liveMeta?.gyroDps
+                                  ? `${liveMeta.gyroDps.x.toFixed(1)}/${liveMeta.gyroDps.y.toFixed(1)}/${liveMeta.gyroDps.z.toFixed(1)}`
+                                  : 'N/A'}
+                              </strong>
+                            </span>
+                            <span>
                               Bat:{' '}
                               <strong className="text-[#0F172A]">
                                 {d.checks.battery_1s.value !== null &&
@@ -891,21 +927,23 @@ export const PreFlightValidatorModal: React.FC = () => {
                                   ? `${d.checks.battery_1s.value}V`
                                   : 'N/A'}
                               </strong>
-                            </div>
-                            <div>
+                            </span>
+                            <span>
                               Link:{' '}
                               <strong className="text-[#0F172A]">
                                 {linkDisplay}
                               </strong>
-                            </div>
-                            <div>
-                              Yaw:{' '}
-                              <strong className="text-[#0284C7]">
-                                {d.yaw_offset_deg !== null
-                                  ? `${d.yaw_offset_deg >= 0 ? '+' : ''}${d.yaw_offset_deg.toFixed(1)}°`
-                                  : 'N/A'}
-                              </strong>
-                            </div>
+                            </span>
+                            {!d.armed && (
+                              <button
+                                type="button"
+                                onClick={() => void calibrateDroneAcc(d.drone_id)}
+                                className="rounded border border-[#CBDCEB] bg-white px-1.5 py-0.5 font-sans text-[9px] font-bold text-[#0284C7] hover:bg-sky-50"
+                                title="Trigger disarmed flat ACC calibration"
+                              >
+                                Cal ACC
+                              </button>
+                            )}
                           </div>
 
                           {/* Checks: NOMINAL/N/A compact chips; non-nominal auto-expanded untruncated */}

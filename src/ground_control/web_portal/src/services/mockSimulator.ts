@@ -1919,6 +1919,12 @@ export class MockSwarmSimulator {
       msgCountThisTick += 1;
 
       if (this.rxCounter % 6 === 0) {
+        const isHwPluto = this.config.profileId === 'hardware_pluto';
+        const simRoll = Number((-sim.vel.y * 5.2).toFixed(2));
+        const simPitch = Number((sim.vel.x * 5.2).toFixed(2));
+        const gxDps = Number((Math.sin(now * 0.004 + i) * (sim.armed ? 6.5 : 0.35)).toFixed(2));
+        const gyDps = Number((Math.cos(now * 0.0035 + i * 1.4) * (sim.armed ? 5.8 : 0.30)).toFixed(2));
+        const gzDps = Number((Math.sin(now * 0.002 + i * 0.7) * (sim.armed ? 12.0 : 0.25)).toFixed(2));
         this.onMessage({
           op: 'message',
           topic: resolveTopicTemplate(
@@ -1930,9 +1936,61 @@ export class MockSwarmSimulator {
           msg: {
             data: Number(sim.batteryV.toFixed(3)),
             battery: Number(sim.batteryV.toFixed(3)),
+            roll: simRoll,
+            pitch: simPitch,
             yaw: sim.yawDeg,
+            gyro_x: isHwPluto ? gxDps * 16.4 : gxDps,
+            gyro_y: isHwPluto ? gyDps * 16.4 : gyDps,
+            gyro_z: isHwPluto ? gzDps * 16.4 : gzDps,
+            acc_x: 0,
+            acc_y: 0,
+            acc_z: isHwPluto ? 512.0 : 9.80665,
           },
         });
+        const fcTpl = this.config.validatorTopics?.fcStatusTemplate ?? '';
+        const fcTopic = resolveTopicTemplate(fcTpl, slot, i);
+        if (fcTopic) {
+          const basePwm = sim.armed ? rcThrottle : 1000;
+          this.onMessage({
+            op: 'message',
+            topic: fcTopic,
+            type: 'std_msgs/msg/String',
+            msg: {
+              data: JSON.stringify({
+                drone_id: i + 1,
+                namespace: slot.namespace,
+                ip_address: `192.168.1.${101 + i}`,
+                uid: `0038002a-3439510${i}-20383554`,
+                variant: 'MAGISV2',
+                build_date: 'Nov 2026',
+                connected: true,
+                tcp_connected: true,
+                armed: sim.armed,
+                roll_deg: simRoll,
+                pitch_deg: simPitch,
+                yaw_deg: sim.yawDeg,
+                gyro_x: isHwPluto ? gxDps * 16.4 : gxDps,
+                gyro_y: isHwPluto ? gyDps * 16.4 : gyDps,
+                gyro_z: isHwPluto ? gzDps * 16.4 : gzDps,
+                acc_x: 0,
+                acc_y: 0,
+                acc_z: isHwPluto ? 512.0 : 9.80665,
+                battery_v: Number(sim.batteryV.toFixed(3)),
+                battery_soc_pct: Math.round(Math.max(15, Math.min(100, ((sim.batteryV - 3.4) / 0.8) * 100))),
+                current_ma: sim.armed ? 2450 + i * 80 : 125 + i * 5,
+                mah_drawn: Math.round(this.simClockSec * (sim.armed ? 4.2 : 0.2)),
+                battery_warning: 0,
+                cycle_time_us: 3480 + (i * 15),
+                i2c_errors: 5120 + i * 45,
+                trim_roll: 0,
+                trim_pitch: -2,
+                active_modes: ['ANGLE'],
+                msp_motor: [1000, 1000, 1000, 1000, basePwm, basePwm + 8, basePwm - 6, basePwm + 4],
+                rc_channels: [rcRoll, rcPitch, rcThrottle, 1500, 2000, 1000, 1000, rcAux4],
+              }),
+            },
+          });
+        }
         this.onMessage({
           op: 'message',
           topic: resolveTopicTemplate(

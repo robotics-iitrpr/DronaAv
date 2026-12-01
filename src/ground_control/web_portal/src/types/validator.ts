@@ -143,6 +143,9 @@ export interface DroneValidationSnapshot {
     i2c_bus?: ValidatorCheckItem;
     fc_sensors_loop?: ValidatorCheckItem;
     bms_health?: ValidatorCheckItem;
+    motors_idle?: ValidatorCheckItem;
+    rc_loopback?: ValidatorCheckItem;
+    floor_z_zero?: ValidatorCheckItem;
   };
 }
 
@@ -172,6 +175,7 @@ export interface PreFlightStatusSnapshot {
   swarm_verdict: SwarmVerdict;
   recommended_go: boolean;
   latched: boolean;
+  bypass_localization?: boolean;
   warmup_pct: number;
   active_drone_ids: string[];
   evicted_drone_ids: string[];
@@ -207,6 +211,7 @@ export interface PreFlightStatusSnapshot {
     motor_active_pulse: MotorPulseState | null;
     override_count: number;
     pulsed_motors?: Record<string, string[]>;
+    bypass_localization?: boolean;
   };
   motor_layout?: MotorLayoutItem[];
   drones: Record<string, DroneValidationSnapshot>;
@@ -259,7 +264,9 @@ export interface PreFlightAckPayload {
     | 'UPDATE_ALGO_PARAMS'
     | 'RECORD_OVERRIDE'
     | 'SET_PROFILE'
-    | 'SET_MOCK_SCENARIO';
+    | 'SET_MOCK_SCENARIO'
+    | 'SET_BYPASS_LOCALIZATION';
+  enabled?: boolean;
   drone_id?: string;
   all_drones?: boolean;
   status?: 'PASS' | 'FAIL' | 'PENDING';

@@ -34,6 +34,9 @@ export const MissionControlStrip: React.FC = () => {
   );
   const requestSessionRestart = useSwarmStore((s) => s.requestSessionRestart);
   const transitionActive = useSwarmStore((s) => s.transitionState.active);
+  const bypassLocalization = useSwarmStore((s) => s.bypassLocalization);
+  const setBypassLocalization = useSwarmStore((s) => s.setBypassLocalization);
+  const latchedInFlight = useSwarmStore((s) => s.preflightSnapshot.latched);
   const injectMockDriftSpike = useSwarmStore((s) => s.injectMockDriftSpike);
   const injectMockFreezeDrone = useSwarmStore((s) => s.injectMockFreezeDrone);
   const injectMockDropOdom = useSwarmStore((s) => s.injectMockDropOdom);
@@ -216,6 +219,56 @@ export const MissionControlStrip: React.FC = () => {
             <RotateCcw className="h-3.5 w-3.5 text-[#E11D48]" />
             <span>Restart Sim / Reset Session</span>
           </button>
+
+          <div className="h-5 w-px bg-[#D6E6F7]" />
+
+          {/* Bypass Localization (No-Cam Arm) Toggle Switch */}
+          <label
+            title="Bypass overhead camera & odometry errors in matrix AND allow trajectory_controller to arm in place with IMU only"
+            className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition select-none ${
+              bypassLocalization
+                ? 'border-amber-400 bg-amber-50 text-amber-900 shadow-2xs'
+                : 'border-[#D6E6F7] bg-[#F8FBFF] text-[#475569] hover:text-[#0F172A]'
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={bypassLocalization}
+              onChange={(e) => void setBypassLocalization(e.target.checked)}
+              className="sr-only"
+            />
+            <span
+              className={`relative inline-flex h-4 w-7 items-center rounded-full transition ${
+                bypassLocalization ? 'bg-amber-500' : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`inline-block h-3 w-3 transform rounded-full bg-white transition ${
+                  bypassLocalization ? 'translate-x-3.5' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+            <WifiOff
+              className={`h-3.5 w-3.5 ${
+                bypassLocalization ? 'text-amber-700' : 'text-slate-400'
+              }`}
+            />
+            <span>
+              {bypassLocalization
+                ? 'No-Cam Arm: ON (Loc Bypassed)'
+                : 'Bypass Localization'}
+            </span>
+          </label>
+
+          {latchedInFlight && (
+            <span
+              title="Ground-only tilt/gyro/RC checks are latched during flight; Critical Low Battery & Link remain live!"
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 font-mono text-[10px] font-extrabold text-[#0284C7]"
+            >
+              <Lock className="h-3 w-3" />
+              <span>IN-FLIGHT LATCH (LOW-BAT LIVE)</span>
+            </span>
+          )}
         </div>
 
         {/* Tier 3: Mock Mode Self-Healing & Fault Injectors (ONLY visible in Mock Mode) */}

@@ -319,7 +319,16 @@ export function evaluateSwarmTelemetry(
       velocity: hasOdom ? { ...raw.velocity } : null,
       rollDeg: raw.rollDeg,
       pitchDeg: raw.pitchDeg,
-      yawDeg: hasOdom ? raw.yawDeg : null,
+      yawDeg: raw.yawDeg,
+      gyroDps: raw.gyroDps ? { ...raw.gyroDps } : null,
+      accNormMps2: raw.accNormMps2,
+      fcDiag: raw.fcDiag
+        ? {
+            ...raw.fcDiag,
+            activeModes: [...raw.fcDiag.activeModes],
+            motorsPwm: [...raw.fcDiag.motorsPwm],
+          }
+        : null,
       targetPosition: hasTarget ? { ...raw.targetPosition } : null,
       targetYawDeg: hasTarget ? raw.targetYawDeg : null,
       driftDelta,
@@ -738,6 +747,7 @@ export interface ReadinessCheckContext {
   videoHealthy: boolean;
   drones: DroneLiveSnapshot[];
   estopPublishable: boolean;
+  bypassLocalization?: boolean;
 }
 
 export function runPreFlightValidation(
@@ -981,18 +991,20 @@ export function runPreFlightValidation(
     sysStatus = 'FAIL';
     sysMeasured = 'WS Disconnected';
     sysDetail = 'ROS 2 WebSocket server (127.0.0.1:8765) is unreachable.';
-  } else if (
-    freshOdomCount < expectedActiveCount ||
-    lowBatDrones.length > 0 ||
-    !readiness.estopPublishable
-  ) {
+  } else if (lowBatDrones.length > 0 || !readiness.estopPublishable) {
     sysStatus = 'FAIL';
     sysMeasured = `Odom ${freshOdomCount}/${expectedActiveCount} | E-Stop ${readiness.estopPublishable ? 'OK' : 'LOCKED'}`;
     sysDetail = !readiness.estopPublishable
       ? 'Remote E-Stop topic is not in websocket_server publish_allowlist!'
-      : lowBatDrones.length > 0
-        ? `Critical battery (<15%) reported on ${lowBatDrones.map((d) => d.namespace).join(', ')}.`
-        : `Only ${freshOdomCount}/${expectedActiveCount} active drones have fresh ROS odometry (<250 ms).`;
+      : `Critical battery (<15%) reported on ${lowBatDrones.map((d) => d.namespace).join(', ')} — Safe Land required!`;
+  } else if (freshOdomCount < expectedActiveCount) {
+    sysStatus = 'WARN';
+    sysMeasured = readiness.bypassLocalization
+      ? `No-Cam Arm Mode (${freshOdomCount}/${expectedActiveCount} Odom)`
+      : `Odom ${freshOdomCount}/${expectedActiveCount} (Advisory)`;
+    sysDetail = readiness.bypassLocalization
+      ? 'Bypass Localization enabled — single-drone in-place arming unlocked without overhead camera.'
+      : `Only ${freshOdomCount}/${expectedActiveCount} active drones have fresh ROS odometry (<250 ms). Toggle Bypass Localization for No-Cam bench arm.`;
   } else if (!readiness.videoHealthy) {
     sysStatus = 'WARN';
     sysMeasured = `Odom ${freshOdomCount}/${expectedActiveCount} | Video Offline`;

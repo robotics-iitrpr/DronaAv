@@ -234,6 +234,7 @@ export interface SwarmStoreState {
   motorPulse: MotorPulseState | null;
   configuredTagSizeM: number;
   originTagSizeM: number;
+  bypassLocalization: boolean;
   mockValidatorScenario: MockValidatorScenario;
   overrideModal: PreFlightOverrideModalState;
   overrideHistory: OverrideRecord[];
@@ -291,6 +292,8 @@ export interface SwarmStoreState {
   executeCommand: (action: CommandActionKey, droneIndex?: number) => Promise<void>;
   armDrone: (droneNamespace: string) => Promise<void>;
   landDrone: (droneNamespace: string) => Promise<void>;
+  calibrateDroneAcc: (droneNamespace: string) => Promise<void>;
+  alignDroneNosePlusX: (droneNamespace: string) => Promise<void>;
   killOrEvictDrone: (droneNamespace: string, reason?: string) => Promise<void>;
   cancelActiveFault: (droneNamespace?: string) => Promise<void>;
   dismissCommandBanner: () => void;
@@ -333,6 +336,7 @@ export interface SwarmStoreState {
     tagSizeM: number,
     originSizeM?: number
   ) => Promise<void>;
+  setBypassLocalization: (enabled: boolean) => Promise<void>;
   dispatchMotorTest: (req: MotorTestCommandPayload) => Promise<void>;
   stopAllMotors: () => Promise<void>;
   resetPreFlightForNextFlight: (preservePhysical?: boolean) => Promise<void>;
@@ -370,6 +374,7 @@ const alertLatch = {
   driftIds: new Set<string>(),
   proxPairs: new Set<string>(),
   locLostIds: new Set<string>(),
+  lowBatIds: new Set<string>(),
   seenSwarmEvents: new Set<string>(),
   lastAckCmdId: '',
   geofence: false,
@@ -380,6 +385,7 @@ function clearAlertLatches(): void {
   alertLatch.driftIds.clear();
   alertLatch.proxPairs.clear();
   alertLatch.locLostIds.clear();
+  alertLatch.lowBatIds.clear();
   alertLatch.seenSwarmEvents.clear();
   alertLatch.lastAckCmdId = '';
   alertLatch.geofence = false;
@@ -816,6 +822,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     motorPulse: null,
     configuredTagSizeM: initialTagSizeM,
     originTagSizeM: VALIDATOR_THRESHOLDS.defaultOriginTagSizeM,
+    bypassLocalization: false,
     mockValidatorScenario: 'all_pass',
     overrideModal: { open: false, pendingCommand: null },
     overrideHistory: [],
@@ -1074,7 +1081,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
               alertLatch.driftIds.delete(d.id);
             }
 
-            if (d.hasOdom && d.locLost) {
+            if (!cur.bypassLocalization && d.hasOdom && d.locLost) {
               if (!alertLatch.locLostIds.has(d.id)) {
                 alertLatch.locLostIds.add(d.id);
                 pushLog(
@@ -1092,6 +1099,39 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
                 `Localization Restored (${d.namespace})`,
                 `Fresh odometry lock resumed (${(d.locHz ?? 0).toFixed(0)} Hz).`
               );
+            }
+
+            // Live mid-flight critical low-battery Safe Land alert!
+            const inFlight =
+              Boolean(d.armed) ||
+              (d.rcPwm?.aux4 ?? 0) >= 1400 ||
+              (d.hasOdom && (d.position?.z ?? 0) > 0.18);
+            const critBat =
+              d.batteryV !== null &&
+              d.batteryV <
+                (inFlight
+                  ? VALIDATOR_THRESHOLDS.batteryInFlightCriticalV
+                  : VALIDATOR_THRESHOLDS.batteryAdvisoryV);
+            if (critBat && d.batteryV !== null) {
+              if (!alertLatch.lowBatIds.has(d.id)) {
+                alertLatch.lowBatIds.add(d.id);
+                pushLog(
+                  'ALERTS',
+                  'error',
+                  inFlight
+                    ? `CRITICAL IN-FLIGHT BATTERY (${d.namespace}: ${d.batteryV.toFixed(2)} V)`
+                    : `Low Pre-Flight Battery (${d.namespace}: ${d.batteryV.toFixed(2)} V)`,
+                  inFlight
+                    ? `1S LiPo dropped below ${VALIDATOR_THRESHOLDS.batteryInFlightCriticalV.toFixed(2)} V under load — click SAFE LAND immediately!`
+                    : `Replace 1S LiPo pack before arming.`
+                );
+              }
+            } else if (
+              d.batteryV !== null &&
+              d.batteryV > VALIDATOR_THRESHOLDS.batteryInFlightNominalV &&
+              alertLatch.lowBatIds.has(d.id)
+            ) {
+              alertLatch.lowBatIds.delete(d.id);
             }
           }
 
@@ -1158,6 +1198,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
             videoHealthy: Boolean(cur.videoHealth?.ok),
             drones,
             estopPublishable,
+            bypassLocalization: cur.bypassLocalization,
           }
         );
 
@@ -1222,6 +1263,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           warmupStartedMs: validatorWarmupAnchorMs,
           nowMs,
           overrideCount: cur.overrideHistory.length,
+          bypassLocalization: cur.bypassLocalization,
         });
 
         telemetryBuffer.pushContinuousSample(drones, kpis, nowMs);
@@ -1683,6 +1725,90 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       }
     },
 
+    calibrateDroneAcc: async (droneNamespace) => {
+      const cur = get();
+      const idx = cur.topicConfig.drones.findIndex(
+        (d) => d.namespace === droneNamespace
+      );
+      const srvName = `/${idx >= 0 ? `d${idx + 1}` : droneNamespace}_calibrate_acc`;
+      if (cur.sourceMode === 'mock') {
+        set({
+          commandBanner: {
+            id: `bnr_${Date.now()}`,
+            isEStop: false,
+            ok: true,
+            title: `ACC Calibration (${droneNamespace}) — ACK (Mock)`,
+            detail: `MSP_ACC_CALIBRATION (205) simulated for ${droneNamespace}`,
+            timestampMs: Date.now(),
+          },
+        });
+        pushLog('COMMANDS', 'success', `Calibrate ACC (${droneNamespace})`, `Simulated ${srvName}`);
+        return;
+      }
+      if (!runtimeWsClient) return;
+      const res = await runtimeWsClient.dispatchCommand(
+        {
+          label: `Calibrate ACC (${droneNamespace})`,
+          transport: 'service',
+          targetTemplate: srvName,
+          interfaceType: 'std_srvs/srv/Trigger',
+          payload: {},
+        },
+        srvName,
+        2000
+      );
+      set({
+        commandBanner: {
+          id: `bnr_${Date.now()}`,
+          isEStop: false,
+          ok: res.ok,
+          title: `Calibrate ACC (${droneNamespace}) — ${res.ok ? 'ROS ACK' : 'REFUSED'}`,
+          detail: res.message,
+          timestampMs: Date.now(),
+        },
+      });
+      pushLog('COMMANDS', res.ok ? 'success' : 'warn', `Calibrate ACC (${droneNamespace})`, res.message);
+    },
+
+    alignDroneNosePlusX: async (droneNamespace) => {
+      const cur = get();
+      const idx = cur.topicConfig.drones.findIndex(
+        (d) => d.namespace === droneNamespace
+      );
+      const topic = `/${idx >= 0 ? `d${idx + 1}` : droneNamespace}_align_nose`;
+      if (cur.sourceMode === 'mock' || !runtimeWsClient) {
+        set({
+          commandBanner: {
+            id: `bnr_${Date.now()}`,
+            isEStop: false,
+            ok: true,
+            title: `Align Nose +X (${droneNamespace}) — ACK`,
+            detail: `Calibrated marker_nose_deg along floor +X (${topic})`,
+            timestampMs: Date.now(),
+          },
+        });
+        pushLog('COMMANDS', 'success', `Align Nose +X (${droneNamespace})`, `Published align_plus_x -> ${topic}`);
+        return;
+      }
+      const res = await runtimeWsClient.dispatchRawPublish(
+        topic,
+        'std_msgs/msg/String',
+        { data: JSON.stringify({ mode: 'align_plus_x' }) },
+        900
+      );
+      set({
+        commandBanner: {
+          id: `bnr_${Date.now()}`,
+          isEStop: false,
+          ok: res.ok,
+          title: `Align Nose +X (${droneNamespace}) — ${res.ok ? 'ROS ACK' : 'FAILED'}`,
+          detail: res.message,
+          timestampMs: Date.now(),
+        },
+      });
+      pushLog('COMMANDS', res.ok ? 'success' : 'warn', `Align Nose +X (${droneNamespace})`, res.message);
+    },
+
     killOrEvictDrone: async (droneNamespace, reason = 'manual_disarm') => {
       const cur = get();
       const idx = cur.topicConfig.drones.findIndex(
@@ -2066,6 +2192,39 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         drone_tag_size_m: clamped,
         origin_tag_size_m: origClamped,
       });
+    },
+
+    setBypassLocalization: async (enabled) => {
+      const next = Boolean(enabled);
+      set({ bypassLocalization: next });
+      const cur = get();
+      if (cur.sourceMode === 'live' && runtimeWsClient?.isConnected()) {
+        const canBypassTopic = cur.discoveredTopics.some(
+          (t) => t.name === '/swarm/bypass_localization' && t.publishable
+        );
+        if (canBypassTopic) {
+          await runtimeWsClient.dispatchRawPublish(
+            '/swarm/bypass_localization',
+            'std_msgs/msg/Bool',
+            { data: next },
+            700
+          );
+        }
+      }
+      await publishPreflightAckIfLive({
+        action: 'SET_BYPASS_LOCALIZATION',
+        enabled: next,
+      });
+      pushLog(
+        'COMMANDS',
+        next ? 'warn' : 'info',
+        next
+          ? 'Bypass Localization ENABLED (No-Cam Arm)'
+          : 'Bypass Localization DISABLED (Full Odom Mode)',
+        next
+          ? 'Localization matrix errors masked and trajectory_controller unlocked for in-place arming (IMU still required).'
+          : 'Restored overhead camera & odometry pre-flight requirements.'
+      );
     },
 
     dispatchMotorTest: async (req) => {

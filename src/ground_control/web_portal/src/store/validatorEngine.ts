@@ -597,6 +597,7 @@ export interface ClientValidatorContext {
   warmupStartedMs: number;
   nowMs: number;
   overrideCount: number;
+  bypassLocalization?: boolean;
 }
 
 /**
@@ -684,16 +685,25 @@ export function evaluateTopBarGateSummary(
     tally(k, v, 'algo', false);
   }
 
-  const physKeys = [
-    'tags_mounted',
-    'tag_size_verified',
-    'tag_nose_orientation',
-    'arena_clear',
-  ] as const;
+  const bypassLoc = Boolean(
+    snapshot.bypass_localization ?? snapshot.operator_state?.bypass_localization
+  );
+  const physKeys = bypassLoc
+    ? (['arena_clear'] as const)
+    : ([
+        'tags_mounted',
+        'tag_size_verified',
+        'tag_nose_orientation',
+        'arena_clear',
+      ] as const);
   let physicalVerified = 0;
   for (const pk of physKeys) {
+    const confirmed = Boolean(snapshot.operator_state?.physical_checks?.[pk]);
+    if (snapshot.latched && !confirmed) {
+      continue;
+    }
     requiredTotal += 1;
-    if (snapshot.operator_state?.physical_checks?.[pk]) {
+    if (confirmed) {
       physicalVerified += 1;
       requiredPassed += 1;
     } else {
@@ -705,11 +715,14 @@ export function evaluateTopBarGateSummary(
   let motorsVerified = 0;
   const motorsTotal = activeIds.length;
   for (const ns of activeIds) {
-    requiredTotal += 1;
     const mc =
       snapshot.drones?.[ns]?.motor_clearance ??
       snapshot.operator_state?.motor_clearances?.[ns] ??
       'PENDING';
+    if (snapshot.latched && mc === 'PENDING') {
+      continue;
+    }
+    requiredTotal += 1;
     if (mc === 'PASS') {
       motorsVerified += 1;
       requiredPassed += 1;
@@ -864,7 +877,13 @@ export function resolveUnifiedPreFlightStatus(
       : Math.min(100, Math.round((elapsedWarmupSec / warmupSec) * 100));
   const inWarmup = isMock && scen === 'warmup';
 
-  const anyArmed = activeDrones.some((d) => d.armed === true);
+  const anyArmed = activeDrones.some(
+    (d) =>
+      d.armed === true ||
+      (d.rcPwm?.aux4 ?? 0) >= 1400 ||
+      (d.hasOdom && (d.position?.z ?? 0) > 0.18)
+  );
+  const bypassLoc = Boolean(ctx.bypassLocalization);
 
   // Build Pipeline Health Hops dynamically from TopicConfig templates
   const brokenPipe = isMock ? scen === 'pipeline_broken' : !ctx.wsConnected;
@@ -888,33 +907,58 @@ export function resolveUnifiedPreFlightStatus(
       (t) => t.name === estopTopic && t.publishable
     );
 
-  const hop1: PipelineHopReport = {
-    label: 'Vision -> Traj',
-    edge_type: 'continuous',
-    status: brokenPipe || !anyFreshOdom ? 'CRITICAL' : 'NOMINAL',
-    topic: odomTopic,
-    publisher_nodes: brokenPipe ? [] : ['aruco_odometry_bridge'],
-    subscriber_nodes: ['unified_healing_swarm'],
-    pub_count: brokenPipe ? 0 : 1,
-    sub_count: 1,
-    qos_match: true,
-    qos_summary: 'RELIABLE->RELIABLE',
-    publishable: true,
-    hz: brokenPipe ? 0 : 30.0,
-    age_ms: brokenPipe ? 1420 : 28,
-    failure_code: brokenPipe ? 'NO_PUBLISHER' : 'NONE',
-    check: makeCheck(
-      brokenPipe || !anyFreshOdom ? 'CRITICAL' : 'NOMINAL',
-      brokenPipe ? 0 : 30.0,
-      'Hz',
-      `>= ${VALIDATOR_THRESHOLDS.visionHzNominal} Hz, < ${VALIDATOR_THRESHOLDS.cameraFrameAgeCriticalMs} ms`,
-      'ros_graph',
-      brokenPipe || !anyFreshOdom
-        ? 'Vision/odometry publisher down or stale (> 250 ms).'
-        : 'Odometry streaming cleanly at 30.0 Hz (single owner, QoS matched).',
-      brokenPipe || !anyFreshOdom ? 'Start aruco_odometry_bridge or Gazebo sim.' : 'None'
-    ),
-  };
+  const hop1: PipelineHopReport = bypassLoc
+    ? {
+        label: 'Vision -> Traj',
+        edge_type: 'continuous',
+        status: 'N/A',
+        topic: odomTopic,
+        publisher_nodes: [],
+        subscriber_nodes: [],
+        pub_count: 0,
+        sub_count: 0,
+        qos_match: true,
+        qos_summary: 'BYPASSED',
+        publishable: true,
+        hz: 0,
+        age_ms: null,
+        failure_code: 'BYPASSED',
+        check: makeCheck(
+          'N/A',
+          'BYPASSED',
+          'mode',
+          'No-Cam Arm Mode',
+          'operator',
+          'Vision -> Traj hop bypassed via GCS No-Cam Arm switch.'
+        ),
+      }
+    : {
+        label: 'Vision -> Traj',
+        edge_type: 'continuous',
+        status: brokenPipe || !anyFreshOdom ? 'CRITICAL' : 'NOMINAL',
+        topic: odomTopic,
+        publisher_nodes: brokenPipe ? [] : ['aruco_odometry_bridge'],
+        subscriber_nodes: ['unified_healing_swarm'],
+        pub_count: brokenPipe ? 0 : 1,
+        sub_count: 1,
+        qos_match: true,
+        qos_summary: 'RELIABLE->RELIABLE',
+        publishable: true,
+        hz: brokenPipe ? 0 : 30.0,
+        age_ms: brokenPipe ? 1420 : 28,
+        failure_code: brokenPipe ? 'NO_PUBLISHER' : 'NONE',
+        check: makeCheck(
+          brokenPipe || !anyFreshOdom ? 'CRITICAL' : 'NOMINAL',
+          brokenPipe ? 0 : 30.0,
+          'Hz',
+          `>= ${VALIDATOR_THRESHOLDS.visionHzNominal} Hz, < ${VALIDATOR_THRESHOLDS.cameraFrameAgeCriticalMs} ms`,
+          'ros_graph',
+          brokenPipe || !anyFreshOdom
+            ? 'Vision/odometry publisher down or stale (> 250 ms).'
+            : 'Odometry streaming cleanly at 30.0 Hz (single owner, QoS matched).',
+          brokenPipe || !anyFreshOdom ? 'Start aruco_odometry_bridge or Gazebo sim.' : 'None'
+        ),
+      };
 
   const hop2: PipelineHopReport = {
     label: 'Traj -> Ctrl',
@@ -1064,70 +1108,132 @@ export function resolveUnifiedPreFlightStatus(
           : d.batteryV;
     if (simBat !== null) batVals.push(simBat);
 
+    const isInFlight =
+      !isMock &&
+      (Boolean(d.armed) ||
+        (d.rcPwm?.aux4 ?? 0) >= 1400 ||
+        (d.hasOdom && (d.position?.z ?? 0) > 0.18));
+    const hasFcLink =
+      d.rollDeg !== null || d.hasBattery || d.fcDiag !== null;
+
     const brokenThisDrone =
       (isMock && scen === 'pipeline_broken' && idx === ctx.drones.length - 1) ||
-      (!isMock && (!d.hasOdom || d.locLost));
+      (!isMock &&
+        (bypassLoc
+          ? !hasFcLink && (!d.hasOdom || d.locLost)
+          : !d.hasOdom || d.locLost));
 
     const commsCheck = makeCheck(
       brokenThisDrone ? 'CRITICAL' : 'NOMINAL',
       brokenThisDrone ? 'STALE' : 24,
       'ms',
       `< ${SAFETY_THRESHOLDS.locStaleTimeoutMs} ms`,
-      'odom/fc',
+      bypassLoc ? 'fc_status' : 'odom/fc',
       brokenThisDrone
         ? `No fresh telemetry received from ${d.namespace}.`
         : `Fresh link on ${d.namespace} (24 ms).`,
-      brokenThisDrone ? `Verify ${d.namespace} power & localization.` : 'None'
+      brokenThisDrone ? `Verify ${d.namespace} power & Wi-Fi link.` : 'None'
     );
 
     const tNom = VALIDATOR_THRESHOLDS.imuTiltNominalDeg;
     const tAdv = VALIDATOR_THRESHOLDS.imuTiltAdvisoryDeg;
     const levelStatus: CheckStatus =
       simTilt <= tNom ? 'NOMINAL' : simTilt <= tAdv ? 'ADVISORY' : 'CRITICAL';
-    const levelCheck = makeCheck(
-      anyArmed && !isMock ? 'NOMINAL' : levelStatus,
-      Number(simTilt.toFixed(2)),
-      'deg',
-      `<= ${tNom.toFixed(1)} deg`,
-      'imu',
-      levelStatus === 'CRITICAL'
-        ? `Excessive floor tilt ${simTilt.toFixed(1)}° (> ${tAdv.toFixed(1)}°) on ${d.namespace}!`
-        : `Floor tilt ${simTilt.toFixed(1)}° within limits.`,
-      levelStatus === 'NOMINAL'
-        ? 'None'
-        : 'Place drone flat on landing pad and run Acc Calibration.'
+    const levelCheck = isInFlight
+      ? makeCheck(
+          'NOMINAL',
+          'In-Flight',
+          'deg',
+          'Latched while armed',
+          'flight_latch',
+          'Ground tilt check masked while drone is armed/airborne.'
+        )
+      : makeCheck(
+          levelStatus,
+          Number(simTilt.toFixed(2)),
+          'deg',
+          `<= ${tNom.toFixed(1)} deg`,
+          'imu',
+          levelStatus === 'CRITICAL'
+            ? `Excessive floor tilt ${simTilt.toFixed(1)}° (> ${tAdv.toFixed(1)}°) on ${d.namespace}!`
+            : `Floor tilt ${simTilt.toFixed(1)}° within limits.`,
+          levelStatus === 'NOMINAL'
+            ? 'None'
+            : 'Place drone flat on landing pad and run Acc Calibration.'
+        );
+
+    const gravCheck = isInFlight
+      ? makeCheck(
+          'NOMINAL',
+          'In-Flight',
+          'm/s^2',
+          'Latched while armed',
+          'flight_latch',
+          'Ground stationary IMU/gyro check masked while drone is armed/airborne.'
+        )
+      : makeCheck(
+          brokenThisDrone ? 'PENDING' : 'NOMINAL',
+          0.06,
+          'm/s^2',
+          `|a-g|<=${VALIDATOR_THRESHOLDS.accelNormTolNominalMps2.toFixed(2)}, gyro<=${VALIDATOR_THRESHOLDS.gyroBiasNominalDps.toFixed(1)}dps`,
+          'imu',
+          `Gravity norm ${VALIDATOR_THRESHOLDS.gravityMps2.toFixed(2)} m/s^2, gyro bias 0.4 dps (live bus verified).`
+        );
+
+    const bypassItem = makeCheck(
+      'N/A',
+      'BYPASSED',
+      'mode',
+      'No-Cam Arm Mode',
+      'operator',
+      'Localization bypassed via GCS switch for in-place arming.'
     );
 
-    const gravCheck = makeCheck(
-      brokenThisDrone ? 'PENDING' : 'NOMINAL',
-      0.06,
-      'm/s^2',
-      `|a-g|<=${VALIDATOR_THRESHOLDS.accelNormTolNominalMps2.toFixed(2)}, gyro<=${VALIDATOR_THRESHOLDS.gyroBiasNominalDps.toFixed(1)}dps`,
-      'imu',
-      `Gravity norm ${VALIDATOR_THRESHOLDS.gravityMps2.toFixed(2)} m/s^2, gyro bias 0.4 dps (live bus verified).`
-    );
-
-    const skewCheck = makeCheck(
-      brokenThisDrone ? 'PENDING' : 'NOMINAL',
-      0.7,
-      'deg',
-      `<= ${VALIDATOR_THRESHOLDS.camImuSkewNominalDeg.toFixed(1)} deg`,
-      'cam+imu',
-      'ArUco tag plane agrees with IMU (skew 0.7°).'
-    );
+    const skewCheck = bypassLoc
+      ? bypassItem
+      : isInFlight
+        ? makeCheck(
+            'NOMINAL',
+            'In-Flight',
+            'deg',
+            'Latched while armed',
+            'flight_latch',
+            'Camera-vs-IMU ground skew check masked while airborne.'
+          )
+        : makeCheck(
+            brokenThisDrone ? 'PENDING' : 'NOMINAL',
+            0.7,
+            'deg',
+            `<= ${VALIDATOR_THRESHOLDS.camImuSkewNominalDeg.toFixed(1)} deg`,
+            'cam+imu',
+            'ArUco tag plane agrees with IMU (skew 0.7°).'
+          );
 
     const yawOff = Number(wrapDeg180(2.4 - idx * 0.5).toFixed(1));
-    const yawCheck = makeCheck(
-      brokenThisDrone ? 'PENDING' : 'NOMINAL',
-      0.35,
-      'deg',
-      `sigma <= ${VALIDATOR_THRESHOLDS.yawSigmaNominalDeg.toFixed(1)} deg`,
-      'imu+cam',
-      `Heading stable (sigma=0.35°, offset=${yawOff >= 0 ? '+' : ''}${yawOff}°).`
-    );
+    const yawCheck = isInFlight
+      ? makeCheck(
+          'NOMINAL',
+          'In-Flight',
+          'deg',
+          'Latched while armed',
+          'flight_latch',
+          'Stationary heading jitter check masked while airborne.'
+        )
+      : makeCheck(
+          brokenThisDrone ? 'PENDING' : 'NOMINAL',
+          0.35,
+          'deg',
+          `sigma <= ${VALIDATOR_THRESHOLDS.yawSigmaNominalDeg.toFixed(1)} deg`,
+          'imu+cam',
+          `Heading stable (sigma=0.35°, offset=${yawOff >= 0 ? '+' : ''}${yawOff}°).`
+        );
 
-    const bNom = VALIDATOR_THRESHOLDS.batteryNominalV;
-    const bAdv = VALIDATOR_THRESHOLDS.batteryAdvisoryV;
+    const bNom = isInFlight
+      ? VALIDATOR_THRESHOLDS.batteryInFlightNominalV
+      : VALIDATOR_THRESHOLDS.batteryNominalV;
+    const bAdv = isInFlight
+      ? VALIDATOR_THRESHOLDS.batteryInFlightCriticalV
+      : VALIDATOR_THRESHOLDS.batteryAdvisoryV;
     let batCheck: ValidatorCheckItem;
     if (!batReq && simBat === null) {
       batCheck = makeCheck('N/A', 'N/A', 'V', 'Sim Mode', 'sim', 'Simulated vehicle (1S LiPo N/A).');
@@ -1140,8 +1246,12 @@ export function resolveUnifiedPreFlightStatus(
         'V',
         `>= ${bNom.toFixed(2)} V`,
         'fc_status',
-        `1S LiPo ${simBat.toFixed(2)} V critically low (< ${bAdv.toFixed(2)} V load-sag risk)!`,
-        'Replace with freshly charged 1S 600 mAh LiPo.'
+        isInFlight
+          ? `CRITICAL IN-FLIGHT LOW BATTERY (${simBat.toFixed(2)} V < ${bAdv.toFixed(2)} V under load)!`
+          : `1S LiPo ${simBat.toFixed(2)} V critically low (< ${bAdv.toFixed(2)} V load-sag risk)!`,
+        isInFlight
+          ? 'Trigger SAFE LAND immediately (/dN_land or Land All)!'
+          : 'Replace with freshly charged 1S 600 mAh LiPo.'
       );
     } else if (simBat < bNom) {
       batCheck = makeCheck(
@@ -1150,8 +1260,12 @@ export function resolveUnifiedPreFlightStatus(
         'V',
         `>= ${bNom.toFixed(2)} V`,
         'fc_status',
-        `1S LiPo ${simBat.toFixed(2)} V partially depleted.`,
-        'Charge above 3.95 V for full wave endurance.'
+        isInFlight
+          ? `In-flight 1S LiPo sag (${simBat.toFixed(2)} V < ${bNom.toFixed(2)} V under load) — prepare to land.`
+          : `1S LiPo ${simBat.toFixed(2)} V partially depleted.`,
+        isInFlight
+          ? 'Finish maneuver and initiate Safe Land soon.'
+          : 'Charge above 3.95 V for full wave endurance.'
       );
     } else {
       batCheck = makeCheck(
@@ -1160,29 +1274,51 @@ export function resolveUnifiedPreFlightStatus(
         'V',
         `>= ${bNom.toFixed(2)} V`,
         'fc_status',
-        `Healthy 1S LiPo resting voltage (${simBat.toFixed(2)} V).`
+        isInFlight
+          ? `In-flight 1S LiPo healthy under load (${simBat.toFixed(2)} V).`
+          : `Healthy 1S LiPo resting voltage (${simBat.toFixed(2)} V).`
       );
     }
 
-    const fovMCheck = makeCheck(
-      brokenThisDrone ? 'PENDING' : 'NOMINAL',
-      'Inner 80%',
-      'fov',
-      'Inside inner 80%',
-      'camera',
-      `${d.namespace} sits inside inner 80% overhead lens frame.`
-    );
+    const fovMCheck = bypassLoc
+      ? bypassItem
+      : isInFlight
+        ? makeCheck(
+            'NOMINAL',
+            'In-Flight',
+            'fov',
+            'Latched while armed',
+            'flight_latch',
+            'Floor takeoff FOV border check masked while airborne.'
+          )
+        : makeCheck(
+            brokenThisDrone ? 'PENDING' : 'NOMINAL',
+            'Inner 80%',
+            'fov',
+            'Inside inner 80%',
+            'camera',
+            `${d.namespace} sits inside inner 80% overhead lens frame.`
+          );
 
-    const rcCheck = makeCheck(
-      rcReq ? 'NOMINAL' : 'N/A',
-      rcReq ? VALIDATOR_THRESHOLDS.rcNeutralPwm : 'N/A',
-      'us',
-      `${VALIDATOR_THRESHOLDS.rcNeutralPwm}±${VALIDATOR_THRESHOLDS.rcNeutralTolNominal}, T<=${VALIDATOR_THRESHOLDS.rcIdleThrottleMax}`,
-      'rc',
-      rcReq
-        ? `Pre-arm RC sticks neutral (${VALIDATOR_THRESHOLDS.rcNeutralPwm} us) and throttle idle (${MOTOR_TEST_LIMITS.idlePwm} us).`
-        : 'Gazebo Twist mode (MSP RC N/A).'
-    );
+    const rcCheck = isInFlight
+      ? makeCheck(
+          'NOMINAL',
+          'In-Flight',
+          'us',
+          'Latched while armed',
+          'flight_latch',
+          'Pre-arm RC neutral/idle check masked during active flight.'
+        )
+      : makeCheck(
+          rcReq ? 'NOMINAL' : 'N/A',
+          rcReq ? VALIDATOR_THRESHOLDS.rcNeutralPwm : 'N/A',
+          'us',
+          `${VALIDATOR_THRESHOLDS.rcNeutralPwm}±${VALIDATOR_THRESHOLDS.rcNeutralTolNominal}, T<=${VALIDATOR_THRESHOLDS.rcIdleThrottleMax}`,
+          'rc',
+          rcReq
+            ? `Pre-arm RC sticks neutral (${VALIDATOR_THRESHOLDS.rcNeutralPwm} us) and throttle idle (${MOTOR_TEST_LIMITS.idlePwm} us).`
+            : 'Gazebo Twist mode (MSP RC N/A).'
+        );
 
     const checks = {
       comms_heartbeat: commsCheck,
@@ -1226,7 +1362,25 @@ export function resolveUnifiedPreFlightStatus(
   const spNom = VALIDATOR_THRESHOLDS.floorSpacingNominalM;
   const spAdv = VALIDATOR_THRESHOLDS.floorSpacingAdvisoryM;
   let floorSpCheck: ValidatorCheckItem;
-  if (activeDrones.length <= 1) {
+  if (bypassLoc) {
+    floorSpCheck = makeCheck(
+      'N/A',
+      'BYPASSED',
+      'm',
+      'No-Cam Arm Mode',
+      'operator',
+      'Floor spacing check bypassed in No-Cam Arm Mode.'
+    );
+  } else if (anyArmed && !isMock) {
+    floorSpCheck = makeCheck(
+      'NOMINAL',
+      'In-Flight',
+      'm',
+      'Latched while armed',
+      'flight_latch',
+      'Takeoff floor spacing check masked during active flight.'
+    );
+  } else if (activeDrones.length <= 1) {
     floorSpCheck = makeCheck('NOMINAL', 1.0, 'm', `>= ${spNom.toFixed(2)} m`, 'odom', 'Single active drone.');
   } else if (fKeys.length < 2) {
     floorSpCheck = makeCheck(
@@ -1311,52 +1465,68 @@ export function resolveUnifiedPreFlightStatus(
     `${readyCnt} of ${activeDrones.length} active drones nominal.`
   );
 
-  const cameraChecks = {
-    stream_fps_age: makeCheck(
-      brokenPipe ? 'CRITICAL' : 'NOMINAL',
-      brokenPipe ? 0 : 30.0,
-      'FPS',
-      '>= 25 FPS',
-      'camera',
-      brokenPipe ? 'Camera / odometry stream offline.' : 'Overhead stream 30.0 FPS (28 ms).'
-    ),
-    optics_exposure_sharpness: makeCheck(
-      'NOMINAL',
-      265,
-      'var',
-      '>= 80',
-      'camera',
-      'Sharpness 265, exposure 128, glare 0.2%.'
-    ),
-    origin_lock: makeCheck(
-      brokenPipe ? 'CRITICAL' : 'NOMINAL',
-      brokenPipe ? 0 : 100,
-      '%',
-      '>= 90%',
-      'camera',
-      brokenPipe
-        ? `Origin Tag ID ${SAFETY_THRESHOLDS.originArucoTagId} unlocked.`
-        : `Origin Tag ID ${SAFETY_THRESHOLDS.originArucoTagId} locked (100%, 0 duplicates).`
-    ),
-    tag_size_sync: makeCheck(
-      'NOMINAL',
-      Number((ctx.configuredTagSizeM * 1000).toFixed(1)),
-      'mm',
-      'Synced',
-      'camera',
-      `Configured tag size ${(ctx.configuredTagSizeM * 1000).toFixed(1)} mm active.`
-    ),
-    frozen_frame: makeCheck(
-      ctx.profileId === 'hardware_pluto' ? 'NOMINAL' : 'N/A',
-      ctx.profileId === 'hardware_pluto' ? false : 'N/A',
-      'bool',
-      'False',
-      'camera',
-      ctx.profileId === 'hardware_pluto'
-        ? 'Live USB frame noise verified.'
-        : 'Static-scene pixel-diff disabled in simulation.'
-    ),
-  };
+  const bypassCamCheck = makeCheck(
+    'N/A',
+    'BYPASSED',
+    'mode',
+    'No-Cam Arm Mode',
+    'operator',
+    'Overhead camera localization bypassed via GCS switch.'
+  );
+  const cameraChecks = bypassLoc
+    ? {
+        stream_fps_age: bypassCamCheck,
+        optics_exposure_sharpness: bypassCamCheck,
+        origin_lock: bypassCamCheck,
+        tag_size_sync: bypassCamCheck,
+        frozen_frame: bypassCamCheck,
+      }
+    : {
+        stream_fps_age: makeCheck(
+          brokenPipe ? 'CRITICAL' : 'NOMINAL',
+          brokenPipe ? 0 : 30.0,
+          'FPS',
+          '>= 25 FPS',
+          'camera',
+          brokenPipe ? 'Camera / odometry stream offline.' : 'Overhead stream 30.0 FPS (28 ms).'
+        ),
+        optics_exposure_sharpness: makeCheck(
+          'NOMINAL',
+          265,
+          'var',
+          '>= 80',
+          'camera',
+          'Sharpness 265, exposure 128, glare 0.2%.'
+        ),
+        origin_lock: makeCheck(
+          brokenPipe ? 'CRITICAL' : 'NOMINAL',
+          brokenPipe ? 0 : 100,
+          '%',
+          '>= 90%',
+          'camera',
+          brokenPipe
+            ? `Origin Tag ID ${SAFETY_THRESHOLDS.originArucoTagId} unlocked.`
+            : `Origin Tag ID ${SAFETY_THRESHOLDS.originArucoTagId} locked (100%, 0 duplicates).`
+        ),
+        tag_size_sync: makeCheck(
+          'NOMINAL',
+          Number((ctx.configuredTagSizeM * 1000).toFixed(1)),
+          'mm',
+          'Synced',
+          'camera',
+          `Configured tag size ${(ctx.configuredTagSizeM * 1000).toFixed(1)} mm active.`
+        ),
+        frozen_frame: makeCheck(
+          ctx.profileId === 'hardware_pluto' ? 'NOMINAL' : 'N/A',
+          ctx.profileId === 'hardware_pluto' ? false : 'N/A',
+          'bool',
+          'False',
+          'camera',
+          ctx.profileId === 'hardware_pluto'
+            ? 'Live USB frame noise verified.'
+            : 'Static-scene pixel-diff disabled in simulation.'
+        ),
+      };
 
   // Operator checks
   const phys =
@@ -1384,70 +1554,102 @@ export function resolveUnifiedPreFlightStatus(
   const passMotors = activeMotorStatuses.filter((s) => s === 'PASS').length;
   const anyFailMotor = activeMotorStatuses.some((s) => s === 'FAIL');
 
+  const inFlightLatch = anyArmed && !isMock;
+  const makePhysOp = (
+    done: boolean,
+    okReason: string,
+    pendReason: string,
+    hint: string,
+    locOnly = false
+  ): ValidatorCheckItem => {
+    if (!done && locOnly && bypassLoc) {
+      return makeCheck(
+        'N/A',
+        'BYPASSED',
+        'ack',
+        'No-Cam Arm Mode',
+        'operator',
+        `${okReason.replace('confirmed.', 'bypassed in No-Cam Arm Mode.')}`
+      );
+    }
+    if (!done && inFlightLatch) {
+      return makeCheck(
+        'N/A',
+        'In-Flight',
+        'ack',
+        'Latched while armed',
+        'flight_latch',
+        'Operator ground check masked during active flight.'
+      );
+    }
+    return makeCheck(
+      done ? 'NOMINAL' : 'PENDING',
+      done,
+      'ack',
+      'Confirmed',
+      'operator',
+      done ? okReason : pendReason,
+      done ? 'None' : hint
+    );
+  };
+
   const operatorChecks = {
-    tags_mounted: makeCheck(
-      phys.tags_mounted ? 'NOMINAL' : 'PENDING',
+    tags_mounted: makePhysOp(
       phys.tags_mounted,
-      'ack',
-      'Confirmed',
-      'operator',
-      phys.tags_mounted
-        ? 'Physical ArUco mounting confirmed.'
-        : 'Confirm every drone has its ArUco tag mounted flat.',
-      phys.tags_mounted ? 'None' : 'Check physical tag mounting toggle.'
+      'Physical ArUco mounting confirmed.',
+      'Confirm every drone has its ArUco tag mounted flat.',
+      'Check physical tag mounting toggle.',
+      true
     ),
-    tag_size_verified: makeCheck(
-      phys.tag_size_verified ? 'NOMINAL' : 'PENDING',
+    tag_size_verified: makePhysOp(
       phys.tag_size_verified,
-      'ack',
-      'Confirmed',
-      'operator',
-      phys.tag_size_verified
-        ? `Tag size ${(ctx.configuredTagSizeM * 1000).toFixed(1)} mm verified.`
-        : `Confirm physical tag square matches ${(ctx.configuredTagSizeM * 1000).toFixed(1)} mm.`,
-      phys.tag_size_verified ? 'None' : 'Measure tag black square & confirm.'
+      `Tag size ${(ctx.configuredTagSizeM * 1000).toFixed(1)} mm verified.`,
+      `Confirm physical tag square matches ${(ctx.configuredTagSizeM * 1000).toFixed(1)} mm.`,
+      'Measure tag black square & confirm.',
+      true
     ),
-    tag_nose_orientation: makeCheck(
-      phys.tag_nose_orientation ? 'NOMINAL' : 'PENDING',
+    tag_nose_orientation: makePhysOp(
       phys.tag_nose_orientation,
-      'ack',
-      'Confirmed',
-      'operator',
-      phys.tag_nose_orientation
-        ? 'Tag top-edge nose alignment confirmed.'
-        : 'Confirm ArUco top orientation stripe faces drone nose.',
-      phys.tag_nose_orientation ? 'None' : 'Verify nose orientation diagram.'
+      'Tag top-edge nose alignment confirmed.',
+      'Confirm ArUco top orientation stripe faces drone nose.',
+      'Verify nose orientation diagram.',
+      true
     ),
-    arena_clear: makeCheck(
-      phys.arena_clear ? 'NOMINAL' : 'PENDING',
+    arena_clear: makePhysOp(
       phys.arena_clear,
-      'ack',
-      'Confirmed',
-      'operator',
-      phys.arena_clear
-        ? `Origin ID ${SAFETY_THRESHOLDS.originArucoTagId}, propellers & arena clearance confirmed.`
-        : `Confirm Origin ID ${SAFETY_THRESHOLDS.originArucoTagId} flat, props tight, and arena clear.`,
-      phys.arena_clear ? 'None' : 'Complete arena physical walkthrough.'
+      `Origin ID ${SAFETY_THRESHOLDS.originArucoTagId}, propellers & arena clearance confirmed.`,
+      `Confirm Origin ID ${SAFETY_THRESHOLDS.originArucoTagId} flat, props tight, and arena clear.`,
+      'Complete arena physical walkthrough.'
     ),
-    motors_verified: makeCheck(
-      anyFailMotor
-        ? 'CRITICAL'
-        : passMotors === activeDrones.length && activeDrones.length > 0
-          ? 'NOMINAL'
-          : 'PENDING',
-      `${passMotors}/${activeDrones.length} PASS`,
-      'ack',
-      'All PASS',
-      'operator',
-      anyFailMotor
-        ? 'One or more drone motor bench tests marked FAIL!'
-        : passMotors === activeDrones.length
-          ? 'All active drone motors verified.'
-          : `Motor bench verification pending (${passMotors}/${activeDrones.length}).`,
-      passMotors === activeDrones.length
-        ? 'None'
-        : 'Test M5-M8 in Motor Workbench or mark verified.'
-    ),
+    motors_verified:
+      !anyFailMotor && passMotors < activeDrones.length && inFlightLatch
+        ? makeCheck(
+            'N/A',
+            'In-Flight',
+            'ack',
+            'Latched while armed',
+            'flight_latch',
+            'Disarmed motor bench check masked during active flight.'
+          )
+        : makeCheck(
+            anyFailMotor
+              ? 'CRITICAL'
+              : passMotors === activeDrones.length && activeDrones.length > 0
+                ? 'NOMINAL'
+                : 'PENDING',
+            `${passMotors}/${activeDrones.length} PASS`,
+            'ack',
+            'All PASS',
+            'operator',
+            anyFailMotor
+              ? 'One or more drone motor bench tests marked FAIL!'
+              : passMotors === activeDrones.length
+                ? 'All active drone motors verified.'
+                : `Motor bench verification pending (${passMotors}/${activeDrones.length}).`,
+            passMotors === activeDrones.length
+              ? 'None'
+              : 'Test M5-M8 in Motor Workbench or mark verified.'
+          ),
   };
 
   const warnings: ValidatorWarningEntry[] = [];
@@ -1512,6 +1714,7 @@ export function resolveUnifiedPreFlightStatus(
       swarm_verdict: swarmVerdict,
       recommended_go: swarmVerdict === 'FLIGHT_READY',
       latched: anyArmed && !isMock,
+      bypass_localization: bypassLoc,
       warmup_pct: warmupPct,
       active_drone_ids: activeDrones.map((d) => d.namespace),
       evicted_drone_ids: evictedDrones.map((d) => d.namespace),
@@ -1537,6 +1740,7 @@ export function resolveUnifiedPreFlightStatus(
         motor_active_pulse: ctx.motorPulse,
         override_count: ctx.overrideCount,
         pulsed_motors: ctx.pulsedMotors ?? {},
+        bypass_localization: bypassLoc,
       },
       motor_layout: [...PRIMUS_V5_MOTOR_LAYOUT],
       drones: dronesOut,

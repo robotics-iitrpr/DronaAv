@@ -699,6 +699,128 @@ class TestPreFlightValidatorSuite(unittest.TestCase):
         self.assertEqual(snap['swarm_checks']['board_uid_parity']['status'], CheckStatus.ADVISORY.value)
         self.assertNotEqual(snap['swarm_verdict'], SwarmVerdict.NO_GO.value)
 
+    def test_bypass_localization_and_midflight_latching_with_live_low_battery(self) -> None:
+        core = PreFlightValidatorCore(
+            config=self.cfg,
+            profile_id='hardware_pluto',
+            num_drones=1,
+            now_sec=0.0,
+        )
+        core.algo_params['circle_radius'] = 0.50
+
+        # 1. Single Pluto connected over Wi-Fi WITHOUT camera/odom -> camera checks CRITICAL initially
+        for step in range(12):
+            t = 0.4 + step * 0.25
+            core.ingest_fc_status(
+                'd1',
+                {
+                    'tcp_connected': True,
+                    'armed': False,
+                    'roll_deg': 0.4,
+                    'pitch_deg': -0.2,
+                    'yaw_deg': 45.0,
+                    'acc_x': 1.0,
+                    'acc_y': -1.0,
+                    'acc_z': 512.0,
+                    'gyro_x': 2.0,
+                    'gyro_y': -1.0,
+                    'gyro_z': 1.0,
+                    'battery_v': 4.05,
+                    'rc_channels': [1500, 1500, 1000, 1500, 2000, 1000, 1000, 1200],
+                },
+                t,
+            )
+
+        snap_no_cam = core.evaluate(now_sec=3.0)
+        self.assertEqual(
+            snap_no_cam['camera_checks']['stream_fps_age']['status'],
+            CheckStatus.CRITICAL.value,
+        )
+        self.assertEqual(snap_no_cam['swarm_verdict'], SwarmVerdict.NO_GO.value)
+
+        # 2. Toggle Bypass Localization ON + confirm arena_clear + motor_clearance -> FLIGHT_READY without odom!
+        ok, _ = core.apply_ack({'action': 'SET_BYPASS_LOCALIZATION', 'enabled': True}, 3.1)
+        self.assertTrue(ok)
+        core.apply_ack({'action': 'SET_PHYSICAL_CHECKS', 'checks': {'arena_clear': True}}, 3.1)
+        core.apply_ack({'action': 'SET_MOTOR_CLEARANCE', 'all_drones': True, 'status': 'PASS'}, 3.1)
+
+        snap_byp = core.evaluate(now_sec=3.2)
+        self.assertTrue(snap_byp['bypass_localization'])
+        self.assertEqual(
+            snap_byp['camera_checks']['stream_fps_age']['status'],
+            CheckStatus.NA.value,
+        )
+        self.assertEqual(snap_byp['swarm_verdict'], SwarmVerdict.FLIGHT_READY.value)
+
+        # 3. Disable bypass, provide normal odom, then ARM & fly aggressively (bank 16 deg, gyro 45 dps, throttle 1780)
+        core.apply_ack({'action': 'SET_BYPASS_LOCALIZATION', 'enabled': False}, 3.3)
+        core.ingest_odometry('d1', {'x': 0.35, 'y': -0.20, 'z': 0.85, 'qw': 1.0}, 3.5)
+        core.ingest_fc_status(
+            'd1',
+            {
+                'tcp_connected': True,
+                'armed': True,
+                'roll_deg': 16.0,
+                'pitch_deg': -11.5,
+                'yaw_deg': 110.0,
+                'acc_x': 120.0,
+                'acc_y': -95.0,
+                'acc_z': 590.0,
+                'gyro_x': 740.0,   # ~45 dps!
+                'gyro_y': -520.0,
+                'gyro_z': 380.0,
+                'battery_v': 3.74,  # Normal load sag in flight (>= 3.68 V)
+                'rc_channels': [1590, 1420, 1780, 1540, 2000, 1500, 1000, 1500],
+                'msp_motor': [1000, 1000, 1000, 1000, 1760, 1790, 1750, 1800],
+            },
+            3.5,
+        )
+        snap_fly = core.evaluate(now_sec=3.5)
+        d1_fly = snap_fly['drones']['d1']['checks']
+        self.assertTrue(snap_fly['latched'])
+        for gkey in (
+            'imu_level',
+            'imu_gravity_gyro',
+            'cam_imu_skew',
+            'yaw_stability',
+            'floor_fov_margin',
+            'rc_neutral',
+            'motors_idle',
+            'floor_z_zero',
+        ):
+            self.assertIn(
+                d1_fly[gkey]['status'],
+                (CheckStatus.NOMINAL.value, CheckStatus.NA.value),
+                f'{gkey} falsely errored mid-flight: {d1_fly[gkey]}',
+            )
+        self.assertEqual(d1_fly['battery_1s']['status'], CheckStatus.NOMINAL.value)
+
+        # 4. Mid-flight battery drops critically to 3.44 V (< 3.52 V) -> MUST fire CRITICAL Safe Land alert!
+        core.ingest_fc_status(
+            'd1',
+            {
+                'tcp_connected': True,
+                'armed': True,
+                'roll_deg': 12.0,
+                'pitch_deg': -6.0,
+                'yaw_deg': 112.0,
+                'acc_x': 80.0,
+                'acc_y': -50.0,
+                'acc_z': 540.0,
+                'gyro_x': 300.0,
+                'gyro_y': -200.0,
+                'gyro_z': 150.0,
+                'battery_v': 3.44,
+                'rc_channels': [1540, 1470, 1810, 1500, 2000, 1500, 1000, 1500],
+            },
+            3.7,
+        )
+        snap_low_bat = core.evaluate(now_sec=3.7)
+        bat_c = snap_low_bat['drones']['d1']['checks']['battery_1s']
+        self.assertEqual(bat_c['status'], CheckStatus.CRITICAL.value)
+        self.assertIn('SAFE LAND', bat_c['action'].upper())
+        self.assertEqual(snap_low_bat['drones']['d1']['verdict'], SwarmVerdict.NO_GO.value)
+
 
 if __name__ == '__main__':
     unittest.main()

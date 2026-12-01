@@ -172,6 +172,9 @@ class PreFlightValidatorNode(Node):
         self.create_subscription(
             Bool, '/aruco/origin_locked', self._on_origin_locked, 10
         )
+        self.create_subscription(
+            Bool, '/swarm/bypass_localization', self._on_bypass_localization, 10
+        )
 
         self._setup_profile_subscriptions()
 
@@ -454,6 +457,12 @@ class PreFlightValidatorNode(Node):
         if self.mock_mode:
             return
         self.core.ingest_origin_locked(bool(msg.data), time.monotonic())
+
+    def _on_bypass_localization(self, msg: Bool) -> None:
+        self.core.apply_ack(
+            {'action': 'SET_BYPASS_LOCALIZATION', 'enabled': bool(msg.data)},
+            time.monotonic(),
+        )
 
     def _on_estop(self, _msg: Empty) -> None:
         self._stop_all_motors()
@@ -904,6 +913,39 @@ class PreFlightValidatorNode(Node):
             allow_multiple_publishers=True,
             publishable=bool(ws_estop_pub or ws_running),
         )
+
+        if self.core.bypass_localization:
+            byp_hop1_chk = make_check(
+                CheckStatus.NA.value,
+                'BYPASSED',
+                'mode',
+                'No-Cam Arm Mode',
+                'operator',
+                'Vision -> Traj hop bypassed via GCS No-Cam Arm switch.',
+                'None',
+            )
+            hop1 = {
+                **hop1,
+                'status': CheckStatus.NA.value,
+                'failure_code': 'BYPASSED',
+                'check': byp_hop1_chk,
+            }
+            if not eff_pubs2:
+                byp_hop2_chk = make_check(
+                    CheckStatus.NA.value,
+                    'BYPASSED',
+                    'mode',
+                    'Optional in No-Cam Arm',
+                    'operator',
+                    'Trajectory planner optional during in-place No-Cam bench arm.',
+                    'None',
+                )
+                hop2 = {
+                    **hop2,
+                    'status': CheckStatus.NA.value,
+                    'failure_code': 'BYPASSED',
+                    'check': byp_hop2_chk,
+                }
 
         self._cached_pipeline_hops = {
             'vision_to_traj': hop1,

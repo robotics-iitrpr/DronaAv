@@ -1164,6 +1164,8 @@ class PreFlightValidatorCore:
         self.latched: bool = False
         self._latched_drone_checks: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self._latched_swarm_checks: Dict[str, Dict[str, Any]] = {}
+        # Operator toggle to bypass camera/odom checks for single-drone No-Cam bench/in-place arming
+        self.bypass_localization: bool = False
 
     @property
     def profile_cfg(self) -> Dict[str, Any]:
@@ -1274,7 +1276,7 @@ class PreFlightValidatorCore:
             'cycle_time_us', 'sensor_mask', 'sensors', 'trim_roll', 'trim_pitch',
             'battery_soc', 'battery_soc_pct', 'battery_warning', 'current_ma',
             'uid', 'pid_hash', 'variant', 'board_name', 'fc_version',
-            'fc_rc_echo', 'status_rx_time',
+            'fc_rc_echo', 'msp_motor', 'motors', 'status_rx_time',
         ):
             if dkey in raw and raw[dkey] is not None:
                 buf.fc_diag_latest[dkey] = raw[dkey]
@@ -1456,6 +1458,15 @@ class PreFlightValidatorCore:
                     self.set_num_drones(int(params['num_drones']))
             return True, 'Updated pre-flight algorithm dry-run parameters.'
 
+        if action == 'SET_BYPASS_LOCALIZATION':
+            self.bypass_localization = bool(payload.get('enabled', False))
+            mode_txt = (
+                'ENABLED (No-Cam Arm Mode — localization checks bypassed)'
+                if self.bypass_localization
+                else 'DISABLED (Full localization checks active)'
+            )
+            return True, f'Bypass Localization {mode_txt}.'
+
         if action == 'RECORD_OVERRIDE':
             rec = {
                 'timestamp': now_sec,
@@ -1488,11 +1499,23 @@ class PreFlightValidatorCore:
         bat_req = bool(prof.get('battery_required', False))
         rc_req = bool(prof.get('rc_neutral_required', False))
 
+        rc_armed = bool(
+            isinstance(buf.rc_channels, list)
+            and len(buf.rc_channels) >= 8
+            and int(buf.rc_channels[7]) >= 1400
+        )
+        z_cur = float(buf.odom_samples[-1][1]['z']) if buf.odom_samples else 0.0
+        is_in_flight = bool(buf.armed or rc_armed or z_cur > 0.18 or self.latched)
+
         # 1. Comms Heartbeat
-        primary_ts = buf.last_imu_ts if fc_req else max(buf.last_odom_ts, buf.last_imu_ts)
+        primary_ts = (
+            buf.last_imu_ts
+            if (fc_req or (self.bypass_localization and buf.last_imu_ts > 0.0))
+            else max(buf.last_odom_ts, buf.last_imu_ts)
+        )
         age_ms = (now_sec - primary_ts) * 1000.0 if primary_ts > 0.0 else -1.0
         if age_ms < 0.0 or age_ms > inv_stale_ms:
-            if self.motor_clearances.get(ns) == 'PASS' and not self.latched and primary_ts > 0.0:
+            if self.motor_clearances.get(ns) == 'PASS' and not is_in_flight and primary_ts > 0.0:
                 self.motor_clearances[ns] = CheckStatus.PENDING.value
 
         if age_ms < 0.0:
@@ -1536,12 +1559,6 @@ class PreFlightValidatorCore:
                 'None',
             )
 
-        # Stationary ground checks: return latched snapshot if currently armed/in-flight
-        if self.latched and ns in self._latched_drone_checks:
-            latched_copy = dict(self._latched_drone_checks[ns])
-            latched_copy['comms_heartbeat'] = comms_check
-            return latched_copy, None
-
         if buf.has_non_finite:
             nan_check = make_check(
                 CheckStatus.CRITICAL.value,
@@ -1565,6 +1582,9 @@ class PreFlightValidatorCore:
                 'i2c_bus': make_check(CheckStatus.NA.value, 'N/A', 'err', 'Advisory only', 'fc_status', 'Pending.', 'None'),
                 'fc_sensors_loop': make_check(CheckStatus.NA.value, 'N/A', 'us', '<= 4500 us', 'fc_status', 'Pending.', 'None'),
                 'bms_health': make_check(CheckStatus.NA.value, 'N/A', '%', 'SoC >= 25%', 'fc_status', 'Pending.', 'None'),
+                'motors_idle': make_check(CheckStatus.NA.value, 'N/A', 'us', '<= 1050 us', 'fc_status', 'Pending.', 'None'),
+                'rc_loopback': make_check(CheckStatus.NA.value, 'N/A', 'us', 'Echo match', 'fc_status', 'Pending.', 'None'),
+                'floor_z_zero': make_check(CheckStatus.NA.value, 'N/A', 'm', '|z| <= 0.12 m', 'odom', 'Pending.', 'None'),
             }, None
 
         imu_list = [s[1] for s in buf.imu_samples]
@@ -1602,7 +1622,7 @@ class PreFlightValidatorCore:
                 raw_st = CheckStatus.CRITICAL.value
                 reason = f'Excessive surface tilt {imu_tilt_deg:.1f} deg > {t_adv:.1f} deg!'
                 act = 'Place drone on a level surface and recalibrate accelerometer.'
-            st = self.hysteresis.update(f'{ns}:imu_level', raw_st)
+            st = raw_st if is_in_flight else self.hysteresis.update(f'{ns}:imu_level', raw_st)
             level_check = make_check(
                 st,
                 round(imu_tilt_deg, 2),
@@ -1668,7 +1688,7 @@ class PreFlightValidatorCore:
                 raw_st = CheckStatus.NOMINAL.value
                 reason = f'Gravity norm {float(np.mean(acc_norms)):.2f} m/s^2, gyro bias {gyro_bias:.2f} dps.'
                 act = 'None'
-            st = self.hysteresis.update(f'{ns}:imu_grav', raw_st)
+            st = raw_st if is_in_flight else self.hysteresis.update(f'{ns}:imu_grav', raw_st)
             grav_check = make_check(
                 st,
                 round(acc_err, 3),
@@ -1779,7 +1799,7 @@ class PreFlightValidatorCore:
                 raw_st = CheckStatus.CRITICAL.value
                 reason = f'Unstable heading drift (sigma={worst_yaw_std:.2f} deg > {ys_adv:.1f} deg{offset_note}).'
                 act = 'Hold drone stationary and inspect yaw gyro / marker lock.'
-            st = self.hysteresis.update(f'{ns}:yaw_stab', raw_st)
+            st = raw_st if is_in_flight else self.hysteresis.update(f'{ns}:yaw_stab', raw_st)
             yaw_check = make_check(
                 st,
                 round(worst_yaw_std, 2),
@@ -1790,7 +1810,7 @@ class PreFlightValidatorCore:
                 act,
             )
 
-        # 6. 1S LiPo Battery Voltage (with 0.03 V Hysteresis; N/A in Sim)
+        # 6. 1S LiPo Battery Voltage (LIVE in flight with load-sag compensation; 0.03 V hysteresis on ground)
         if not bat_req and buf.battery_v_latest is None:
             bat_check = make_check(
                 CheckStatus.NA.value,
@@ -1810,6 +1830,31 @@ class PreFlightValidatorCore:
                 'fc_status',
                 'No battery voltage telemetry received.',
                 'Connect charged 1S LiPo (>= 3.90 V).',
+            )
+        elif is_in_flight:
+            v_now = float(buf.battery_v_latest)
+            v_nom = float(bat_t.get('in_flight_nominal_v', 3.68))
+            v_crit = float(bat_t.get('in_flight_critical_v', 3.52))
+            if v_now < v_crit:
+                b_st = CheckStatus.CRITICAL.value
+                reason = f'CRITICAL IN-FLIGHT LOW BATTERY ({v_now:.2f} V < {v_crit:.2f} V under load)!'
+                act = 'Trigger SAFE LAND immediately (/dN_land or Land All) before brownout!'
+            elif v_now < v_nom:
+                b_st = CheckStatus.ADVISORY.value
+                reason = f'In-flight 1S LiPo sag ({v_now:.2f} V < {v_nom:.2f} V under load) — prepare to land.'
+                act = 'Finish maneuver and initiate Safe Land soon.'
+            else:
+                b_st = CheckStatus.NOMINAL.value
+                reason = f'In-flight 1S LiPo healthy under load ({v_now:.2f} V).'
+                act = 'None'
+            bat_check = make_check(
+                b_st,
+                round(v_now, 2),
+                'V',
+                f'>= {v_nom:.2f} V (crit < {v_crit:.2f} V)',
+                'fc_status',
+                reason,
+                act,
             )
         else:
             v_now = float(buf.battery_v_latest)
@@ -2236,6 +2281,116 @@ class PreFlightValidatorCore:
                     'None',
                 )
 
+        # 13. FC_09 Disarmed Motors Idle Check (MSP_MOTOR <= 1050 us; Advisory Only)
+        raw_motors = fdiag.get('msp_motor') or fdiag.get('motors')
+        if not fc_req or not isinstance(raw_motors, list) or len(raw_motors) == 0:
+            motors_idle_check = make_check(
+                CheckStatus.NA.value,
+                'N/A',
+                'us',
+                '<= 1050 us',
+                'fc_status',
+                'MSP_MOTOR readback N/A.',
+                'None',
+            )
+        else:
+            max_m = max(int(v) for v in raw_motors)
+            if not buf.armed and max_m > 1050:
+                motors_idle_check = make_check(
+                    CheckStatus.ADVISORY.value,
+                    max_m,
+                    'us',
+                    '<= 1050 us',
+                    'fc_status',
+                    f'Disarmed motor slot reporting {max_m} us (> 1050 us).',
+                    'Ensure motor bench test is stopped and AUX4 < 1400.',
+                )
+            else:
+                motors_idle_check = make_check(
+                    CheckStatus.NOMINAL.value,
+                    max_m,
+                    'us',
+                    '<= 1050 us',
+                    'fc_status',
+                    f'Disarmed motors idle ({max_m} us).',
+                    'None',
+                )
+
+        # 14. FC_10 RC Echo Loopback Check (fc_rc_echo vs rc_channels; Advisory Only)
+        rc_echo = fdiag.get('fc_rc_echo')
+        if (
+            not fc_req
+            or not isinstance(rc_echo, list)
+            or len(rc_echo) < 4
+            or not isinstance(buf.rc_channels, list)
+            or len(buf.rc_channels) < 4
+        ):
+            rc_loop_check = make_check(
+                CheckStatus.NA.value,
+                'N/A',
+                'us',
+                '<= 35 us delta',
+                'fc_status',
+                'MSP_RC loopback echo N/A.',
+                'None',
+            )
+        else:
+            echo_diff = max(abs(int(rc_echo[i]) - int(buf.rc_channels[i])) for i in range(4))
+            if echo_diff > 35:
+                rc_loop_check = make_check(
+                    CheckStatus.ADVISORY.value,
+                    echo_diff,
+                    'us',
+                    '<= 35 us delta',
+                    'fc_status',
+                    f'MSP_RC echo differs from outbound command by {echo_diff} us.',
+                    'Verify Rx_ESP mode is enabled on MagisV2 and no external app is driving RC.',
+                )
+            else:
+                rc_loop_check = make_check(
+                    CheckStatus.NOMINAL.value,
+                    echo_diff,
+                    'us',
+                    '<= 35 us delta',
+                    'fc_status',
+                    f'MSP_RC loopback verified (max delta {echo_diff} us).',
+                    'None',
+                )
+
+        # 15. LOC_03 Floor Z Calibration Zero Check (|z| <= 0.12 m on floor; Advisory Only)
+        if not fc_req or not buf.odom_samples or buf.armed:
+            floor_z_check = make_check(
+                CheckStatus.NA.value,
+                'N/A',
+                'm',
+                '|z| <= 0.12 m',
+                'odom',
+                'Floor Z zero check active on disarmed physical Pluto with odom.',
+                'None',
+            )
+        else:
+            z_fl = float(buf.odom_samples[-1][1]['z'])
+            if abs(z_fl) > 0.12:
+                floor_z_check = make_check(
+                    CheckStatus.ADVISORY.value,
+                    round(z_fl, 3),
+                    'm',
+                    '|z| <= 0.12 m',
+                    'odom',
+                    f'Disarmed floor altitude z={z_fl:+.3f} m deviates > 12 cm from floor plane.',
+                    'Re-sample floor plane calibration (press P at 6+ floor spots) or verify tag size.',
+                )
+            else:
+                floor_z_check = make_check(
+                    CheckStatus.NOMINAL.value,
+                    round(z_fl, 3),
+                    'm',
+                    '|z| <= 0.12 m',
+                    'odom',
+                    f'Floor Z calibration accurate (z={z_fl:+.3f} m).',
+                    'None',
+                )
+
         checks = {
             'comms_heartbeat': comms_check,
             'imu_level': level_check,
@@ -2249,10 +2404,84 @@ class PreFlightValidatorCore:
             'i2c_bus': i2c_check,
             'fc_sensors_loop': fc_loop_check,
             'bms_health': bms_check,
+            'motors_idle': motors_idle_check,
+            'rc_loopback': rc_loop_check,
+            'floor_z_zero': floor_z_check,
         }
+
+        # Bypass Localization Mode: mask camera/odom checks so single-drone No-Cam arm is clear
+        if self.bypass_localization:
+            bypass_c = make_check(
+                CheckStatus.NA.value,
+                'BYPASSED',
+                'mode',
+                'No-Cam Arm Mode',
+                'operator',
+                'Localization bypassed via GCS switch for in-place arming.',
+                'None',
+            )
+            checks['cam_imu_skew'] = bypass_c
+            checks['floor_fov_margin'] = bypass_c
+            checks['floor_z_zero'] = bypass_c
+
+        # Mid-Flight Ground-Check Latching: freeze/mask ground-only checks while armed/airborne
+        # (comms_heartbeat, battery_1s, bms_health, fc_modes, i2c_bus, fc_sensors_loop stay LIVE!)
+        if is_in_flight:
+            prev_latched = self._latched_drone_checks.get(ns, {})
+            for gkey in (
+                'imu_level',
+                'imu_gravity_gyro',
+                'cam_imu_skew',
+                'yaw_stability',
+                'floor_fov_margin',
+                'rc_neutral',
+                'motors_idle',
+                'floor_z_zero',
+            ):
+                cur_c = checks[gkey]
+                if cur_c['status'] == CheckStatus.NA.value:
+                    continue
+                prev_c = prev_latched.get(gkey)
+                if prev_c is not None and prev_c.get('status') == CheckStatus.NOMINAL.value:
+                    latched_c = dict(prev_c)
+                    prev_reason = str(latched_c.get('reason', ''))
+                    if not prev_reason.startswith('[Latched'):
+                        latched_c['reason'] = f'[Latched pre-arm] {prev_reason}'
+                    latched_c['action'] = 'None'
+                    checks[gkey] = latched_c
+                else:
+                    checks[gkey] = make_check(
+                        CheckStatus.NOMINAL.value,
+                        'In-Flight',
+                        cur_c['unit'],
+                        'Latched while armed',
+                        'flight_latch',
+                        'Ground-only pre-flight check masked while drone is armed/airborne.',
+                        'None',
+                    )
+            return checks, None
+
         return checks, yaw_offset_deg
 
     def _evaluate_camera_checks(self, now_sec: float) -> Dict[str, Dict[str, Any]]:
+        if self.bypass_localization:
+            byp = make_check(
+                CheckStatus.NA.value,
+                'BYPASSED',
+                'mode',
+                'No-Cam Arm Mode',
+                'operator',
+                'Overhead camera localization bypassed via GCS switch.',
+                'None',
+            )
+            return {
+                'stream_fps_age': byp,
+                'optics_exposure_sharpness': byp,
+                'origin_lock': byp,
+                'tag_size_sync': byp,
+                'frozen_frame': byp,
+            }
+
         cam_t = self.config.get('thresholds', {}).get('camera', {})
         frozen_enabled = bool(
             self.profile_cfg.get('frozen_frame_check_enabled', False)
@@ -2552,18 +2781,23 @@ class PreFlightValidatorCore:
         active_ids = [ns for ns in self.drone_ids if ns not in self.evicted_drones]
         evicted_ids = [ns for ns in self.drone_ids if ns in self.evicted_drones]
 
-        # Update arm/flight latch state
+        # Update arm/flight latch state (works immediately even if armed during warmup)
         any_armed_or_flying = False
         all_grounded_disarmed = True
         for ns in active_ids:
             b = self.buffers[ns]
+            rc_armed = bool(
+                isinstance(b.rc_channels, list)
+                and len(b.rc_channels) >= 8
+                and int(b.rc_channels[7]) >= 1400
+            )
             z_cur = b.odom_samples[-1][1]['z'] if b.odom_samples else 0.0
-            if b.armed or z_cur > 0.22 or self.fsm_state not in ('WAITING_ODOM', 'COMPLETED', 'IDLE'):
+            if b.armed or rc_armed or z_cur > 0.18 or self.fsm_state not in ('WAITING_ODOM', 'COMPLETED', 'IDLE'):
                 any_armed_or_flying = True
-            if b.armed or z_cur > 0.15:
+            if b.armed or rc_armed or z_cur > 0.15:
                 all_grounded_disarmed = False
 
-        if not self.latched and any_armed_or_flying and not in_warmup:
+        if not self.latched and any_armed_or_flying:
             self.latched = True
         elif self.latched and all_grounded_disarmed and self.fsm_state in ('WAITING_ODOM', 'COMPLETED', 'IDLE'):
             self.latched = False
@@ -2605,6 +2839,9 @@ class PreFlightValidatorCore:
                         'i2c_bus': na_c,
                         'fc_sensors_loop': na_c,
                         'bms_health': na_c,
+                        'motors_idle': na_c,
+                        'rc_loopback': na_c,
+                        'floor_z_zero': na_c,
                     },
                 }
                 continue
@@ -2645,8 +2882,30 @@ class PreFlightValidatorCore:
         sp_nom = float(sp_t.get('floor_nominal_m', 0.50))
         sp_adv = float(sp_t.get('floor_advisory_m', 0.40))
 
-        if self.latched and 'floor_spacing' in self._latched_swarm_checks:
-            floor_sp_check = self._latched_swarm_checks['floor_spacing']
+        if self.bypass_localization:
+            floor_sp_check = make_check(
+                CheckStatus.NA.value,
+                'BYPASSED',
+                'm',
+                'No-Cam Arm Mode',
+                'operator',
+                'Pairwise floor spacing check bypassed in No-Cam Arm Mode.',
+                'None',
+            )
+        elif self.latched:
+            prev_sp = self._latched_swarm_checks.get('floor_spacing')
+            if prev_sp is not None and prev_sp.get('status') == CheckStatus.NOMINAL.value:
+                floor_sp_check = prev_sp
+            else:
+                floor_sp_check = make_check(
+                    CheckStatus.NOMINAL.value,
+                    'In-Flight',
+                    'm',
+                    'Latched while armed',
+                    'flight_latch',
+                    'Takeoff floor spacing check masked during active flight.',
+                    'None',
+                )
         elif len(active_ids) <= 1:
             floor_sp_check = make_check(
                 CheckStatus.NOMINAL.value,
@@ -2854,8 +3113,28 @@ class PreFlightValidatorCore:
         }
 
         # Operator Physical & Motor Checks
-        def _phys_check(key: str, label_desc: str, hint: str) -> Dict[str, Any]:
+        def _phys_check(key: str, label_desc: str, hint: str, loc_only: bool = False) -> Dict[str, Any]:
             done = bool(self.physical_checks.get(key, False))
+            if not done and loc_only and self.bypass_localization:
+                return make_check(
+                    CheckStatus.NA.value,
+                    'BYPASSED',
+                    'ack',
+                    'No-Cam Arm Mode',
+                    'operator',
+                    f'{label_desc} bypassed in No-Cam Arm Mode.',
+                    'None',
+                )
+            if not done and self.latched:
+                return make_check(
+                    CheckStatus.NA.value,
+                    'In-Flight',
+                    'ack',
+                    'Latched while armed',
+                    'flight_latch',
+                    f'{label_desc} masked during active flight.',
+                    'None',
+                )
             return make_check(
                 CheckStatus.NOMINAL.value if done else CheckStatus.PENDING.value,
                 done,
@@ -2888,6 +3167,16 @@ class PreFlightValidatorCore:
                 'All active drone motors verified.',
                 'None',
             )
+        elif self.latched:
+            motor_op_check = make_check(
+                CheckStatus.NA.value,
+                'In-Flight',
+                'ack',
+                'Latched while armed',
+                'flight_latch',
+                'Disarmed motor bench check masked during active flight.',
+                'None',
+            )
         else:
             pass_cnt = sum(1 for s in motor_sts if s == 'PASS')
             motor_op_check = make_check(
@@ -2905,16 +3194,19 @@ class PreFlightValidatorCore:
                 'tags_mounted',
                 'All drones physically tagged',
                 'Confirm ArUco plates are flat and secure on every drone.',
+                loc_only=True,
             ),
             'tag_size_verified': _phys_check(
                 'tag_size_verified',
                 f'Physical tag size ({self.configured_tag_size_m * 1000.0:.1f} mm) match',
                 'Confirm physical ArUco square edge matches configured tag size.',
+                loc_only=True,
             ),
             'tag_nose_orientation': _phys_check(
                 'tag_nose_orientation',
                 'Tag top-edge aligned to drone nose',
                 'Confirm tag top stripe faces forward nose arrow.',
+                loc_only=True,
             ),
             'arena_clear': _phys_check(
                 'arena_clear',
@@ -2963,9 +3255,9 @@ class PreFlightValidatorCore:
         all_statuses = [w['status'] for w in warnings]
         worst_all = worst_check_status(all_statuses) if all_statuses else CheckStatus.NOMINAL.value
 
-        if in_warmup:
+        if in_warmup and not self.latched:
             verdict = SwarmVerdict.INITIALIZING.value
-        elif all_offline and self.camera_diag is None:
+        elif all_offline and self.camera_diag is None and not self.bypass_localization:
             verdict = SwarmVerdict.OFFLINE.value
         elif worst_all == CheckStatus.CRITICAL.value:
             verdict = SwarmVerdict.NO_GO.value
@@ -2988,6 +3280,7 @@ class PreFlightValidatorCore:
             'swarm_verdict': verdict,
             'recommended_go': verdict == SwarmVerdict.FLIGHT_READY.value,
             'latched': self.latched,
+            'bypass_localization': self.bypass_localization,
             'warmup_pct': warmup_pct,
             'active_drone_ids': active_ids,
             'evicted_drone_ids': evicted_ids,
@@ -3007,6 +3300,7 @@ class PreFlightValidatorCore:
                 },
                 'motor_active_pulse': motor_active_pulse,
                 'override_count': len(self.override_history),
+                'bypass_localization': self.bypass_localization,
             },
             'drones': drones_out,
         }

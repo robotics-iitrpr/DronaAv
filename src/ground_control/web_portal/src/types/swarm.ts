@@ -290,6 +290,23 @@ export interface RcPwmReadout {
   yaw: number;
 }
 
+export interface DroneFcDiagnostics {
+  ipAddress: string | null;
+  uid: string | null;
+  variant: string | null;
+  buildDate: string | null;
+  cycleTimeUs: number | null;
+  i2cErrors: number | null;
+  trimRoll: number | null;
+  trimPitch: number | null;
+  socPct: number | null;
+  currentMa: number | null;
+  mahDrawn: number | null;
+  batteryWarning: number | null;
+  activeModes: string[];
+  motorsPwm: number[];
+}
+
 export interface DroneLiveSnapshot {
   id: string;
   namespace: string;
@@ -306,6 +323,9 @@ export interface DroneLiveSnapshot {
   rollDeg?: number | null;
   pitchDeg?: number | null;
   yawDeg: number | null;
+  gyroDps?: Vec3 | null;
+  accNormMps2?: number | null;
+  fcDiag?: DroneFcDiagnostics | null;
   targetPosition: Vec3 | null;
   targetYawDeg: number | null;
   driftDelta: Vec3 | null;
@@ -469,6 +489,11 @@ export interface ContinuousDronePoint {
   rollDeg: number | null;
   pitchDeg: number | null;
   yawDeg: number | null;
+  gyroXDps?: number | null;
+  gyroYDps?: number | null;
+  gyroZDps?: number | null;
+  gyroNormDps?: number | null;
+  accNormMps2?: number | null;
   speedMps: number | null;
   batteryV: number | null;
   locHz: number | null;

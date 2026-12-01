@@ -95,6 +95,8 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('setpoint_timeout_sec', 1.00)
         self.declare_parameter('arm_warmup_sec', 0.50)
         self.declare_parameter('require_sensors_to_arm', True)   # refuse to arm without fresh odom AND IMU
+        self.declare_parameter('bypass_odom_to_arm', False)      # GCS No-Cam Arm switch: allow in-place arm with IMU only
+        self.declare_parameter('no_odom_arm_throttle_pwm', 1000) # Safe ground-idle throttle (us) when armed with bypass_odom_to_arm & no odom
         self.declare_parameter('lost_throttle_offset', -20)       # blind hold (tag/IMU lost): throttle = rc_hover + this, so it eases down instead of climbing
         self.declare_parameter('enable_failsafe', False)          # False: never auto-LAND/disarm; hold level on sensor loss, resume when data returns
         self.declare_parameter('failsafe_land_delay_sec', 1.00)   # (only if enable_failsafe) hold hover this long before LAND
@@ -167,6 +169,8 @@ class PlutoTrajectoryController(Node):
         self.setpoint_timeout = float(self.get_parameter('setpoint_timeout_sec').value)
         self.arm_warmup_sec = float(self.get_parameter('arm_warmup_sec').value)
         self.require_sensors_to_arm = bool(self.get_parameter('require_sensors_to_arm').value)
+        self.bypass_odom_to_arm = bool(self.get_parameter('bypass_odom_to_arm').value)
+        self.no_odom_arm_throttle_pwm = int(np.clip(int(self.get_parameter('no_odom_arm_throttle_pwm').value), 1000, 1350))
         self.enable_failsafe = bool(self.get_parameter('enable_failsafe').value)
         self.lost_throttle_offset = int(self.get_parameter('lost_throttle_offset').value)
         self.failsafe_land_delay = float(self.get_parameter('failsafe_land_delay_sec').value)
@@ -246,6 +250,12 @@ class PlutoTrajectoryController(Node):
         self.sub_estop = self.create_subscription(
             Empty, '/swarm/emergency_stop', self._estop_cb, 10
         )
+        self.sub_bypass_loc = self.create_subscription(
+            Bool, '/swarm/bypass_localization', self._bypass_loc_cb, 10
+        )
+        self.sub_drone_bypass_loc = self.create_subscription(
+            Bool, f'{prefix}_bypass_localization', self._bypass_loc_cb, 10
+        )
         self.srv_arm = self.create_service(
             SetBool, self.arm_name, self._arm_srv_cb
         )
@@ -264,9 +274,18 @@ class PlutoTrajectoryController(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def _pid_parameters_cb(self, parameters):
-        """Keep the active controller gains in sync with GUI/CLI parameter updates."""
+        """Keep the active controller gains & bypass flags in sync with GUI/CLI updates."""
         updates = {}
+        scalar_updates = {}
         for parameter in parameters:
+            if parameter.name == 'bypass_odom_to_arm':
+                scalar_updates['bypass_odom_to_arm'] = bool(parameter.value)
+                continue
+            if parameter.name == 'no_odom_arm_throttle_pwm':
+                scalar_updates['no_odom_arm_throttle_pwm'] = int(
+                    np.clip(int(parameter.value), 1000, 1350)
+                )
+                continue
             if parameter.name not in ('kp_pos', 'ki_pos', 'kp_vel', 'ki_vel', 'kd_vel'):
                 continue
             values = np.asarray(parameter.value, dtype=np.float64)
@@ -280,7 +299,18 @@ class PlutoTrajectoryController(Node):
         # Only update internal gains after every requested gain passed validation.
         for name, values in updates.items():
             setattr(self, name, values)
+        for name, value in scalar_updates.items():
+            setattr(self, name, value)
         return SetParametersResult(successful=True)
+
+    def _bypass_loc_cb(self, msg: Bool):
+        enabled = bool(msg.data)
+        if enabled != self.bypass_odom_to_arm:
+            self.bypass_odom_to_arm = enabled
+            self.get_logger().warning(
+                f'Drone {self.drone_id}: bypass_odom_to_arm set to {enabled} '
+                f'({"No-Cam in-place arm allowed (IMU required)" if enabled else "Full odom + IMU required to arm"})'
+            )
 
     def _reset_integrators(self):
         self.int_pos.fill(0.0)
@@ -293,12 +323,25 @@ class PlutoTrajectoryController(Node):
                 t_now = self._now_sec()
                 odom_ok = self.last_odom_time is not None and (t_now - self.last_odom_time) <= self.odom_timeout
                 imu_ok = self.last_imu_time is not None and (t_now - self.last_imu_time) <= self.imu_timeout
-                if not (odom_ok and imu_ok):
+                if self.bypass_odom_to_arm:
+                    if not imu_ok:
+                        self.get_logger().error(
+                            f'Drone {self.drone_id}: REFUSING TO ARM (bypass_odom_to_arm=True) - '
+                            f'IMU MISSING/STALE ({self.imu_topic}). Connect Pluto Wi-Fi first.'
+                        )
+                        self.pub_armed.publish(Bool(data=False))
+                        return
+                    if not odom_ok:
+                        self.get_logger().warning(
+                            f'Drone {self.drone_id}: ARMING IN NO-CAM MODE (bypass_odom_to_arm=True, '
+                            f'odom missing -> holding safe ground idle {self.no_odom_arm_throttle_pwm} us)'
+                        )
+                elif not (odom_ok and imu_ok):
                     self.get_logger().error(
                         f'Drone {self.drone_id}: REFUSING TO ARM - '
                         f'odom {"ok" if odom_ok else "MISSING/STALE"} ({self.odom_topic}), '
                         f'IMU {"ok" if imu_ok else "MISSING/STALE"} ({self.imu_topic}). '
-                        f'Check with: ros2 topic hz <topic>')
+                        f'Enable Bypass Localization in GCS for no-cam bench arm, or check ros2 topic hz.')
                     self.pub_armed.publish(Bool(data=False))
                     return
             self._reset_integrators()
@@ -342,6 +385,13 @@ class PlutoTrajectoryController(Node):
 
     def _land_cb(self, _msg: Empty):
         if not self.is_armed or self.operator_landing:
+            return
+        if self.bypass_odom_to_arm and self.last_odom_time is None:
+            self.get_logger().info(
+                f'Drone {self.drone_id}: SAFE LAND in No-Cam bench mode -> clean DISARM'
+            )
+            self._set_armed(False)
+            self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
             return
         now = self._now_sec()
         self.operator_landing = True
@@ -566,6 +616,12 @@ class PlutoTrajectoryController(Node):
 
         if not (odom_ok and imu_ok):
             self._reset_integrators()
+            # In No-Cam bench arm mode (never received odom), hold safe ground-idle throttle in place
+            if self.bypass_odom_to_arm and self.last_odom_time is None and imu_ok:
+                self._publish_pluto_msg(
+                    1500, 1500, self.no_odom_arm_throttle_pwm, 1500, armed=True
+                )
+                return
             if self.sensor_loss_start is None:
                 self.sensor_loss_start = now
                 self.get_logger().warn(
