@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Roll / pitch / yaw / throttle offboard control for PX4 SITL (gz_x500) from ROS 2 Humble.
+"""Roll / pitch / yaw / throttle offboard control for PX4 SITL (gz_x500).
 
 Run with the Micro XRCE-DDS agent and `make px4_sitl gz_x500` already running.
+The controller waits for PX4 to confirm Offboard mode before requesting arm.
 
 Change the command live from another terminal (use floats, e.g. 0.6 not 1):
     ros2 param set /rpyt_controller throttle 0.6
@@ -18,17 +19,24 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 
-from px4_msgs.msg import OffboardControlMode, VehicleAttitudeSetpoint, VehicleCommand
+from px4_msgs.msg import (
+    OffboardControlMode,
+    VehicleAttitudeSetpoint,
+    VehicleCommand,
+    VehicleStatus,
+)
 
 # If `ros2 topic list | grep fmu/in` shows different names (for example a
 # version suffix such as _v1), edit them here.
 TOPIC_MODE = "/fmu/in/offboard_control_mode"
 TOPIC_ATT = "/fmu/in/vehicle_attitude_setpoint_v1"
 TOPIC_CMD = "/fmu/in/vehicle_command_v1"
+TOPIC_STATUS = "/fmu/out/vehicle_status_v5"
 
 RATE_HZ = 20.0
 # Offboard mode must see a setpoint stream for more than 1 s before the switch.
 SWITCH_AFTER_CYCLES = int(1.5 * RATE_HZ)
+OFFBOARD_CONFIRM_TIMEOUT_SEC = 5.0
 
 
 def euler_to_quat(roll, pitch, yaw):
@@ -53,9 +61,18 @@ class RPYTController(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=1,
         )
+        status_qos = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            durability=DurabilityPolicy.VOLATILE,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
         self.mode_pub = self.create_publisher(OffboardControlMode, TOPIC_MODE, qos)
         self.att_pub = self.create_publisher(VehicleAttitudeSetpoint, TOPIC_ATT, qos)
         self.cmd_pub = self.create_publisher(VehicleCommand, TOPIC_CMD, qos)
+        self.status_sub = self.create_subscription(
+            VehicleStatus, TOPIC_STATUS, self.status_callback, status_qos
+        )
 
         self.declare_parameter("roll_deg", 0.0)
         self.declare_parameter("pitch_deg", 0.0)
@@ -64,8 +81,13 @@ class RPYTController(Node):
         self.declare_parameter("auto_arm", True)
 
         self.cycles = 0
+        self.offboard_requested = False
+        self.offboard_confirmed = False
+        self.arm_requested = False
+        self.offboard_request_time = None
+        self.offboard_timeout_reported = False
         self.create_timer(1.0 / RATE_HZ, self.tick)
-        self.get_logger().info("Streaming setpoints; will switch to offboard and arm in ~1.5 s")
+        self.get_logger().info("Streaming setpoints; will request Offboard mode after ~1.5 s")
 
     def now_us(self):
         return int(self.get_clock().now().nanoseconds / 1000)
@@ -82,6 +104,20 @@ class RPYTController(Node):
         msg.source_component = 1
         msg.from_external = True
         self.cmd_pub.publish(msg)
+
+    def status_callback(self, status):
+        self.offboard_confirmed = (
+            status.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD
+        )
+        if (
+            self.offboard_requested
+            and self.offboard_confirmed
+            and not self.arm_requested
+            and self.get_parameter("auto_arm").value
+        ):
+            self.send_command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0)
+            self.arm_requested = True
+            self.get_logger().info("PX4 confirmed Offboard mode; sent arm command")
 
     def tick(self):
         ts = self.now_us()
@@ -109,12 +145,25 @@ class RPYTController(Node):
         self.att_pub.publish(sp)
 
         self.cycles += 1
-        if self.cycles == SWITCH_AFTER_CYCLES and self.get_parameter("auto_arm").value:
+        if self.cycles >= SWITCH_AFTER_CYCLES and not self.offboard_requested:
             # DO_SET_MODE: param1 = 1 (custom mode), param2 = 6 (offboard)
             self.send_command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 6.0)
-            # ARM_DISARM: param1 = 1 (arm)
-            self.send_command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0)
-            self.get_logger().info("Sent offboard-mode + arm commands")
+            self.offboard_requested = True
+            self.offboard_request_time = self.get_clock().now()
+            self.get_logger().info("Requested Offboard mode; waiting for PX4 confirmation")
+
+        if (
+            self.offboard_requested
+            and not self.offboard_confirmed
+            and not self.offboard_timeout_reported
+            and self.offboard_request_time is not None
+            and (self.get_clock().now() - self.offboard_request_time).nanoseconds
+            > OFFBOARD_CONFIRM_TIMEOUT_SEC * 1_000_000_000
+        ):
+            self.get_logger().error(
+                "PX4 did not enter Offboard mode; check the offboard stream and PX4 health"
+            )
+            self.offboard_timeout_reported = True
 
 
 def main():

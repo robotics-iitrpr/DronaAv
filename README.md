@@ -155,31 +155,21 @@ sudo apt install -y \
 
 Once all the dependencies and workspaces are built, follow the terminal setup below.
 
-### Terminal 1: Start the Micro XRCE-DDS Agent
+### Terminal 1: Start QGroundControl and the Micro XRCE-DDS Agent
 
 ```bash
-MicroXRCEAgent udp4 -p 8888
+python3 launch/launch_qgc_agent.py
 ```
 
-The PX4 simulator automatically starts its uXRCE-DDS client and connects to the agent on UDP port `8888` on localhost.
-
-No additional client setup is required.
-
-### Terminal 2: Start QGroundControl
-
-Navigate to the repository directory:
+The launcher starts QGroundControl and `MicroXRCEAgent udp4 -p 8888` together. It uses QGroundControl's normal display when available, or Qt's offscreen platform when no display is detected. To force offscreen mode, pass `--headless`:
 
 ```bash
-cd ~/DronaAv
+python3 launch/launch_qgc_agent.py --headless
 ```
 
-Launch QGroundControl:
+Offscreen mode does not provide a visible QGroundControl interface and may be limited by the system's Qt rendering support. The PX4 simulator automatically starts its uXRCE-DDS client and connects to the agent on UDP port `8888` on localhost.
 
-```bash
-./QGroundControl-x86_64.AppImage
-```
-
-### Terminal 3: Start PX4 and Gazebo
+### Terminal 2: Start PX4 and Gazebo
 
 Navigate to the repository directory and run the launcher:
 
@@ -190,7 +180,7 @@ python3 launch/launch_px4_sim.py
 
 The Micro XRCE-DDS Agent terminal should now start printing topic-creation messages as the connection is established.
 
-### Terminal 4: Start the Roll-Pitch-Yaw-Throttle Offboard Controller
+### Terminal 3: Start the Roll-Pitch-Yaw-Throttle Offboard Controller
 
 The `rpyt_offboard.py` script is already provided in the repository root.
 
