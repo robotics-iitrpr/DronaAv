@@ -27,6 +27,7 @@ setup(
             'move_x_planner = pluto_trajectory_controller.move_x_planner:main',
             'hover_planner = pluto_trajectory_controller.hover_planner:main',
             'test_logger = pluto_trajectory_controller.test_logger:main',
+            'pid_tuner_gui = pluto_trajectory_controller.pid_tuner_gui:main',
         ],
     },
 )
