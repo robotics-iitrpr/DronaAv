@@ -10,6 +10,7 @@ import { PreFlightValidatorModal } from '../preflight/PreFlightValidatorModal';
 import { ArmedDroneGuardModal } from '../safety/ArmedDroneGuardModal';
 import { EventConsole } from '../safety/EventConsole';
 import { SwarmHealthPanel } from '../safety/SwarmHealthPanel';
+import { OnboardingTour } from '../tour/OnboardingTour';
 import { VizStage } from '../visualization/VizStage';
 import { MissionControlStrip } from './MissionControlStrip';
 import { EStopAndSafetyBanners, TopCommandBar } from './TopCommandBar';
@@ -53,6 +54,7 @@ export const AppShell: React.FC = () => {
       <ConfigMapperDrawer />
       <AllTopicsInspectorDrawer />
       <PostFlightSummaryModal />
+      <OnboardingTour />
       <ArmedDroneGuardModal />
       <TransitionOverlay />
     </div>

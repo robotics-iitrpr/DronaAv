@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   CircleDot,
   Clock,
+  Compass,
   Disc,
   LineChart,
   ListTree,
@@ -15,6 +16,7 @@ import {
   ShieldAlert,
   Video,
   Waves,
+  XCircle,
 } from 'lucide-react';
 import { FSM_STAGE_ORDER } from '../../config/constants';
 import { useSwarmStore } from '../../store/swarmStore';
@@ -46,6 +48,7 @@ export const TopCommandBar: React.FC = () => {
   const recordingElapsedSec = useSwarmStore((s) => s.recordingElapsedSec);
   const discoveredTopicsCount = useSwarmStore((s) => s.discoveredTopics.length);
   const transitionActive = useSwarmStore((s) => s.transitionState.active);
+  const tourActive = useSwarmStore((s) => s.tour.active);
 
   const requestSourceSwitch = useSwarmStore((s) => s.requestSourceSwitch);
   const requestModeSwitch = useSwarmStore((s) => s.requestModeSwitch);
@@ -57,6 +60,8 @@ export const TopCommandBar: React.FC = () => {
   const setTopicsDrawerOpen = useSwarmStore((s) => s.setTopicsDrawerOpen);
   const setConfigDrawerOpen = useSwarmStore((s) => s.setConfigDrawerOpen);
   const executeCommand = useSwarmStore((s) => s.executeCommand);
+  const startTour = useSwarmStore((s) => s.startTour);
+  const stopTour = useSwarmStore((s) => s.stopTour);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -352,6 +357,37 @@ export const TopCommandBar: React.FC = () => {
             <Settings2 className="h-3.5 w-3.5 text-[#475569]" />
             <span>Config</span>
           </button>
+
+          {sourceMode === 'mock' && (
+            <button
+              type="button"
+              data-tour="tour-toggle"
+              disabled={transitionActive}
+              onClick={() => (tourActive ? stopTour() : startTour('cockpit'))}
+              title={
+                tourActive
+                  ? 'Stop Interactive Walkthrough (Esc)'
+                  : 'Start Interactive GCS Walkthrough (Mock Mode)'
+              }
+              className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                tourActive
+                  ? 'border-amber-400 bg-amber-500 text-white shadow-sm hover:bg-amber-600'
+                  : 'border-[#D6E6F7] bg-white text-[#0F172A] hover:bg-[#F1F6FC]'
+              }`}
+            >
+              {tourActive ? (
+                <>
+                  <XCircle className="h-3.5 w-3.5" />
+                  <span>Stop Tour</span>
+                </>
+              ) : (
+                <>
+                  <Compass className="h-3.5 w-3.5 text-[#0284C7]" />
+                  <span>? Tour</span>
+                </>
+              )}
+            </button>
+          )}
 
           <button
             type="button"

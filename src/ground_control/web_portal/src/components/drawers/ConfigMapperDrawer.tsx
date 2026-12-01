@@ -131,8 +131,11 @@ export const ConfigMapperDrawer: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/25 backdrop-blur-xs">
-      <div className="flex h-full w-full max-w-2xl flex-col border-l border-[#D6E6F7] bg-white shadow-2xl">
+    <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/25 backdrop-blur-xs">
+      <div
+        data-tour="config-drawer"
+        className="flex h-full w-full max-w-2xl flex-col border-l border-[#D6E6F7] bg-white shadow-2xl"
+      >
         {/* Drawer Header */}
         <div className="flex items-center justify-between border-b border-[#D6E6F7] bg-[#F8FBFF] px-5 py-3.5">
           <div className="flex items-center gap-2">
