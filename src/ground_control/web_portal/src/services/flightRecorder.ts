@@ -169,9 +169,21 @@ export class FlightTelemetryRecorder {
   }
 }
 
-function csvCell(val: string | number | null): string {
+function csvCell(val: string | number | null | undefined): string {
   if (val === null || val === undefined) return 'N/A';
-  return String(val);
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? String(val) : 'N/A';
+  }
+  const str = String(val);
+  if (
+    str.includes(',') ||
+    str.includes('"') ||
+    str.includes('\n') ||
+    str.includes('\r')
+  ) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
 }
 
 export function buildCsvContent(rows: FlightSampleRow[]): string {

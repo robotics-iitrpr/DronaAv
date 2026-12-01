@@ -283,9 +283,12 @@ export interface SwarmStoreState {
 }
 
 const initialConfig = loadPersistedTopicConfig();
+const initialCamDef = PROFILE_CAMERA_DEFAULTS[initialConfig.profileId];
 const initialParams: FormationParams = {
   ...DEFAULT_FORMATION_PARAMS,
   numDrones: initialConfig.drones.length,
+  cameraHfovDeg: initialCamDef.hfovDeg,
+  cameraAspectRatio: initialCamDef.aspectRatio,
 };
 
 telemetryBuffer.resetAllForCleanSession(initialConfig.drones);
@@ -1317,12 +1320,17 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       } else {
         telemetryBuffer.resetAllForCleanSession(nextConfig.drones);
       }
+      const isExplicitPreset = nextConfig.profileId !== 'custom';
       const camDef = PROFILE_CAMERA_DEFAULTS[nextConfig.profileId];
       const nextParams: FormationParams = {
         ...get().formationParams,
         numDrones: nextConfig.drones.length,
-        cameraHfovDeg: camDef.hfovDeg,
-        cameraAspectRatio: camDef.aspectRatio,
+        ...(isExplicitPreset
+          ? {
+              cameraHfovDeg: camDef.hfovDeg,
+              cameraAspectRatio: camDef.aspectRatio,
+            }
+          : {}),
       };
       runtimeAdapter?.updateConfig(nextConfig);
       runtimeMockSim?.updateConfigAndParams(nextConfig, nextParams, true);
@@ -1339,7 +1347,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       set({
         topicConfig: nextConfig,
         formationParams: nextParams,
-        configuredTagSizeM: camDef.tagSizeM,
+        ...(isExplicitPreset ? { configuredTagSizeM: camDef.tagSizeM } : {}),
         selectedCameraTopic: nextConfig.defaultCameraTopic,
       });
     },

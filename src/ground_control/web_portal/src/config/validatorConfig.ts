@@ -67,6 +67,8 @@ export const MOTOR_TEST_LIMITS = {
 
 export const VALIDATOR_THRESHOLDS = {
   liveStatusFreshMs: 2000,
+  warmupSec: 2.5,
+  gravityMps2: 9.80665,
   commsNominalMs: 150,
   commsCriticalMs: 300,
   imuTiltNominalDeg: 3.0,
@@ -75,6 +77,8 @@ export const VALIDATOR_THRESHOLDS = {
   accelNormTolAdvisoryMps2: 0.60,
   gyroBiasNominalDps: 1.5,
   gyroBiasAdvisoryDps: 5.0,
+  gyroStdNominalDps: 2.0,
+  gyroStdAdvisoryDps: 6.0,
   camImuSkewNominalDeg: 10.0,
   camImuSkewAdvisoryDeg: 20.0,
   yawSigmaNominalDeg: 2.0,
@@ -95,8 +99,12 @@ export const VALIDATOR_THRESHOLDS = {
   cameraFpsAdvisory: 15.0,
   cameraFrameAgeNominalMs: 100.0,
   cameraFrameAgeCriticalMs: 250.0,
+  originLockNominalPct: 90.0,
   visionHzNominal: 20.0,
   visionHzAdvisory: 10.0,
+  swarmStateHzNominal: 8.0,
+  swarmStateHzAdvisory: 4.0,
+  swarmStateAgeCriticalMs: 500.0,
   tagSizeMismatchTolM: 0.004,
   floorFovInnerRatio: 0.80,
   fovMarginM: 0.10,
@@ -218,7 +226,7 @@ export function getCheckImportance(
 
 export const POSSIBLE_CAUSE_CATALOG: Record<string, string> = {
   imu_level: `Uneven floor/landing pad (> ${VALIDATOR_THRESHOLDS.imuTiltNominalDeg.toFixed(1)} deg), battery strap or prop guard propping an arm, or drifted accelerometer zero-offset.`,
-  imu_gravity_gyro: `Drone bumped during ${2.5} s warmup, frozen SPI/I2C IMU register bus, or unit normalization scale mismatch against 9.81 m/s^2.`,
+  imu_gravity_gyro: `Drone bumped during ${VALIDATOR_THRESHOLDS.warmupSec} s warmup, frozen SPI/I2C IMU register bus, or unit normalization scale mismatch against ${VALIDATOR_THRESHOLDS.gravityMps2.toFixed(2)} m/s^2.`,
   cam_imu_skew: `Warped or peeling top ArUco plate relative to FC frame, or camera extrinsics tilt offset (> ${VALIDATOR_THRESHOLDS.camImuSkewNominalDeg.toFixed(0)} deg).`,
   yaw_stability: `Overhead glare causing ArUco corner jitter or floor vibration exceeding sigma <= ${VALIDATOR_THRESHOLDS.yawSigmaNominalDeg.toFixed(1)} deg.`,
   battery_1s: `Depleted 1S LiPo cell (< ${VALIDATOR_THRESHOLDS.batteryNominalV.toFixed(2)} V) or high internal-resistance sag risking takeoff brownout below ${VALIDATOR_THRESHOLDS.batteryAdvisoryV.toFixed(2)} V.`,

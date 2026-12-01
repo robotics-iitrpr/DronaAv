@@ -854,10 +854,11 @@ export function resolveUnifiedPreFlightStatus(
       : clientAlgo;
 
   const elapsedWarmupSec = Math.max(0, (ctx.nowMs - ctx.warmupStartedMs) * 0.001);
+  const warmupSec = VALIDATOR_THRESHOLDS.warmupSec;
   const warmupPct =
     isMock && scen === 'warmup'
-      ? Math.min(96, Math.round(((elapsedWarmupSec % 3.0) / 2.5) * 100))
-      : Math.min(100, Math.round((elapsedWarmupSec / 2.5) * 100));
+      ? Math.min(96, Math.round(((elapsedWarmupSec % (warmupSec + 0.5)) / warmupSec) * 100))
+      : Math.min(100, Math.round((elapsedWarmupSec / warmupSec) * 100));
   const inWarmup = isMock && scen === 'warmup';
 
   const anyArmed = activeDrones.some((d) => d.armed === true);
@@ -935,7 +936,7 @@ export function resolveUnifiedPreFlightStatus(
       !isMock && !ctx.wsConnected ? 'CRITICAL' : 'NOMINAL',
       !isMock && !ctx.wsConnected ? 0 : 10.0,
       'Hz',
-      '>= 8 Hz, < 500 ms',
+      `>= ${VALIDATOR_THRESHOLDS.swarmStateHzNominal} Hz, < ${VALIDATOR_THRESHOLDS.swarmStateAgeCriticalMs} ms`,
       'ros_graph',
       !isMock && !ctx.wsConnected
         ? 'Cannot verify planner state while WebSocket is disconnected.'
@@ -950,8 +951,8 @@ export function resolveUnifiedPreFlightStatus(
     status: !isMock && !ctx.wsConnected ? 'CRITICAL' : 'NOMINAL',
     topic:
       ctx.profileId === 'hardware_pluto'
-        ? `${ctx.topicConfig?.telemetryTemplates.rcCommand ?? '/{ns}_drone_command'}${fcTpl ? ` + ${fcTpl}` : ''}`
-        : '/{ns}/gazebo/command/twist',
+        ? `${ctx.topicConfig?.telemetryTemplates.rcCommand ?? ''}${fcTpl ? ` + ${fcTpl}` : ''}`
+        : (ctx.topicConfig?.telemetryTemplates.cmdVel ?? ''),
     publisher_nodes: [
       ctx.profileId === 'hardware_pluto'
         ? 'trajectory_controller'
@@ -1068,7 +1069,7 @@ export function resolveUnifiedPreFlightStatus(
       brokenThisDrone ? 'CRITICAL' : 'NOMINAL',
       brokenThisDrone ? 'STALE' : 24,
       'ms',
-      '< 250 ms',
+      `< ${SAFETY_THRESHOLDS.locStaleTimeoutMs} ms`,
       'odom/fc',
       brokenThisDrone
         ? `No fresh telemetry received from ${d.namespace}.`
@@ -1076,16 +1077,18 @@ export function resolveUnifiedPreFlightStatus(
       brokenThisDrone ? `Verify ${d.namespace} power & localization.` : 'None'
     );
 
+    const tNom = VALIDATOR_THRESHOLDS.imuTiltNominalDeg;
+    const tAdv = VALIDATOR_THRESHOLDS.imuTiltAdvisoryDeg;
     const levelStatus: CheckStatus =
-      simTilt <= 3.0 ? 'NOMINAL' : simTilt <= 7.0 ? 'ADVISORY' : 'CRITICAL';
+      simTilt <= tNom ? 'NOMINAL' : simTilt <= tAdv ? 'ADVISORY' : 'CRITICAL';
     const levelCheck = makeCheck(
       anyArmed && !isMock ? 'NOMINAL' : levelStatus,
       Number(simTilt.toFixed(2)),
       'deg',
-      '<= 3.0 deg',
+      `<= ${tNom.toFixed(1)} deg`,
       'imu',
       levelStatus === 'CRITICAL'
-        ? `Excessive floor tilt ${simTilt.toFixed(1)}° (> 7.0°) on ${d.namespace}!`
+        ? `Excessive floor tilt ${simTilt.toFixed(1)}° (> ${tAdv.toFixed(1)}°) on ${d.namespace}!`
         : `Floor tilt ${simTilt.toFixed(1)}° within limits.`,
       levelStatus === 'NOMINAL'
         ? 'None'
@@ -1096,16 +1099,16 @@ export function resolveUnifiedPreFlightStatus(
       brokenThisDrone ? 'PENDING' : 'NOMINAL',
       0.06,
       'm/s^2',
-      '|a-g|<=0.30, gyro<=1.5dps',
+      `|a-g|<=${VALIDATOR_THRESHOLDS.accelNormTolNominalMps2.toFixed(2)}, gyro<=${VALIDATOR_THRESHOLDS.gyroBiasNominalDps.toFixed(1)}dps`,
       'imu',
-      'Gravity norm 9.81 m/s^2, gyro bias 0.4 dps (live bus verified).'
+      `Gravity norm ${VALIDATOR_THRESHOLDS.gravityMps2.toFixed(2)} m/s^2, gyro bias 0.4 dps (live bus verified).`
     );
 
     const skewCheck = makeCheck(
       brokenThisDrone ? 'PENDING' : 'NOMINAL',
       0.7,
       'deg',
-      '<= 10.0 deg',
+      `<= ${VALIDATOR_THRESHOLDS.camImuSkewNominalDeg.toFixed(1)} deg`,
       'cam+imu',
       'ArUco tag plane agrees with IMU (skew 0.7°).'
     );
@@ -1115,32 +1118,34 @@ export function resolveUnifiedPreFlightStatus(
       brokenThisDrone ? 'PENDING' : 'NOMINAL',
       0.35,
       'deg',
-      'sigma <= 2.0 deg',
+      `sigma <= ${VALIDATOR_THRESHOLDS.yawSigmaNominalDeg.toFixed(1)} deg`,
       'imu+cam',
       `Heading stable (sigma=0.35°, offset=${yawOff >= 0 ? '+' : ''}${yawOff}°).`
     );
 
+    const bNom = VALIDATOR_THRESHOLDS.batteryNominalV;
+    const bAdv = VALIDATOR_THRESHOLDS.batteryAdvisoryV;
     let batCheck: ValidatorCheckItem;
     if (!batReq && simBat === null) {
       batCheck = makeCheck('N/A', 'N/A', 'V', 'Sim Mode', 'sim', 'Simulated vehicle (1S LiPo N/A).');
     } else if (simBat === null) {
-      batCheck = makeCheck('PENDING', null, 'V', '>= 3.90 V', 'fc_status', 'Awaiting 1S LiPo voltage.', 'Connect battery.');
-    } else if (simBat < 3.75) {
+      batCheck = makeCheck('PENDING', null, 'V', `>= ${bNom.toFixed(2)} V`, 'fc_status', 'Awaiting 1S LiPo voltage.', 'Connect battery.');
+    } else if (simBat < bAdv) {
       batCheck = makeCheck(
         'CRITICAL',
         simBat,
         'V',
-        '>= 3.90 V',
+        `>= ${bNom.toFixed(2)} V`,
         'fc_status',
-        `1S LiPo ${simBat.toFixed(2)} V critically low (< 3.75 V load-sag risk)!`,
+        `1S LiPo ${simBat.toFixed(2)} V critically low (< ${bAdv.toFixed(2)} V load-sag risk)!`,
         'Replace with freshly charged 1S 600 mAh LiPo.'
       );
-    } else if (simBat < 3.90) {
+    } else if (simBat < bNom) {
       batCheck = makeCheck(
         'ADVISORY',
         simBat,
         'V',
-        '>= 3.90 V',
+        `>= ${bNom.toFixed(2)} V`,
         'fc_status',
         `1S LiPo ${simBat.toFixed(2)} V partially depleted.`,
         'Charge above 3.95 V for full wave endurance.'
@@ -1150,7 +1155,7 @@ export function resolveUnifiedPreFlightStatus(
         'NOMINAL',
         simBat,
         'V',
-        '>= 3.90 V',
+        `>= ${bNom.toFixed(2)} V`,
         'fc_status',
         `Healthy 1S LiPo resting voltage (${simBat.toFixed(2)} V).`
       );
@@ -1215,15 +1220,17 @@ export function resolveUnifiedPreFlightStatus(
 
   // Floor spacing check
   const fKeys = Object.keys(floorXy);
+  const spNom = VALIDATOR_THRESHOLDS.floorSpacingNominalM;
+  const spAdv = VALIDATOR_THRESHOLDS.floorSpacingAdvisoryM;
   let floorSpCheck: ValidatorCheckItem;
   if (activeDrones.length <= 1) {
-    floorSpCheck = makeCheck('NOMINAL', 1.0, 'm', '>= 0.50 m', 'odom', 'Single active drone.');
+    floorSpCheck = makeCheck('NOMINAL', 1.0, 'm', `>= ${spNom.toFixed(2)} m`, 'odom', 'Single active drone.');
   } else if (fKeys.length < 2) {
     floorSpCheck = makeCheck(
       'PENDING',
       `${fKeys.length}/${activeDrones.length}`,
       'poses',
-      '>= 0.50 m',
+      `>= ${spNom.toFixed(2)} m`,
       'odom',
       'Awaiting floor positions for pairwise spacing check.',
       'Ensure overhead camera tracks all drones.'
@@ -1242,32 +1249,32 @@ export function resolveUnifiedPreFlightStatus(
         }
       }
     }
-    if (bestD < 0.40) {
+    if (bestD < spAdv) {
       floorSpCheck = makeCheck(
         'CRITICAL',
         Number(bestD.toFixed(3)),
         'm',
-        '>= 0.50 m (crit < 0.40 m)',
+        `>= ${spNom.toFixed(2)} m (crit < ${spAdv.toFixed(2)} m)`,
         'odom',
-        `Takeoff floor spacing breach (${bestPair}: ${bestD.toFixed(2)} m < 0.40 m)!`,
-        `Separate ${bestPair} to >= 0.50 m on floor before arming.`
+        `Takeoff floor spacing breach (${bestPair}: ${bestD.toFixed(2)} m < ${spAdv.toFixed(2)} m)!`,
+        `Separate ${bestPair} to >= ${spNom.toFixed(2)} m on floor before arming.`
       );
-    } else if (bestD < 0.50) {
+    } else if (bestD < spNom) {
       floorSpCheck = makeCheck(
         'ADVISORY',
         Number(bestD.toFixed(3)),
         'm',
-        '>= 0.50 m',
+        `>= ${spNom.toFixed(2)} m`,
         'odom',
         `Tight floor spacing on ${bestPair} (${bestD.toFixed(2)} m).`,
-        `Widen ${bestPair} to >= 0.50 m.`
+        `Widen ${bestPair} to >= ${spNom.toFixed(2)} m.`
       );
     } else {
       floorSpCheck = makeCheck(
         'NOMINAL',
         Number(bestD.toFixed(3)),
         'm',
-        '>= 0.50 m',
+        `>= ${spNom.toFixed(2)} m`,
         'odom',
         `Floor spacing healthy (closest ${bestPair}: ${bestD.toFixed(2)} m).`
       );
@@ -1279,10 +1286,12 @@ export function resolveUnifiedPreFlightStatus(
   const batSpreadCheck = !batReq
     ? makeCheck('N/A', 'N/A', 'V', 'Sim Mode', 'sim', 'Cell spread N/A in sim.')
     : makeCheck(
-        spreadV > 0.25 ? 'ADVISORY' : 'NOMINAL',
+        spreadV > VALIDATOR_THRESHOLDS.batterySpreadAdvisoryV
+          ? 'ADVISORY'
+          : 'NOMINAL',
         Number(spreadV.toFixed(2)),
         'V',
-        '<= 0.15 V',
+        `<= ${VALIDATOR_THRESHOLDS.batterySpreadNominalV.toFixed(2)} V`,
         'fc_status',
         `Fleet cell voltage spread ${spreadV.toFixed(2)} V.`
       );
