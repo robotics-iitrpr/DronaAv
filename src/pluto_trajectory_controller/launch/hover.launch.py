@@ -4,11 +4,13 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+from pluto_trajectory_controller.pid_config import ensure_config
 
 
 def generate_launch_description():
+    pid_config = ensure_config()
     drone_id_arg = DeclareLaunchArgument(
         'drone_id',
         default_value='1',
@@ -21,7 +23,21 @@ def generate_launch_description():
         executable='trajectory_controller',
         name=['pluto_trajectory_controller_d', LaunchConfiguration('drone_id')],
         output='screen',
-        parameters=[{'drone_id': LaunchConfiguration('drone_id')}],
+        parameters=[pid_config, {'drone_id': LaunchConfiguration('drone_id')}],
+    )
+
+    pid_tuner_node = Node(
+        package='pluto_trajectory_controller',
+        executable='pid_tuner_gui',
+        name=['pid_tuner_gui_d', LaunchConfiguration('drone_id')],
+        output='screen',
+        parameters=[{
+            'drone_id': LaunchConfiguration('drone_id'),
+            'controller_node_name': PythonExpression([
+                "'/pluto_trajectory_controller_d", LaunchConfiguration('drone_id'), "'"
+            ]),
+            'config_path': pid_config,
+        }],
     )
 
     planner_node = Node(
@@ -46,6 +62,7 @@ def generate_launch_description():
         drone_id_arg,
         z_hover_arg,
         controller_node,
+        pid_tuner_node,
         planner_node,
         logger_launch,
     ])
