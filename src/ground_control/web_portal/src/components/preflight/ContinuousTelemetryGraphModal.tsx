@@ -98,9 +98,14 @@ const StudioTimeSeriesCanvas: React.FC<ChartPlotProps> = ({
     if (!Number.isFinite(minY) || !Number.isFinite(maxY)) {
       return { minY: -1, maxY: 1 };
     }
-    const span = Math.max(1e-3, maxY - minY);
+    const rawSpan = maxY - minY;
+    const span =
+      rawSpan < 1e-3 ? Math.max(0.2, Math.abs(minY) * 0.05) : rawSpan;
     const pad = span * 0.12;
-    return { minY: minY - pad, maxY: maxY + pad };
+    const mid = (minY + maxY) * 0.5;
+    return rawSpan < 1e-3
+      ? { minY: mid - span * 0.5 - pad, maxY: mid + span * 0.5 + pad }
+      : { minY: minY - pad, maxY: maxY + pad };
   }, [guides, series, suggestedRange]);
 
   const padL = 54;
@@ -271,18 +276,31 @@ const StudioTimeSeriesCanvas: React.FC<ChartPlotProps> = ({
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
+    const effW = rect.width || widthPx;
     const x = e.clientX - rect.left;
-    const plotW = Math.max(40, widthPx - padL - padR);
+    const plotW = Math.max(40, effW - padL - padR);
     if (x < padL || x > padL + plotW || tValues.length === 0) {
       onHoverIdx(null);
       return;
     }
-    const frac = (x - padL) / plotW;
-    const idx = Math.max(
-      0,
-      Math.min(tValues.length - 1, Math.round(frac * (tValues.length - 1)))
-    );
-    onHoverIdx(idx);
+    if (tValues.length === 1) {
+      onHoverIdx(0);
+      return;
+    }
+    const tMin = tValues[0];
+    const tMax = tValues[tValues.length - 1];
+    const tSpan = Math.max(0.1, tMax - tMin);
+    const targetT = tMin + ((x - padL) / plotW) * tSpan;
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < tValues.length; i += 1) {
+      const d = Math.abs(tValues[i] - targetT);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    onHoverIdx(bestIdx);
   };
 
   const tooltipValues =
@@ -334,40 +352,59 @@ const StudioTimeSeriesCanvas: React.FC<ChartPlotProps> = ({
           className="block cursor-crosshair"
         />
 
-        {!hasAnyNumeric && (
+        {(!hasAnyNumeric || tValues.length === 0) && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <span className="rounded-lg border border-[#D6E6F7] bg-white/95 px-3 py-1.5 font-mono text-xs font-bold text-[#475569] shadow-2xs">
-              {emptyNote ?? 'N/A — Sensor stream inactive in current profile'}
+              {tValues.length === 0
+                ? 'Awaiting continuous telemetry...'
+                : (emptyNote ?? 'N/A — Sensor stream inactive in current profile')}
             </span>
           </div>
         )}
 
-        {hoverIdx !== null && tooltipValues.length > 0 && (
-          <div className="pointer-events-none absolute right-5 top-4 z-10 rounded-lg border border-[#CBDCEB] bg-white/95 px-2.5 py-1.5 font-mono tabular-nums text-[10px] shadow-md">
-            <div className="border-b border-[#E8F1FB] pb-0.5 font-extrabold text-[#0F172A]">
-              t = {tValues[hoverIdx].toFixed(2)} s
+        {hoverIdx !== null && tooltipValues.length > 0 && (() => {
+          const nPts = tValues.length;
+          const tMin = nPts > 0 ? tValues[0] : 0;
+          const tMax = nPts > 1 ? tValues[nPts - 1] : tMin + 1;
+          const hoverFrac =
+            nPts > 1
+              ? (tValues[hoverIdx] - tMin) / Math.max(0.1, tMax - tMin)
+              : 0.5;
+          const flipToLeft = hoverFrac > 0.62;
+          return (
+            <div
+              className="pointer-events-none absolute top-4 z-10 max-w-[230px] rounded-lg border border-[#CBDCEB] bg-white/95 px-2.5 py-1.5 font-mono tabular-nums text-[10px] shadow-md"
+              style={
+                flipToLeft
+                  ? { left: `${padL + 8}px` }
+                  : { right: `${padR + 8}px` }
+              }
+            >
+              <div className="border-b border-[#E8F1FB] pb-0.5 font-extrabold text-[#0F172A]">
+                t = {tValues[hoverIdx].toFixed(2)} s
+              </div>
+              <div className="mt-1 space-y-0.5">
+                {tooltipValues.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-3"
+                  >
+                    <span className="flex items-center gap-1 text-[#334155]">
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      {item.label}
+                    </span>
+                    <span className="font-bold text-[#0F172A]">
+                      {item.val !== null ? item.val.toFixed(2) : 'N/A'} {unit}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
-            <div className="mt-1 space-y-0.5">
-              {tooltipValues.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex items-center justify-between gap-3"
-                >
-                  <span className="flex items-center gap-1 text-[#334155]">
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{ backgroundColor: item.color }}
-                    />
-                    {item.label}
-                  </span>
-                  <span className="font-bold text-[#0F172A]">
-                    {item.val !== null ? item.val.toFixed(2) : 'N/A'} {unit}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
     </div>
   );

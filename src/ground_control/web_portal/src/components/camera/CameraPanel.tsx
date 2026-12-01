@@ -177,18 +177,16 @@ const MockOverheadArucoCanvas: React.FC<{
         }
       }
 
-      // HUD Top Banner
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
-      ctx.fillRect(8, 8, 325, 22);
-      ctx.strokeStyle = '#CBDCEB';
-      ctx.strokeRect(8, 8, 325, 22);
-      ctx.fillStyle = '#0F172A';
+      // HUD Top Banner (dynamically sized to prevent long topic overflow)
+      const hudText = `SIM CAM ${w}x${h} | ${selectedTopic} | ${fps} FPS`;
       ctx.font = 'bold 10px ui-monospace, monospace';
-      ctx.fillText(
-        `SIM CAM ${w}x${h} | ${selectedTopic} | ${fps} FPS`,
-        14,
-        22
-      );
+      const hudWidth = Math.min(w - 16, Math.max(220, ctx.measureText(hudText).width + 14));
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+      ctx.fillRect(8, 8, hudWidth, 22);
+      ctx.strokeStyle = '#CBDCEB';
+      ctx.strokeRect(8, 8, hudWidth, 22);
+      ctx.fillStyle = '#0F172A';
+      ctx.fillText(hudText, 14, 22, hudWidth - 10);
     }, intervalMs);
 
     return () => window.clearInterval(timer);
@@ -412,6 +410,8 @@ export const CameraPanel: React.FC = () => {
   );
   const discoveredTopics = useSwarmStore((s) => s.discoveredTopics);
   const videoTopics = useSwarmStore((s) => s.videoTopics);
+  const profileId = useSwarmStore((s) => s.topicConfig.profileId);
+  const params = useSwarmStore((s) => s.formationParams);
   const selectedCameraTopic = useSwarmStore((s) => s.selectedCameraTopic);
   const cameraFps = useSwarmStore((s) => s.cameraFps);
 
@@ -429,6 +429,29 @@ export const CameraPanel: React.FC = () => {
   const [expanded, setExpanded] = useState(false);
   const [scaleMode, setScaleMode] = useState<CameraScaleMode>('fit');
   const [show80Fov, setShow80Fov] = useState(false);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setExpanded(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [expanded]);
+
+  const activeAspect =
+    params.cameraAspectRatio ??
+    PROFILE_CAMERA_DEFAULTS[profileId]?.aspectRatio ??
+    4 / 3;
+  const mockNativeDims = {
+    w: 640,
+    h: Math.max(200, Math.round(640 / Math.max(0.5, activeAspect))),
+  };
+  const displayedNativeDims =
+    sourceMode === 'mock' ? mockNativeDims : naturalDims;
 
   const availableImageTopics = useMemo(() => {
     const map = new Map<string, string>();
@@ -522,6 +545,12 @@ export const CameraPanel: React.FC = () => {
             {scaleMode === 'native' ? '1:1 Native' : 'Fit'}
           </button>
 
+          {scaleMode === 'native' && displayedNativeDims && (
+            <span className="rounded border border-[#CBE0F5] bg-[#EFF6FF] px-1.5 py-0.5 font-mono tabular-nums text-[9px] font-bold text-[#0284C7]">
+              {displayedNativeDims.w}×{displayedNativeDims.h} native
+            </span>
+          )}
+
           <button
             type="button"
             data-tour="camera-80-fov"
@@ -581,7 +610,12 @@ export const CameraPanel: React.FC = () => {
 
   return (
     <>
-      {panelBody}
+      <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#CBE0F5] bg-[#F8FBFF] p-8 text-center">
+        <Camera className="h-5 w-5 text-[#0284C7]" />
+        <p className="mt-1 text-xs font-bold text-[#0F172A]">
+          Camera Expanded in Overlay
+        </p>
+      </div>
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-6 backdrop-blur-sm">
         {panelBody}
       </div>

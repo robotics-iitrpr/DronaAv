@@ -375,31 +375,43 @@ export const PreFlightValidatorModal: React.FC = () => {
   };
 
   // 1-Click Corrective Action for Fit Crest to FOV
+  const floorCm = (v: number) => Math.floor(v * 100) / 100;
   const handleFitCrestToFov = () => {
     const marginGuard = 0.03;
     const minSpan = Math.max(
       0.2,
       Math.min(algoMetrics.fov_half_x_m, algoMetrics.fov_half_y_m) - marginGuard
     );
+    const aspect = Math.max(0.5, params.cameraAspectRatio ?? 4 / 3);
+    const tanH = Math.tan((params.cameraHfovDeg * 0.5 * Math.PI) / 180);
+    const tanV = tanH / aspect;
+
     if (activeMode === 'circle_wave') {
       if (minSpan >= algoMetrics.recommended_min_radius_m) {
         updateFormationParams({
-          circleRadius: Number(minSpan.toFixed(2)),
+          circleRadius: floorCm(
+            Math.max(
+              algoMetrics.recommended_min_radius_m,
+              Math.min(params.circleRadius, minSpan)
+            )
+          ),
         });
       } else {
-        const aspect = Math.max(0.5, params.cameraAspectRatio ?? 4 / 3);
-        const tanH = Math.tan((params.cameraHfovDeg * 0.5 * Math.PI) / 180);
-        const tanV = tanH / aspect;
         const needClearance =
           (algoMetrics.recommended_min_radius_m +
             VALIDATOR_THRESHOLDS.fovMarginM +
             marginGuard) /
           Math.max(1e-3, Math.min(tanH, tanV));
-        const maxZCrest = params.ceilingHeight - needClearance;
-        const maxAmp = Math.max(0, maxZCrest - params.zBase);
+        const maxZCrest = Math.max(params.minFloorZ, params.ceilingHeight - needClearance);
+        const nextZBase = Math.max(
+          params.minFloorZ,
+          Math.min(params.zBase, floorCm(maxZCrest))
+        );
+        const maxAmp = Math.max(0, maxZCrest - nextZBase);
         updateFormationParams({
           circleRadius: Number(algoMetrics.recommended_min_radius_m.toFixed(2)),
-          amplitude: Number(Math.min(params.amplitude, maxAmp).toFixed(2)),
+          zBase: nextZBase,
+          amplitude: floorCm(Math.min(params.amplitude, maxAmp)),
         });
       }
     } else {
@@ -408,13 +420,35 @@ export const PreFlightValidatorModal: React.FC = () => {
           ? algoMetrics.fov_half_y_m
           : algoMetrics.fov_half_x_m;
       const safeHalf = Math.max(0.2, spanLimit - marginGuard);
-      const maxSpacing =
+      const minHalfNeeded =
         params.numDrones > 1
-          ? Math.max(0.2, (2 * safeHalf) / (params.numDrones - 1))
-          : params.lineSpacing;
-      updateFormationParams({
-        lineSpacing: Number(maxSpacing.toFixed(2)),
-      });
+          ? ((params.numDrones - 1) * algoMetrics.recommended_min_spacing_m) * 0.5
+          : 0.2;
+      if (safeHalf >= minHalfNeeded) {
+        const maxSpacing =
+          params.numDrones > 1
+            ? Math.max(0.2, (2 * safeHalf) / (params.numDrones - 1))
+            : params.lineSpacing;
+        updateFormationParams({
+          lineSpacing: floorCm(maxSpacing),
+        });
+      } else {
+        const tanAxis = params.lineAxis === 'Y' ? tanV : tanH;
+        const needClearance =
+          (minHalfNeeded + VALIDATOR_THRESHOLDS.fovMarginM + marginGuard) /
+          Math.max(1e-3, tanAxis);
+        const maxZCrest = Math.max(params.minFloorZ, params.ceilingHeight - needClearance);
+        const nextZBase = Math.max(
+          params.minFloorZ,
+          Math.min(params.zBase, floorCm(maxZCrest))
+        );
+        const maxAmp = Math.max(0, maxZCrest - nextZBase);
+        updateFormationParams({
+          lineSpacing: Number(algoMetrics.recommended_min_spacing_m.toFixed(2)),
+          zBase: nextZBase,
+          amplitude: floorCm(Math.min(params.amplitude, maxAmp)),
+        });
+      }
     }
   };
 
@@ -456,7 +490,14 @@ export const PreFlightValidatorModal: React.FC = () => {
       formationHalfSpan,
       1.2
     ) * 1.15;
-  const maxHeightZ = Math.max(params.ceilingHeight + 0.25, params.geofenceMaxZ + 0.3, 3.2);
+  const zMin = Math.max(0, params.zBase - Math.abs(params.amplitude));
+  const zMax = params.zBase + Math.abs(params.amplitude);
+  const maxHeightZ = Math.max(
+    params.ceilingHeight + 0.28,
+    params.geofenceMaxZ + 0.3,
+    zMax + 0.2,
+    3.2
+  );
   const pxPerMeterXZ = Math.min(
     (plotW - 24) / (2 * maxExtentXZ_X),
     (plotH - 26) / maxHeightZ
@@ -464,8 +505,6 @@ export const PreFlightValidatorModal: React.FC = () => {
   const cxXZ = plotW * 0.5;
   const floorY_XZ = plotH - 14;
   const zToY = (z: number) => floorY_XZ - z * pxPerMeterXZ;
-  const zMin = Math.max(0, params.zBase - Math.abs(params.amplitude));
-  const zMax = params.zBase + Math.abs(params.amplitude);
 
   const lockedTagCount = activeIds.filter((ns) => {
     const d = snapshot.drones[ns];
