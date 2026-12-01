@@ -46,10 +46,10 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('mass_kg', 0.058)
 
         # --- Cascaded PID gains (from Controller_design; tuned from circular & hover flight logs) ---
-        self.declare_parameter('kp_pos', [1.0, 1.0, 2.2])
+        self.declare_parameter('kp_pos', [0.9, 0.9, 2.2])
         self.declare_parameter('ki_pos', [0.04, 0.04, 0.12])
-        self.declare_parameter('kp_vel', [2.2, 2.2, 4.0])
-        self.declare_parameter('ki_vel', [0.15, 0.15, 0.35])
+        self.declare_parameter('kp_vel', [1.8, 1.8, 3.6])
+        self.declare_parameter('ki_vel', [0.20, 0.20, 0.40])
         self.declare_parameter('kd_vel', [0.0, 0.0, 0.0])
 
         # --- MagisV2 ANGLE mode (BARO_MODE OFF) RC scaling ---
@@ -60,14 +60,14 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('rc_per_deg', 5.0)
         self.declare_parameter('magis_rc_rate', 90)
         self.declare_parameter('magis_rc_expo', 65)
-        self.declare_parameter('max_angle_deg', 12.0)      # max commanded roll/pitch (was 20)
+        self.declare_parameter('max_angle_deg', 10.0)      # max commanded roll/pitch (was 12)
         # Steady-state physical attitude trim (deg) before RC mapping
-        self.declare_parameter('roll_trim_deg', 0.0)
-        self.declare_parameter('pitch_trim_deg', -0.50)
-        # Battery-compensated direct-thrust hover baseline (fitted from 1,266 real hover samples):
+        self.declare_parameter('roll_trim_deg', 1.50)
+        self.declare_parameter('pitch_trim_deg', -1.40)
+        # Battery-compensated direct-thrust hover baseline (fitted from real hover & circular flight logs):
         # Normal range (>= v_bat_knee): rc_hover - k_bat_hover * (v - v_bat_ref) (~220 us/V)
         # Low-battery knee (< v_bat_knee): adds + k_bat_low_hover * (v_bat_knee - v)
-        self.declare_parameter('rc_hover', 1696)
+        self.declare_parameter('rc_hover', 1730)
         self.declare_parameter('v_bat_ref', 4.00)
         self.declare_parameter('k_bat_hover', 220.0)
         self.declare_parameter('v_bat_knee', 3.82)
