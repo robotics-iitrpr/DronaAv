@@ -35,17 +35,14 @@ bash ./PX4-Autopilot/Tools/setup/ubuntu.sh --no-nuttx --no-sim-tools
 
 ## 3. Build and Test the Simulator
 
-Navigate to the PX4 directory:
+From the repository directory, run the launcher:
 
 ```bash
-cd ~/DronaAv/PX4-Autopilot
+cd ~/DronaAv
+python3 launch/launch_px4_sim.py
 ```
 
-Build and launch the X500 quadcopter simulation:
-
-```bash
-make px4_sitl gz_x500
-```
+This runs `make px4_sitl gz_x500` from `PX4-Autopilot/`.
 
 The first build may take some time.
 
@@ -184,16 +181,11 @@ Launch QGroundControl:
 
 ### Terminal 3: Start PX4 and Gazebo
 
-Navigate to the PX4 directory:
+Navigate to the repository directory and run the launcher:
 
 ```bash
-cd ~/DronaAv/PX4-Autopilot
-```
-
-Start the simulation:
-
-```bash
-make px4_sitl gz_x500
+cd ~/DronaAv
+python3 launch/launch_px4_sim.py
 ```
 
 The Micro XRCE-DDS Agent terminal should now start printing topic-creation messages as the connection is established.
