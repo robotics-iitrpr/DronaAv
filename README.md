@@ -19,13 +19,7 @@ source /opt/ros/humble/setup.bash
 
 You can source ROS 2 manually in the terminals where it is required.
 
-## 2. Get PX4 and Its Dependencies
-
-Clone PX4 with all its submodules:
-
-```bash
-git clone https://github.com/PX4/PX4-Autopilot.git --recursive
-```
+## 2. Install PX4 Dependencies
 
 Install the required dependencies:
 
@@ -33,33 +27,7 @@ Install the required dependencies:
 bash ./PX4-Autopilot/Tools/setup/ubuntu.sh --no-nuttx --no-sim-tools
 ```
 
-## 3. Build and Test the Simulator
-
-From the repository directory, run the launcher:
-
-```bash
-cd ~/DronaAv
-python3 launch/launch_px4_sim.py
-```
-
-This runs `make px4_sitl gz_x500` from `PX4-Autopilot/`.
-
-The first build may take some time.
-
-When successful, you should see:
-- The Gazebo window with the X500 quadcopter.
-- A `pxh>` prompt in the terminal.
-
-Stop the simulation using `Ctrl+C` for now.
-
-**Troubleshooting:** If you encounter `unknown target 'gz_x500'`, run:
-
-```bash
-make distclean
-make px4_sitl gz_x500
-```
-
-## 4. Build the Micro XRCE-DDS Agent
+## 3. Build the Micro XRCE-DDS Agent
 
 The Micro XRCE-DDS Agent acts as a bridge between PX4 and ROS 2.
 
@@ -90,7 +58,7 @@ sudo ldconfig /usr/local/lib/
 
 **Note:** Version `v2.4.3` is the version specified in the PX4 v1.17 documentation.
 
-## 5. Build the ROS 2 Workspace
+## 4. Build the ROS 2 Workspace
 
 Navigate to the ROS 2 workspace:
 
@@ -116,7 +84,7 @@ Source the workspace:
 source install/setup.bash
 ```
 
-## 6. Install QGroundControl
+## 5. Install QGroundControl
 
 Download **QGroundControl v5.0.8**:
 
@@ -151,7 +119,7 @@ sudo apt install -y \
     gstreamer1.0-gl
 ```
 
-## 7. Run the Simulation and Offboard Controller
+## 6. Run the Simulation and Offboard Controller
 
 Once all the dependencies and workspaces are built, follow the terminal setup below.
 
@@ -184,29 +152,62 @@ python3 launch/launch_px4_sim.py
 
 The Micro XRCE-DDS Agent terminal should now start printing topic-creation messages as the connection is established.
 
-### Alternative: Start the Camera World
+### Four-Drone Camera-World Workflow
 
-This launch starts the camera world and four PX4 instances. Start
-`launch_qgc_agent.py` separately once for the shared Micro XRCE-DDS Agent and
-QGroundControl; do not also run `launch_px4_sim.py`. Build and launch from the
-ROS 2 workspace:
+Build both packages once, then start the simulation, the shared QGroundControl
+and Micro XRCE-DDS Agent helper, and finally the four hover controllers in the
+order below. Keep each command running in its own terminal. Do not start
+`launch_px4_sim.py` or another copy of `launch_qgc_agent.py` for this workflow.
+
+Build and source the ROS 2 workspace:
 
 ```bash
-cd ~/DronaAv/px4_ws
+cd ~/pluto/DronaAvPX4/px4_ws
 source /opt/ros/humble/setup.bash
-colcon build --packages-select px4_camera_world
+colcon build --packages-select px4_camera_world pluto_trajectory_controller
+source install/setup.bash
+```
+
+#### Terminal 1: Start the four-drone simulation
+
+```bash
+cd ~/pluto/DronaAvPX4/px4_ws
+source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 launch px4_camera_world sim.launch.py
 ```
 
-By default, the launch uses `~/DronaAv/PX4-Autopilot`. To use another PX4
-checkout, pass its path:
+This starts Gazebo, four PX4 SITL instances, the camera bridge, and ArUco
+localization. To use a different PX4 checkout, pass
+`px4_dir:=/path/to/PX4-Autopilot`.
+
+#### Terminal 2: Start QGroundControl and the shared agent
 
 ```bash
-ros2 launch px4_camera_world sim.launch.py px4_dir:=/path/to/PX4-Autopilot
+cd ~/pluto/DronaAvPX4
+python3 launch/launch_qgc_agent.py
 ```
 
-### Terminal 3: Start the Roll-Pitch-Yaw-Throttle Offboard Controller
+Run the helper once. Its single agent on UDP port `8888` and single QGroundControl
+instance serve all four drones.
+
+#### Terminal 3: Start all four hover controllers
+
+```bash
+cd ~/pluto/DronaAvPX4/px4_ws
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 launch pluto_trajectory_controller swarm_hover.launch.py z_hover:=0.8
+```
+
+Each drone holds its own starting horizontal position and targets the requested
+altitude. Automatic Offboard arming is enabled by default; use
+`auto_arm:=false` to arm the drones individually.
+
+### Alternative: Manual Roll-Pitch-Yaw-Throttle Offboard Control
+
+Use the following manual controller only with the regular single-drone PX4
+simulation, not together with `swarm_hover.launch.py`.
 
 The `rpyt_offboard.py` script is already provided in the repository root.
 
@@ -265,19 +266,23 @@ You can change these parameters while the controller is running.
 After completing the setup, the directory structure should look approximately like this:
 
 ```text
-DronaAv/
+DronaAvPX4/
 │
 ├── PX4-Autopilot/
-│
 ├── Micro-XRCE-DDS-Agent/
-│
+├── launch/
+│   ├── launch_px4_sim.py
+│   └── launch_qgc_agent.py
 ├── px4_ws/
 │   ├── src/
+│   │   ├── pluto_trajectory_controller/
+│   │   ├── px4_camera_world/
+│   │   └── px4_msgs/
 │   ├── build/
 │   ├── install/
-│   └── log/
-│
+│   ├── log/
+│   └── trajectory_logs/
 ├── QGroundControl-x86_64.AppImage
-│
+├── README.md
 └── rpyt_offboard.py
 ```

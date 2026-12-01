@@ -6,3 +6,6 @@ PX4-Autopilot/build/
 QGroundControl-x86_64.AppImage
 Micro-XRCE-DDS-Agent/
 launch/__pycache__/
+build/
+log/
+install/
