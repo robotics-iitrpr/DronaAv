@@ -742,6 +742,7 @@ class ArucoLocalization(Node):
         fh, fw = frame.shape[:2]
         cv2.rectangle(frame, (EDGE_MARGIN_PX, EDGE_MARGIN_PX), (fw - EDGE_MARGIN_PX, fh - EDGE_MARGIN_PX),
                       (0, 140, 255), 1)
+        self._draw_camera_x_arrow(frame)
         self._draw_setpoint(frame)
 
     def _compose_ui(self, frame, fps=0.0, cam_fps=0.0):
@@ -843,6 +844,18 @@ class ArucoLocalization(Node):
         return canvas
 
     # ------------------------------------------------------------------ drawing
+    @staticmethod
+    def _draw_camera_x_arrow(frame):
+        """Draw a permanent arrow showing the camera-frame +X direction (+u right in image)."""
+        fh, _ = frame.shape[:2]
+        x0 = EDGE_MARGIN_PX + 20
+        y0 = max(EDGE_MARGIN_PX + 40, fh - EDGE_MARGIN_PX - 26)
+        x1 = x0 + 95
+        cv2.arrowedLine(frame, (x0, y0), (x1, y0), (20, 20, 20), 6, cv2.LINE_AA, tipLength=0.22)
+        cv2.arrowedLine(frame, (x0, y0), (x1, y0), (0, 0, 255), 3, cv2.LINE_AA, tipLength=0.22)
+        cv2.putText(frame, 'CAM +X', (x0, y0 - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (20, 20, 20), 4, cv2.LINE_AA)
+        cv2.putText(frame, 'CAM +X', (x0, y0 - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 0, 255), 2, cv2.LINE_AA)
+
     def _world_axes_px(self, t_cm):
         """Pixel positions of the tag centre and of the tips of the world X, Y, Z axes drawn from it."""
         pl = self.plane
