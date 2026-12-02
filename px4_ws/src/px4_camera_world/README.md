@@ -75,6 +75,17 @@ Transport:
 gz topic -e -t /overhead_camera/image
 ```
 
+To plot the 3D position error between each Gazebo model position and its
+camera-localized odometry, start the simulation and run this in another
+terminal:
+
+```bash
+ros2 run px4_camera_world pose_error_plot.py
+```
+
+The plot pairs each odometry update with the nearest Gazebo pose received
+within 0.1 seconds and displays the last 60 seconds of error for each drone.
+
 The launch uses PX4's Gazebo server configuration for the X500's IMU,
 barometer, magnetometer, and GNSS sensors, and the world uses the same WGS84
 origin as PX4's default Gazebo world.

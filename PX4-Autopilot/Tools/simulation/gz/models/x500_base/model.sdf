@@ -18,107 +18,44 @@
       </inertial>
       <gravity>true</gravity>
       <velocity_decay />
-      <visual name="base_link_visual">
-        <pose>0 0 .025 0 0 3.141592654</pose>
+      <visual name="pluto_base_visual">
         <geometry>
           <mesh>
-            <scale>1 1 1</scale>
-            <uri>model://x500_base/meshes/NXP-HGD-CF.dae</uri>
+            <uri>model://x500_base/meshes/pluto_1_2/base_link.dae</uri>
           </mesh>
         </geometry>
       </visual>
-      <visual name="5010_motor_base_0">
-        <pose>0.174 0.174 .032 0 0 -.45</pose>
+      <visual name="pluto_rotor_0_visual">
+        <pose>0.0454771 -0.0463099 0.0110283 0 0 0</pose>
         <geometry>
           <mesh>
-            <scale>1 1 1</scale>
-            <uri>model://x500_base/meshes/5010Base.dae</uri>
+            <uri>model://x500_base/meshes/pluto_1_2/rotor_0.dae</uri>
           </mesh>
         </geometry>
       </visual>
-      <visual name="5010_motor_base_1">
-        <pose>-0.174 0.174 .032 0 0 -.45</pose>
+      <visual name="pluto_rotor_1_visual">
+        <pose>0.0454771 0.0456233 0.0110273 0 0 0</pose>
         <geometry>
           <mesh>
-            <scale>1 1 1</scale>
-            <uri>model://x500_base/meshes/5010Base.dae</uri>
+            <uri>model://x500_base/meshes/pluto_1_2/rotor_1.dae</uri>
           </mesh>
         </geometry>
       </visual>
-      <visual name="5010_motor_base_2">
-        <pose>0.174 -0.174 .032 0 0 -.45</pose>
+      <visual name="pluto_rotor_2_visual">
+        <pose>-0.0463944 0.0456233 0.0112438 0 0 0</pose>
         <geometry>
           <mesh>
-            <scale>1 1 1</scale>
-            <uri>model://x500_base/meshes/5010Base.dae</uri>
+            <uri>model://x500_base/meshes/pluto_1_2/rotor_2.dae</uri>
           </mesh>
         </geometry>
       </visual>
-      <visual name="5010_motor_base_3">
-        <pose>-0.174 -0.174 .032 0 0 -.45</pose>
+      <visual name="pluto_rotor_3_visual">
+        <pose>-0.0463944 -0.0463099 0.0102428 0 0 0</pose>
         <geometry>
           <mesh>
-            <scale>1 1 1</scale>
-            <uri>model://x500_base/meshes/5010Base.dae</uri>
+            <uri>model://x500_base/meshes/pluto_1_2/rotor_3.dae</uri>
           </mesh>
         </geometry>
-      </visual>
-      <visual name="NXP_FMUK66_FRONT">
-        <pose>0.047 .001 .043 1 0 1.57</pose>
-        <cast_shadows>false</cast_shadows>
-        <geometry>
-          <plane>
-            <normal>0 0 1</normal>
-            <size>.013 .007</size>
-          </plane>
-        </geometry>
-        <material>
-          <diffuse>1.0 1.0 1.0</diffuse>
-          <specular>1.0 1.0 1.0</specular>
-          <pbr>
-            <metal>
-              <albedo_map>model://x500_base/materials/textures/nxp.png</albedo_map>
-            </metal>
-          </pbr>
-        </material>
-      </visual>
-      <visual name="NXP_FMUK66_TOP">
-        <pose>-0.023 0 .0515 0 0 -1.57</pose>
-        <cast_shadows>false</cast_shadows>
-        <geometry>
-          <plane>
-            <normal>0 0 1</normal>
-            <size>.013 .007</size>
-          </plane>
-        </geometry>
-        <material>
-          <diffuse>1.0 1.0 1.0</diffuse>
-          <specular>1.0 1.0 1.0</specular>
-          <pbr>
-            <metal>
-              <albedo_map>model://x500_base/materials/textures/nxp.png</albedo_map>
-            </metal>
-          </pbr>
-        </material>
-      </visual>
-      <visual name="RDDRONE_FMUK66_TOP">
-        <pose>-.03 0 .0515 0 0 -1.57</pose>
-        <cast_shadows>false</cast_shadows>
-        <geometry>
-          <plane>
-            <normal>0 0 1</normal>
-            <size>.032 .0034</size>
-          </plane>
-        </geometry>
-        <material>
-          <diffuse>1.0 1.0 1.0</diffuse>
-          <specular>1.0 1.0 1.0</specular>
-          <pbr>
-            <metal>
-              <albedo_map>model://x500_base/materials/textures/rd.png</albedo_map>
-            </metal>
-          </pbr>
-        </material>
       </visual>
       <collision name="base_link_collision_0">
         <pose>0 0 .007 0 0 0</pose>
@@ -325,30 +262,6 @@
           <izz>2.649858234714004e-05</izz>
         </inertia>
       </inertial>
-      <visual name="rotor_0_visual">
-        <pose>-0.022 -0.14638461538461536 -0.016 0 0 0</pose>
-        <geometry>
-          <mesh>
-            <scale>0.8461538461538461 0.8461538461538461 0.8461538461538461</scale>
-            <uri>model://x500_base/meshes/1345_prop_ccw.stl</uri>
-          </mesh>
-        </geometry>
-        <material>
-          <script>
-            <name>Gazebo/DarkGrey</name>
-            <uri>file://media/materials/scripts/gazebo.material</uri>
-          </script>
-        </material>
-      </visual>
-      <visual name="rotor_0_visual_motor_bell">
-        <pose>0 0 -.032 0 0 0</pose>
-        <geometry>
-          <mesh>
-            <scale>1 1 1</scale>
-            <uri>model://x500_base/meshes/5010Bell.dae</uri>
-          </mesh>
-        </geometry>
-      </visual>
       <collision name="rotor_0_collision">
         <pose>0 0 0 0 0 0 </pose>
         <geometry>
@@ -397,30 +310,6 @@
           <izz>2.649858234714004e-05</izz>
         </inertia>
       </inertial>
-      <visual name="rotor_1_visual">
-        <pose>-0.022 -0.14638461538461536 -0.016 0 0 0</pose>
-        <geometry>
-          <mesh>
-            <scale>0.8461538461538461 0.8461538461538461 0.8461538461538461</scale>
-            <uri>model://x500_base/meshes/1345_prop_ccw.stl</uri>
-          </mesh>
-        </geometry>
-        <material>
-          <script>
-            <name>Gazebo/DarkGrey</name>
-            <uri>file://media/materials/scripts/gazebo.material</uri>
-          </script>
-        </material>
-      </visual>
-      <visual name="rotor_1_visual_motor_top">
-        <pose>0 0 -.032 0 0 0</pose>
-        <geometry>
-          <mesh>
-            <scale>1 1 1</scale>
-            <uri>model://x500_base/meshes/5010Bell.dae</uri>
-          </mesh>
-        </geometry>
-      </visual>
       <collision name="rotor_1_collision">
         <pose>0 0 0 0 0 0 </pose>
         <geometry>
@@ -469,30 +358,6 @@
           <izz>2.649858234714004e-05</izz>
         </inertia>
       </inertial>
-      <visual name="rotor_2_visual">
-        <pose>-0.022 -0.14638461538461536 -0.016 0 0 0</pose>
-        <geometry>
-          <mesh>
-            <scale>0.8461538461538461 0.8461538461538461 0.8461538461538461</scale>
-            <uri>model://x500_base/meshes/1345_prop_cw.stl</uri>
-          </mesh>
-        </geometry>
-        <material>
-          <script>
-            <name>Gazebo/DarkGrey</name>
-            <uri>file://media/materials/scripts/gazebo.material</uri>
-          </script>
-        </material>
-      </visual>
-      <visual name="rotor_2_visual_motor_top">
-        <pose>0 0 -.032 0 0 0</pose>
-        <geometry>
-          <mesh>
-            <scale>1 1 1</scale>
-            <uri>model://x500_base/meshes/5010Bell.dae</uri>
-          </mesh>
-        </geometry>
-      </visual>
       <collision name="rotor_2_collision">
         <pose>0 0 0 0 0 0 </pose>
         <geometry>
@@ -541,30 +406,6 @@
           <izz>2.649858234714004e-05</izz>
         </inertia>
       </inertial>
-      <visual name="rotor_3_visual">
-        <pose>-0.022 -0.14638461538461536 -0.016 0 0 0</pose>
-        <geometry>
-          <mesh>
-            <scale>0.8461538461538461 0.8461538461538461 0.8461538461538461</scale>
-            <uri>model://x500_base/meshes/1345_prop_cw.stl</uri>
-          </mesh>
-        </geometry>
-        <material>
-          <script>
-            <name>Gazebo/DarkGrey</name>
-            <uri>file://media/materials/scripts/gazebo.material</uri>
-          </script>
-        </material>
-      </visual>
-      <visual name="rotor_3_visual_motor_top">
-        <pose>0 0 -.032 0 0 0</pose>
-        <geometry>
-          <mesh>
-            <scale>1 1 1</scale>
-            <uri>model://x500_base/meshes/5010Bell.dae</uri>
-          </mesh>
-        </geometry>
-      </visual>
       <collision name="rotor_3_collision">
         <pose>0 0 0 0 0 0 </pose>
         <geometry>

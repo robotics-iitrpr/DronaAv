@@ -12,6 +12,7 @@ install(
   PROGRAMS
     scripts/aruco_localizer.py
     scripts/camera_monitor.py
+    scripts/pose_error_plot.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

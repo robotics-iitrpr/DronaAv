@@ -9,3 +9,4 @@ launch/__pycache__/
 build/
 log/
 install/
+trajectory_logs/
