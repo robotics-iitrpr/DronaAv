@@ -4,7 +4,7 @@
   <name>pluto_trajectory_controller</name>
   <version>0.1.0</version>
   <description>Offboard cascaded position-velocity trajectory controller for Pluto 1.2 (MagisV2) drones.</description>
-  <maintainer email="robotics@iitrpr.ac.in">robotics-iitrpr</maintainer>
+  <maintainer email="dronaav@users.noreply.github.com">DronaAv</maintainer>
   <license>GPL-3.0-or-later</license>
 
   <exec_depend>rclpy</exec_depend>
