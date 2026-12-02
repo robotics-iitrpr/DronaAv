@@ -48,7 +48,9 @@ For drone `N`:
 | `/dN_input_key` | `std_msgs/msg/Int16` | `keyCommand` publishes; `keyHandling` subscribes |
 | `/dN_drone_command` | `custom_msgs/msg/PlutoMsg` | Published by `keyHandling` |
 
-`PlutoServer` logs the incoming telemetry, republishes it as `SensorMsg`, and returns `rc_aux1 = 1800`. The other response channel fields remain at their defaults. It is a telemetry/command bridge, not an autonomous controller.
+`PlutoServer` logs the incoming telemetry, republishes it as `SensorMsg` (including current, consumed/remaining capacity, state of charge, and warning), and returns `rc_aux1 = 1800`. The other response channel fields remain at their defaults. It is a telemetry/command bridge, not an autonomous controller.
+
+`battery_warning` is the firmware's `BatteryWarningMode`: `0` OK, `1` WARNING, `2` CRITICAL. While armed, CRITICAL is reported as `1`; the firmware, not ROS, triggers the alarm and auto-land.
 
 ## Run
 

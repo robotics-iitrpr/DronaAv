@@ -20,10 +20,10 @@ def generate_launch_description():
         'backend': ('v4l2', 'OpenCV capture backend (v4l2, dshow, any, auto)'),
         'image_format': ('MJPG', 'Pixel format requested from the camera'),
         'camera_settings_file': (
-            'camera_settings.yaml',
+            'config/camera_settings.yaml',
             'YAML file holding the real V4L2 controls'),
-        'output': ('camera_calibration.npz', 'Calibration NPZ output'),
-        'log_file': ('camera_calibration_log.csv', 'Per-view calibration log'),
+        'output': ('config/camera_calibration.npz', 'Calibration NPZ output'),
+        'log_file': ('config/camera_calibration_log.csv', 'Per-view calibration log'),
     }
     int_args = {
         'camera_index': ('1', 'OpenCV camera index (/dev/video1)'),

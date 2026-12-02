@@ -310,9 +310,9 @@ class ArucoLocalization(Node):
         self.declare_parameter('frame_height', 720)
         self.declare_parameter('fps', 30)
         self.declare_parameter('image_format', 'MJPG')
-        self.declare_parameter('calibration_file', 'camera_calibration.npz')
+        self.declare_parameter('calibration_file', 'config/camera_calibration.npz')
         self.declare_parameter('camera_device', '/dev/video1')
-        self.declare_parameter('camera_settings_file', 'camera_settings.yaml')
+        self.declare_parameter('camera_settings_file', 'config/camera_settings.yaml')
         self.declare_parameter('restore_camera_settings', True)
         self.declare_parameter('use_calibration_resolution', True)
         self.declare_parameter('north_angle_deg', 0.0)      # Magnetic North, measured from floor +X, CCW from above

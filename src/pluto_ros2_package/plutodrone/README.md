@@ -58,6 +58,13 @@ The node requests `MSP_RC`, `MSP_ATTITUDE`, `MSP_RAW_IMU`, `MSP_ALTITUDE`, and `
 | `alt` | metres |
 | `battery` | volts |
 | `rssi` | currently `0` |
+| `current` | milliamps (mA) |
+| `mah_drawn` | mAh consumed since power-up |
+| `mah_remaining` | mAh estimated remaining |
+| `battery_soc` | percent, `0..100` |
+| `battery_warning` | `0` = OK, `1` = WARNING, `2` = CRITICAL |
+
+`battery_warning` is the firmware's `BatteryWarningMode`. While armed, MagisV2 reports CRITICAL as `1`, so in flight `1` means warning-or-worse and only `0` is definitely healthy. The firmware handles the alarm and auto-land; this node only forwards the code.
 
 The firmware source for the accelerometer scale is:
 - `src/main/drivers/accgyro_icm20948.cpp` → `acc_1G = 512 * 8` (4096 counts/g)

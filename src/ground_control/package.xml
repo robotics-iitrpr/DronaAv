@@ -4,7 +4,7 @@
   <name>ground_control</name>
   <version>0.0.0</version>
   <description>Ground control ROS 2 package</description>
-  <maintainer email="malayp003@gmail.com">malay</maintainer>
+  <maintainer email="nobody@example.com">malay</maintainer>
   <license>TODO: License declaration</license>
 
   <exec_depend>rclpy</exec_depend>

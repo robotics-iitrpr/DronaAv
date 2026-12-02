@@ -35,19 +35,18 @@ The flight controller always owns the real-time stabilization, motor mixing, arm
 DronaAv/
 ├── README.md                         # quick start (this file)
 ├── docs/                             # architecture, MSP, calibration, multi-drone
-├── src/
-│   ├── pluto_ros2_package/
-│   │   ├── custom_msgs/              # ROS messages and services
-│   │   ├── plutodrone/               # Pluto TCP/MSP bridge
-│   │   └── plutoserver/              # telemetry service + keyboard nodes
-│   ├── camera_calibration/           # ChArUco calibration + V4L2 + error logger
-│   ├── pluto_localization/           # overhead ArUco -> /dN_odom
-│   ├── pluto_trajectory_controller/  # offboard controller and test planners
-│   └── ground_control/               # WebSocket ROS topic bridge
-├── camera_calibration.npz            # local camera calibration (generated)
-├── camera_settings.yaml              # local V4L2 settings (generated)
-├── hover_logger.py                   # flight CSV logger
-└── analyze_hover.py                  # flight CSV analysis
+├── config/
+│   ├── camera_calibration.npz        # local camera calibration (generated)
+│   └── camera_settings.yaml          # local V4L2 settings (generated)
+└── src/
+    ├── pluto_ros2_package/
+    │   ├── custom_msgs/              # ROS messages and services
+    │   ├── plutodrone/               # Pluto TCP/MSP bridge
+    │   └── plutoserver/              # telemetry service + keyboard nodes
+    ├── camera_calibration/           # ChArUco calibration + V4L2 + error logger
+    ├── pluto_localization/           # overhead ArUco -> /dN_odom
+    ├── pluto_trajectory_controller/  # offboard controller and test planners
+    └── ground_control/               # WebSocket ROS topic bridge
 ```
 
 ## 1. Prerequisites

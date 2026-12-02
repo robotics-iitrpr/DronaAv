@@ -1,7 +1,7 @@
 ﻿#!/usr/bin/env python3
 """ChArUco camera calibration node for the overhead ArUco localization camera.
 
-The calibration algorithm is the supplied ``calibrate_charuco(1).py`` script:
+The calibration algorithm is the tested standalone calibration flow:
 OpenCV 4.11 ``CharucoDetector``/``CharucoBoard`` with the legacy pattern,
 constrained lens model (k3 fixed, tangential distortion zero), duplicate
 rejection, coverage grid, per-view errors, one outlier-pruning pass, tilt
@@ -171,11 +171,11 @@ class CalibrateCharucoNode(Node):
         self.square_len = p('square_len', 0.040, float)
         self.marker_len = p('marker_len', 0.030, float)
         self.min_views = p('min_views', MIN_VIEWS, int)
-        self.output = p('output', 'camera_calibration.npz', str)
-        self.log_file = p('log_file', 'camera_calibration_log.csv', str)
+        self.output = p('output', 'config/camera_calibration.npz', str)
+        self.log_file = p('log_file', 'config/camera_calibration_log.csv', str)
 
         # Real hardware settings (read from v4l2-ctl, never invented here).
-        self.camera_settings_file = p('camera_settings_file', 'camera_settings.yaml', str)
+        self.camera_settings_file = p('camera_settings_file', 'config/camera_settings.yaml', str)
         self.restore_camera_settings = p('restore_camera_settings', True, bool)
         self.save_camera_settings_on_finish = p(
             'save_camera_settings_on_finish', False, bool)
@@ -576,6 +576,9 @@ class CalibrateCharucoNode(Node):
         for w in sanity_report(res, self.image_size, float(self.coverage.mean())):
             self.get_logger().warning(w)
 
+        parent = os.path.dirname(self.output)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         np.savez(self.output, camera_matrix=K, dist_coeffs=D,
                  image_size=np.array(self.image_size), rms=res['rms'])
         self.get_logger().info(f'Saved {self.output}')

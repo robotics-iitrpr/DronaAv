@@ -95,6 +95,13 @@ Only one node should publish to a given `/dN_drone_command` at a time.
 | `alt` | metres |
 | `battery` | volts |
 | `rssi` | currently always `0` in the decoder |
+| `current` | milliamps (mA) |
+| `mah_drawn` | mAh consumed since power-up |
+| `mah_remaining` | mAh estimated remaining |
+| `battery_soc` | percent, `0..100` |
+| `battery_warning` | `0` = OK, `1` = WARNING, `2` = CRITICAL |
+
+`battery_warning` comes from the firmware's `BatteryWarningMode`. While armed, MagisV2 reports CRITICAL as `1`, so in flight `1` means warning-or-worse. The firmware handles the alarm and auto-land; ROS only publishes the code.
 
 Gyro and magnetometer physical-unit conversion/calibration is not performed by this workspace.
 
