@@ -102,7 +102,7 @@ To make a drone join your router/LAN:
    ros2 run plutodrone pluto_config_wifi
    ```
 
-3. Enter the router **SSID** and **password** when prompted. The utility connects to `192.168.4.1:23`, sends the `+++AT STA` command, and switches the drone to station mode.
+3. Enter the router **SSID** and **password** when prompted. The utility connects to `<droneN_ip_address>`, sends the `+++AT STA` command, and switches the drone to station mode.
 4. Reconnect the laptop to the same router/LAN.
 5. Find the IP assigned to the drone and record it in the table above.
 6. Verify reachability:
