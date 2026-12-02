@@ -90,8 +90,8 @@ Each drone has its own Wi-Fi/network identity. Record the values below for your 
 |---|---|---|
 | `1` | `Pluto_2026_2611` | `4637pluto` |
 | `2` | `Pluto_2026_2612` | `pluto4638` |
-| `3` | `Pluto_2026_2613` | `<password>` |
-| `4` | `Pluto_2026_2561` | `<password>` |
+| `3` | `Pluto_2026_2613` | `4639pluto` |
+| `4` | `Pluto_2026_2561` | `4587pluto` |
 
 To make a drone join your router/LAN:
 
@@ -128,14 +128,46 @@ ros2 run plutodrone plutonode --ros-args \
 
 ```bash
 ros2 run plutoserver plutoserver --ros-args -p drone_id:=1
+### Terminal 3 — Overhead Localization
+
+**Step 1: Check available video devices**
+
+List all connected camera devices to identify the correct video port.
+
+```bash
+v4l2-ctl --list-devices
 ```
 
-**Terminal 3 — overhead localization**
+If `v4l2-ctl` is not installed, install it using:
+
+```bash
+sudo apt update
+sudo apt install v4l-utils
+```
+
+**Step 2: Identify the camera device**
+
+Check the available `/dev/videoX` ports and select the appropriate device for the overhead camera.
+
+For example:
+- `/dev/video0`
+- `/dev/video1`
+- `/dev/video2`
+
+**Step 3: Launch overhead ArUco localization**
+
+Once the correct camera device is identified, launch the localization node:
 
 ```bash
 ros2 launch pluto_localization aruco_localization.launch.py \
   drone_id:=1 marker_id:=0 camera_index:=2 camera_device:=/dev/video2
 ```
+
+**Parameters:**
+- `drone_id`: ID of the drone being localized.
+- `marker_id`: ArUco marker ID assigned to the drone.
+- `camera_index`: Camera index used by OpenCV.
+- `camera_device`: Linux video device path of the overhead camera.
 
 **Terminal 4 — choose one command source**
 
