@@ -46,6 +46,60 @@ rms             # overall reprojection error
 `pluto_localization` reads this file directly and uses `image_size` when
 present, so the intrinsics always match the frames being processed.
 
+
+## Detect Available Camera Ports
+
+Before launching camera calibration, identify the connected camera and its available video device ports.
+
+**1. Install V4L2 utilities (if not already installed):**
+
+```bash
+sudo apt update
+sudo apt install v4l-utils
+```
+
+**2. List all connected video devices:**
+
+```bash
+v4l2-ctl --list-devices
+```
+
+Example output:
+
+```text
+USB Camera:
+    /dev/video0
+    /dev/video1
+
+Logitech Webcam:
+    /dev/video2
+    /dev/video3
+```
+
+**3. Inspect the available camera controls and formats:**
+
+```bash
+v4l2-ctl -d /dev/video1 --all
+```
+
+To check supported resolutions and pixel formats:
+
+```bash
+v4l2-ctl -d /dev/video1 --list-formats-ext
+```
+
+**4. Select the appropriate camera device.**
+
+Update `camera_index` and `camera_device` in the launch command according to the detected camera.
+
+For example, if the overhead camera is available at `/dev/video1`:
+
+```bash
+camera_index:=1 camera_device:=/dev/video1
+```
+
+**Note:** A single physical USB camera may expose multiple `/dev/videoX` devices. Verify the correct capture device before proceeding with calibration.
+
 ## Launch calibration
 
 ```bash
