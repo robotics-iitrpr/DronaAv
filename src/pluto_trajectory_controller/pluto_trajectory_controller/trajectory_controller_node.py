@@ -104,7 +104,7 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('setpoint_timeout_sec', 1.00)
         self.declare_parameter('arm_warmup_sec', 0.50)
         self.declare_parameter('require_sensors_to_arm', True)   # refuse to arm without fresh odom AND IMU
-        self.declare_parameter('lost_throttle_offset', -20)       # blind hold (tag/IMU lost): throttle = hover + this, so it eases down instead of climbing
+        self.declare_parameter('lost_throttle_offset', -45)       # blind hold (tag/IMU lost): throttle = hover + this, so it eases down instead of climbing
         self.declare_parameter('enable_failsafe', False)          # False: never auto-LAND/disarm; hold level on sensor loss, resume when data returns
         self.declare_parameter('failsafe_land_delay_sec', 1.00)   # (only if enable_failsafe) hold hover this long before LAND
         self.declare_parameter('failsafe_land_timeout_sec', 6.0)
@@ -612,7 +612,7 @@ class PlutoTrajectoryController(Node):
                     # Maintain learned per-drone tilt & thrust trim while blind to position
                     ax_hold, ay_hold, az_hold = self.ki_vel * self.int_vel
                     phi_h, theta_h, thrust_h = self._accel_world_to_attitude_thrust(
-                        float(ax_hold), float(ay_hold), float(az_hold)
+                        float(ax_hold), float(ay_hold),0.0
                     )
                     rc_r, rc_p, rc_t_base, rc_y = self._to_magis_rc(phi_h, theta_h, thrust_h)
                     rc_t = max(1000, rc_t_base + self.lost_throttle_offset)
