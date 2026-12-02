@@ -272,6 +272,7 @@ interface SimDroneInternal {
   armed: boolean;
   evicted?: boolean;
   batteryV: number;
+  mahDrawnTotal: number;
   status: DroneSelfHealingStatus;
   psi: number;
   lineOffset: number;
@@ -292,6 +293,11 @@ interface SimDroneInternal {
   landStartZ: number;
   landStartVz: number;
   landDuration: number;
+  individualLanding: boolean;
+  individualLanded: boolean;
+  landHoldX: number;
+  landHoldY: number;
+  landStartClockSec: number;
   ptStart: Vec3;
   ptTarget: Vec3;
 }
@@ -541,7 +547,12 @@ export class MockSwarmSimulator {
   }
 
   private activeDronesList(): SimDroneInternal[] {
-    return this.drones.filter((d) => d.status !== 'EVICTED');
+    return this.drones.filter(
+      (d) =>
+        d.status !== 'EVICTED' &&
+        !d.individualLanding &&
+        !d.individualLanded
+    );
   }
 
   private rebuildFleet(airborneReady: boolean): void {
@@ -607,6 +618,7 @@ export class MockSwarmSimulator {
         yawDeg,
         armed: airborneReady,
         batteryV: SAFETY_THRESHOLDS.batteryFullV - 0.09 - i * 0.03,
+        mahDrawnTotal: 18 + i * 4,
         status: 'ACTIVE',
         psi,
         lineOffset: coord,
@@ -627,6 +639,11 @@ export class MockSwarmSimulator {
         landStartZ: z,
         landStartVz: 0,
         landDuration: computeSafeLandDurationSim(z, 0.04),
+        individualLanding: false,
+        individualLanded: false,
+        landHoldX: x,
+        landHoldY: y,
+        landStartClockSec: 0,
         ptStart: { x, y, z },
         ptTarget: { x, y, z },
       };
@@ -883,12 +900,21 @@ export class MockSwarmSimulator {
   ): { ok: boolean; detail: string } {
     switch (action) {
       case 'arm':
+        this.evictedRecords = [];
+        this.suspectDrone = null;
+        this.earlyProximityTriggered = false;
+        this.clearingDrone = null;
+        this.estopActive = false;
         this.rebuildFleet(false);
         this.drones.forEach((d) => {
           d.armed = true;
+          d.status = 'ACTIVE';
+          d.evicted = false;
+          d.individualLanding = false;
+          d.individualLanded = false;
         });
-        this.estopActive = false;
         this.setShState('WAITING_ODOM', 'Fleet ARMED -> WAITING_ODOM');
+        this.emitSwarmStateJson();
         return { ok: true, detail: 'All mock drones ARMED (AUX4=1500)' };
 
       case 'disarm':
@@ -983,6 +1009,8 @@ export class MockSwarmSimulator {
         this.suspectDrone = null;
         this.earlyProximityTriggered = false;
         this.drones.forEach((d) => {
+          d.individualLanding = false;
+          d.individualLanded = false;
           if (d.status !== 'EVICTED') {
             d.cmdPos = { x: d.pos.x, y: d.pos.y, z: d.pos.z };
             d.landStartZ = d.pos.z;
@@ -1007,7 +1035,20 @@ export class MockSwarmSimulator {
         const target = this.drones[idx];
         target.armed = true;
         target.evicted = false;
+        target.status = 'ACTIVE';
+        target.faultMode = 'none';
+        target.faultReason = null;
+        target.faultStartSec = null;
+        target.individualLanding = false;
+        target.individualLanded = false;
+        this.evictedRecords = this.evictedRecords.filter(
+          (r) => r.drone_id !== target.namespace
+        );
+        if (this.clearingDrone === target.namespace) {
+          this.clearingDrone = null;
+        }
         this.estopActive = false;
+        this.emitSwarmStateJson();
         return {
           ok: true,
           detail: `Armed ${target.namespace}`,
@@ -1022,11 +1063,30 @@ export class MockSwarmSimulator {
             ? droneIndex
             : 0;
         const target = this.drones[idx];
+        if (target.status === 'EVICTED') {
+          return {
+            ok: false,
+            detail: `${target.namespace} is already EVICTED`,
+          };
+        }
+        target.individualLanding = true;
+        target.individualLanded = false;
+        target.faultMode = 'none';
+        target.faultReason = null;
+        target.faultStartSec = null;
+        target.status = 'ACTIVE';
+        target.landHoldX = target.pos.x;
+        target.landHoldY = target.pos.y;
         target.landStartZ = target.pos.z;
         target.landStartVz = Math.min(0, target.vel.z);
+        target.landStartClockSec = this.simClockSec;
         target.landDuration = computeSafeLandDurationSim(target.pos.z, 0.04);
-        target.pos.z = Math.max(0.04, target.pos.z * 0.5);
-        target.vel = { x: 0, y: 0, z: -0.25 };
+        this.pushEvent(
+          'DRONE_LAND',
+          target.namespace,
+          `Safe Land initiated for ${target.namespace}`
+        );
+        this.emitSwarmStateJson();
         return {
           ok: true,
           detail: `Safe Land initiated for ${target.namespace}`,
@@ -1331,6 +1391,7 @@ export class MockSwarmSimulator {
       this.shState !== 'GLOBAL_FAILSAFE'
     ) {
       for (const d of active) {
+        if (d.individualLanding || d.individualLanded) continue;
         const odomLost =
           d.faultMode === 'drop_odom' &&
           this.simClockSec - d.lastOdomSec > 0.25;
@@ -1879,10 +1940,42 @@ export class MockSwarmSimulator {
       const sim = this.drones[i];
       if (!slot || !sim) continue;
 
+      const currentMa = sim.armed ? 2450 + i * 80 : 125 + i * 5;
+      sim.mahDrawnTotal += (currentMa * dt) / 3600;
+
       if (sim.status === 'EVICTED') {
         const prevZ = sim.pos.z;
         sim.pos.z = Math.max(0.04, prevZ - 1.5 * dt);
         sim.vel = { x: 0, y: 0, z: (sim.pos.z - prevZ) / dt };
+      } else if (sim.individualLanding) {
+        const lElapsed = Math.max(0, this.simClockSec - sim.landStartClockSec);
+        const { z, vz } = evalSafeLandZVzSim(
+          sim.landStartZ,
+          sim.landStartVz,
+          0.04,
+          lElapsed,
+          sim.landDuration
+        );
+        sim.cmdPos = { x: sim.landHoldX, y: sim.landHoldY, z };
+        sim.cmdVel = { x: 0, y: 0, z: vz };
+        const prevZ = sim.pos.z;
+        sim.pos = { x: sim.landHoldX, y: sim.landHoldY, z };
+        sim.vel = { x: 0, y: 0, z: (z - prevZ) / dt };
+        if (lElapsed >= sim.landDuration) {
+          sim.individualLanding = false;
+          sim.individualLanded = true;
+          sim.armed = false;
+          sim.pos = { x: sim.landHoldX, y: sim.landHoldY, z: 0.04 };
+          sim.vel = { x: 0, y: 0, z: 0 };
+          sim.cmdPos = { x: sim.landHoldX, y: sim.landHoldY, z: 0.04 };
+          sim.cmdVel = { x: 0, y: 0, z: 0 };
+        }
+      } else if (sim.individualLanded) {
+        sim.armed = false;
+        sim.pos = { x: sim.landHoldX, y: sim.landHoldY, z: 0.04 };
+        sim.vel = { x: 0, y: 0, z: 0 };
+        sim.cmdPos = { x: sim.landHoldX, y: sim.landHoldY, z: 0.04 };
+        sim.cmdVel = { x: 0, y: 0, z: 0 };
       } else if (sim.faultMode === 'freeze_pose') {
         sim.vel = { x: 0, y: 0, z: 0 };
       } else if (!sim.armed) {
@@ -2098,9 +2191,9 @@ export class MockSwarmSimulator {
                 acc_z: isHwPluto ? 512.0 : 9.80665,
                 battery_v: Number(sim.batteryV.toFixed(3)),
                 battery_soc_pct: Math.round(Math.max(15, Math.min(100, ((sim.batteryV - 3.4) / 0.8) * 100))),
-                current_ma: sim.armed ? 2450 + i * 80 : 125 + i * 5,
-                mah_drawn: Math.round(this.simClockSec * (sim.armed ? 4.2 : 0.2)),
-                battery_warning: 0,
+                current_ma: currentMa,
+                mah_drawn: Math.round(sim.mahDrawnTotal),
+                battery_warning: sim.batteryV < 3.55 ? 2 : sim.batteryV < 3.75 ? 1 : 0,
                 cycle_time_us: 3480 + (i * 15),
                 i2c_errors: 5120 + i * 45,
                 trim_roll: 0,

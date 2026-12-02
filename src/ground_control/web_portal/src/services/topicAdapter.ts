@@ -447,6 +447,8 @@ export class ConfigurableTopicAdapter {
                     : null,
               currentMa: typeof parsed.current_ma === 'number' ? parsed.current_ma : null,
               mahDrawn: typeof parsed.mah_drawn === 'number' ? parsed.mah_drawn : null,
+              mahRemaining:
+                typeof parsed.mah_remaining === 'number' ? parsed.mah_remaining : null,
               batteryWarning:
                 typeof parsed.battery_warning === 'number' ? parsed.battery_warning : null,
               activeModes: Array.isArray(parsed.active_modes)
@@ -454,6 +456,13 @@ export class ConfigurableTopicAdapter {
                 : [],
               motorsPwm: motors4,
             };
+            telemetryBuffer.updateFcBatteryTelemetry(
+              slot.id,
+              d.fcDiag.batteryWarning,
+              d.fcDiag.currentMa,
+              d.fcDiag.mahDrawn,
+              nowMs
+            );
           }
         } catch {
           // Ignore malformed JSON frames

@@ -29,11 +29,52 @@ function formatCountdown(sec: number | null): string {
   return `${m}:${String(r).padStart(2, '0')}`;
 }
 
-function getBatteryBarColor(pct: number | null): string {
+function getBatteryBarColor(
+  pct: number | null,
+  batteryState: 0 | 1 | 2 | null = null
+): string {
+  if (batteryState === 2) return 'bg-[#E11D48]';
+  if (batteryState === 1) return 'bg-amber-500';
   if (pct === null) return 'bg-slate-300';
   if (pct < SAFETY_THRESHOLDS.batteryCritPct) return 'bg-[#E11D48]';
   if (pct < SAFETY_THRESHOLDS.batteryWarnPct) return 'bg-amber-500';
   return 'bg-emerald-500';
+}
+
+function getBatteryStateBadge(state: 0 | 1 | 2 | null): {
+  label: string;
+  classes: string;
+} {
+  if (state === 0) {
+    return {
+      label: '0 · SAFE',
+      classes: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+    };
+  }
+  if (state === 1) {
+    return {
+      label: '1 · WARN',
+      classes: 'border-amber-300 bg-amber-50 text-amber-800',
+    };
+  }
+  if (state === 2) {
+    return {
+      label: '2 · CRIT',
+      classes: 'animate-pulse border-rose-400 bg-rose-100 text-rose-800',
+    };
+  }
+  return {
+    label: 'STATE N/A',
+    classes: 'border-slate-200 bg-slate-100 text-[#475569]',
+  };
+}
+
+function formatMahConsumed(mah: number | null): string {
+  if (mah === null || !Number.isFinite(mah)) return 'N/A';
+  if (mah === 0) return '0 mAh';
+  return mah < 10 && Math.abs(mah - Math.round(mah)) > 0.05
+    ? `${mah.toFixed(1)} mAh`
+    : `${Math.round(mah)} mAh`;
 }
 
 function getDriftBadgeClasses(errM: number | null): string {
@@ -421,47 +462,90 @@ const DroneTelemetryCard: React.FC<{
         </div>
       </div>
 
-      {/* Battery & Flight Window */}
+      {/* Battery State, Voltage & mAh Consumed Since Armed */}
       <div className="mt-2.5 rounded-lg border border-[#E6F0FA] bg-[#F8FBFF] px-2.5 py-1.5">
-        <div className="flex items-center justify-between text-[11px]">
-          <span className="flex items-center gap-1 font-semibold text-[#475569]">
-            <BatteryCharging className="h-3.5 w-3.5 text-[#0284C7]" />
-            {drone.batteryV !== null ? (
-              <>
-                <span className="font-mono tabular-nums font-bold text-[#0F172A]">
-                  {drone.batteryV.toFixed(2)} V
+        {(() => {
+          const batStateBadge = getBatteryStateBadge(drone.batteryState);
+          const isBatCrit =
+            drone.batteryState === 2 ||
+            (drone.batteryV !== null &&
+              drone.batteryV < VALIDATOR_THRESHOLDS.batteryInFlightCriticalV);
+          return (
+            <>
+              <div className="flex items-center justify-between gap-1 text-[11px]">
+                <span className="flex items-center gap-1 font-semibold text-[#475569]">
+                  <BatteryCharging className="h-3.5 w-3.5 text-[#0284C7]" />
+                  {drone.batteryV !== null ? (
+                    <>
+                      <span className="font-mono tabular-nums font-bold text-[#0F172A]">
+                        {drone.batteryV.toFixed(2)} V
+                      </span>
+                      <span className="font-mono tabular-nums text-[10px]">
+                        ({drone.batteryPct}%)
+                      </span>
+                    </>
+                  ) : (
+                    <span className="font-mono font-bold text-[#475569]">
+                      Battery: N/A
+                    </span>
+                  )}
                 </span>
-                <span className="font-mono tabular-nums text-[10px]">
-                  ({drone.batteryPct}%)
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`rounded-full border px-1.5 py-0.2 font-mono text-[9px] font-extrabold ${batStateBadge.classes}`}
+                    title="Drone BMS battery state (0=Safe, 1=Warning, 2=Critical)"
+                  >
+                    {batStateBadge.label}
+                  </span>
+                  <span className="font-mono tabular-nums text-[10px] font-semibold text-[#475569]">
+                    Win {formatCountdown(drone.flightRemainingSec)}
+                  </span>
+                </div>
+              </div>
+              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                <div
+                  className={`h-full rounded-full ${getBatteryBarColor(drone.batteryPct, drone.batteryState)}`}
+                  style={{ width: `${drone.batteryPct ?? 0}%` }}
+                />
+              </div>
+              <div className="mt-1 flex items-center justify-between font-mono tabular-nums text-[10px] text-[#475569]">
+                <span>
+                  Used (Arm):{' '}
+                  <strong className="text-[#0F172A]">
+                    {formatMahConsumed(drone.mahConsumedSinceArm)}
+                  </strong>
                 </span>
-              </>
-            ) : (
-              <span className="font-mono font-bold text-[#475569]">
-                Battery: N/A
-              </span>
-            )}
-          </span>
-          <span className="font-mono tabular-nums text-[10px] font-semibold text-[#475569]">
-            Win {formatCountdown(drone.flightRemainingSec)}
-          </span>
-        </div>
-        <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
-          <div
-            className={`h-full rounded-full ${getBatteryBarColor(drone.batteryPct)}`}
-            style={{ width: `${drone.batteryPct ?? 0}%` }}
-          />
-        </div>
-        {drone.armed === true &&
-          drone.batteryV !== null &&
-          drone.batteryV < VALIDATOR_THRESHOLDS.batteryInFlightCriticalV && (
-            <div className="mt-1.5 flex items-center justify-between rounded-md border border-rose-300 bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white animate-pulse">
-              <span className="flex items-center gap-1">
-                <AlertTriangle className="h-3 w-3" />
-                CRITICAL LOW BAT ({drone.batteryV.toFixed(2)}V)
-              </span>
-              <span>SAFE LAND NOW</span>
-            </div>
-          )}
+                <span>
+                  {drone.currentMa !== null
+                    ? `${(drone.currentMa / 1000).toFixed(2)}A`
+                    : '—'}
+                  {drone.mahDrawnTotal !== null
+                    ? ` · Σ${Math.round(drone.mahDrawnTotal)}mAh`
+                    : ''}
+                </span>
+              </div>
+              {drone.armed === true && isBatCrit && (
+                <div className="mt-1.5 flex items-center justify-between rounded-md border border-rose-300 bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white animate-pulse">
+                  <span className="flex items-center gap-1">
+                    <AlertTriangle className="h-3 w-3" />
+                    CRITICAL BAT (
+                    {drone.batteryV !== null ? `${drone.batteryV.toFixed(2)}V` : 'State 2'})
+                  </span>
+                  <span>SAFE LAND NOW</span>
+                </div>
+              )}
+              {drone.armed === true && !isBatCrit && drone.batteryState === 1 && (
+                <div className="mt-1.5 flex items-center justify-between rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
+                  <span className="flex items-center gap-1">
+                    <AlertTriangle className="h-3 w-3 text-amber-700" />
+                    BATTERY WARNING (STATE 1)
+                  </span>
+                  <span>PREPARE LAND</span>
+                </div>
+              )}
+            </>
+          );
+        })()}
       </div>
 
       {/* Live Attitude Horizon + 3-Axis Gyroscope & MagisV2 FC Strip */}
@@ -626,7 +710,7 @@ const CompactDroneTable: React.FC<{
             <th className="px-3 py-2">Drone / Tag</th>
             <th className="px-2.5 py-2">Self-Healing / State</th>
             <th className="px-2.5 py-2">Loc Rate</th>
-            <th className="px-2.5 py-2">Battery / Win</th>
+            <th className="px-2.5 py-2">Battery / State / mAh</th>
             <th className="px-2.5 py-2">Actual (X, Y, Z) m</th>
             <th className="px-2.5 py-2">Target (X*, Y*, Z*) m</th>
             <th className="px-2.5 py-2">Slot / Yaw</th>
@@ -726,12 +810,19 @@ const CompactDroneTable: React.FC<{
                 </td>
                 <td className="px-2.5 py-2">
                   {d.batteryV !== null ? (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-bold text-[#0F172A]">
                         {d.batteryV.toFixed(2)}V
                       </span>
                       <span className="text-[10px] text-[#475569]">
-                        ({d.batteryPct}% · {formatCountdown(d.flightRemainingSec)})
+                        ({d.batteryPct}% · {formatMahConsumed(d.mahConsumedSinceArm)})
+                      </span>
+                      <span
+                        className={`rounded border px-1 py-0.2 text-[9px] font-bold ${
+                          getBatteryStateBadge(d.batteryState).classes
+                        }`}
+                      >
+                        {getBatteryStateBadge(d.batteryState).label}
                       </span>
                     </div>
                   ) : (

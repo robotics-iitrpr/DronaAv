@@ -51,6 +51,13 @@ export interface MutableDroneTelemetry {
   rcPwm: RcPwmReadout | null;
   hasCmdFeedback: boolean;
   batteryV: number | null;
+  batteryState: 0 | 1 | 2 | null;
+  currentMa: number | null;
+  mahDrawnTotal: number | null;
+  armBaselineMahDrawn: number | null;
+  armFallbackMahConsumed: number;
+  armLastEnergySampleMs: number | null;
+  mahConsumedSinceArm: number | null;
   lastOdomMs: number;
   rxTimestampsMs: number[];
   totalHealthSamples: number;
@@ -106,6 +113,13 @@ function createEmptyDroneTelemetry(slot: DroneSlotConfig): MutableDroneTelemetry
     rcPwm: null,
     hasCmdFeedback: false,
     batteryV: null,
+    batteryState: null,
+    currentMa: null,
+    mahDrawnTotal: null,
+    armBaselineMahDrawn: null,
+    armFallbackMahConsumed: 0,
+    armLastEnergySampleMs: null,
+    mahConsumedSinceArm: null,
     lastOdomMs: 0,
     rxTimestampsMs: [],
     totalHealthSamples: 0,
@@ -405,14 +419,91 @@ class HighRateTelemetryBuffer {
     d.batteryV = voltage;
   }
 
+  public updateFcBatteryTelemetry(
+    droneId: string,
+    batteryWarning: number | null,
+    currentMa: number | null,
+    mahDrawn: number | null,
+    nowMs: number
+  ): void {
+    const d = this.drones.get(droneId);
+    if (!d) return;
+    if (
+      batteryWarning !== null &&
+      Number.isFinite(batteryWarning) &&
+      batteryWarning >= 0
+    ) {
+      d.batteryState = Math.min(2, Math.max(0, Math.round(batteryWarning))) as
+        | 0
+        | 1
+        | 2;
+    }
+    if (currentMa !== null && Number.isFinite(currentMa)) {
+      d.currentMa = currentMa;
+    }
+    if (mahDrawn !== null && Number.isFinite(mahDrawn) && mahDrawn >= 0) {
+      d.mahDrawnTotal = mahDrawn;
+    }
+
+    if (d.armed === true) {
+      if (d.armLastEnergySampleMs !== null && d.currentMa !== null) {
+        const dtMs = Math.max(0, Math.min(2000, nowMs - d.armLastEnergySampleMs));
+        d.armFallbackMahConsumed +=
+          (Math.max(0, d.currentMa) * (dtMs / 1000.0)) / 3600.0;
+      }
+      d.armLastEnergySampleMs = nowMs;
+
+      if (d.mahDrawnTotal !== null) {
+        if (d.armBaselineMahDrawn === null) {
+          d.armBaselineMahDrawn = d.mahDrawnTotal;
+        }
+        const rawDelta = Math.max(0, d.mahDrawnTotal - d.armBaselineMahDrawn);
+        d.mahConsumedSinceArm =
+          rawDelta > 0 || d.mahDrawnTotal > 0
+            ? Number(rawDelta.toFixed(1))
+            : Number(d.armFallbackMahConsumed.toFixed(1));
+      } else if (d.currentMa !== null) {
+        d.mahConsumedSinceArm = Number(d.armFallbackMahConsumed.toFixed(1));
+      }
+    } else if (d.mahConsumedSinceArm === null && d.mahDrawnTotal !== null) {
+      d.mahConsumedSinceArm = 0;
+    }
+  }
+
+  public clearEvictionsForReset(): void {
+    if (this.swarmState) {
+      this.swarmState = {
+        ...this.swarmState,
+        evicted_drones: [],
+        drones: Object.fromEntries(
+          Object.entries(this.swarmState.drones ?? {}).map(([ns, rep]) => [
+            ns,
+            rep.status === 'EVICTED' ? { ...rep, status: 'ACTIVE' } : rep,
+          ])
+        ),
+      };
+    }
+    for (const d of this.drones.values()) {
+      if (d.selfHealingStatus === 'EVICTED') {
+        d.selfHealingStatus = 'ACTIVE';
+        d.evictedReason = null;
+      }
+    }
+  }
+
   public updateArmed(droneId: string, armed: boolean, nowMs: number): void {
     const d = this.drones.get(droneId);
     if (!d) return;
     d.hasArmed = true;
     if (armed && d.armed !== true) {
       d.armedSinceMs = nowMs;
+      d.armBaselineMahDrawn = d.mahDrawnTotal;
+      d.armFallbackMahConsumed = 0;
+      d.armLastEnergySampleMs = nowMs;
+      d.mahConsumedSinceArm = 0;
     } else if (!armed) {
       d.armedSinceMs = null;
+      d.armLastEnergySampleMs = null;
     }
     d.armed = armed;
   }
@@ -422,8 +513,13 @@ class HighRateTelemetryBuffer {
       d.hasArmed = true;
       if (armed && d.armed !== true) {
         d.armedSinceMs = nowMs;
+        d.armBaselineMahDrawn = d.mahDrawnTotal;
+        d.armFallbackMahConsumed = 0;
+        d.armLastEnergySampleMs = nowMs;
+        d.mahConsumedSinceArm = 0;
       } else if (!armed) {
         d.armedSinceMs = null;
+        d.armLastEnergySampleMs = null;
       }
       d.armed = armed;
     }

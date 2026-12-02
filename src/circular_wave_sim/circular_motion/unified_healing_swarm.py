@@ -484,6 +484,7 @@ class UnifiedHealingSwarmNode(Node):
         self._takeoff_requested: bool = False
         self._watchdog_frozen: bool = False
         self._collision_frozen: bool = False
+        self.individual_landing_drones: Dict[str, Dict[str, Any]] = {}
 
         # 5. Per-drone ROS 2 subscriptions & publishers
         self.odom_subs: Dict[str, Any] = {}
@@ -535,6 +536,19 @@ class UnifiedHealingSwarmNode(Node):
                 partial(self._per_drone_arm_callback, drone_ns=ns),
                 10,
             )
+            self.create_subscription(
+                Empty,
+                f'/{ns}_land',
+                partial(self._per_drone_land_callback, drone_ns=ns),
+                10,
+            )
+            if f'/{ns}_land' != f'/d{drone_num}_land':
+                self.create_subscription(
+                    Empty,
+                    f'/d{drone_num}_land',
+                    partial(self._per_drone_land_callback, drone_ns=ns),
+                    10,
+                )
 
         # 6. Fleet & GCS command/state topics
         self.command_sub = self.create_subscription(
@@ -935,10 +949,24 @@ class UnifiedHealingSwarmNode(Node):
     def _per_drone_arm_callback(self, msg: Bool, drone_ns: str) -> None:
         desired = bool(msg.data)
         now_sec = self._now_sec()
+        if desired:
+            self.individual_landing_drones.pop(drone_ns, None)
+            if self.state in (
+                SwarmState.LAND,
+                SwarmState.COMPLETED,
+                SwarmState.GLOBAL_FAILSAFE,
+            ) or (
+                self.state == SwarmState.WAITING_ODOM
+                and len(self.evicted_drones) > 0
+            ):
+                self._reset_internal(now_sec=now_sec)
         self.fault_monitor.update_armed(drone_ns, desired)
         if desired:
             self._arm_received = True
-        if not desired and drone_ns in self.active_drones and not self.emergency_stopped:
+            return
+        if drone_ns in self.individual_landing_drones:
+            return
+        if drone_ns in self.active_drones and not self.emergency_stopped:
             if self.enable_self_healing and self.state not in (
                 SwarmState.WAITING_ODOM,
                 SwarmState.LAND,
@@ -952,6 +980,59 @@ class UnifiedHealingSwarmNode(Node):
                     self._process_pending_manual_kills(now_sec)
             elif self.publish_cmd_vel:
                 self.vel_pubs[drone_ns].publish(Twist())
+
+    def _per_drone_land_callback(self, _msg: Empty, drone_ns: str) -> None:
+        if (
+            self.emergency_stopped
+            or self.swarm_disarmed
+            or drone_ns not in self.active_drones
+            or self.state
+            in (
+                SwarmState.WAITING_ODOM,
+                SwarmState.LAND,
+                SwarmState.COMPLETED,
+                SwarmState.GLOBAL_FAILSAFE,
+            )
+        ):
+            return
+        now_sec = self._now_sec()
+        self.hover_frozen = False
+        if len(self.active_drones) <= 1:
+            if now_sec > 0.0:
+                self._begin_landing(now_sec)
+            else:
+                self.landing_requested = True
+            return
+
+        # Multi-drone individual safe land: detach from formation & descend smoothly without faulting
+        if drone_ns in self.individual_landing_drones:
+            return
+        x0, y0, z0 = self._current_cmd_or_odom_pos(drone_ns)
+        _, _, vz0 = self._current_cmd_vel(drone_ns)
+        dur = compute_safe_land_duration(
+            z0=z0,
+            z_touchdown=self.z_touchdown,
+            mean_descent_speed=self.land_descent_speed,
+            max_peak_speed=self.land_max_peak_speed,
+            min_duration=2.0,
+        )
+        self.individual_landing_drones[drone_ns] = {
+            'x': x0,
+            'y': y0,
+            'z0': z0,
+            'vz0': vz0,
+            't0': max(0.0, now_sec),
+            'dur': dur,
+        }
+        self.fault_monitor.cancel_fault(drone_ns)
+        self.active_drones = [ns for ns in self.active_drones if ns != drone_ns]
+        self._record_event(
+            max(0.0, now_sec),
+            'DRONE_LAND',
+            drone_ns,
+            f'Safe Land initiated for {drone_ns} ({len(self.active_drones)} active remaining)',
+        )
+        self._publish_swarm_state(max(0.0, now_sec), force=True)
 
     def _apply_task_param_overrides(self, payload: Dict[str, Any]) -> None:
         """Apply validated runtime parameter updates sent via JSON /swarm/set_task."""
@@ -1164,6 +1245,7 @@ class UnifiedHealingSwarmNode(Node):
         self.swarm_disarmed = False
         self._arm_received = False
         self._takeoff_requested = False
+        self.individual_landing_drones.clear()
         self.point_splines.clear()
         self._watchdog_frozen = False
         self._collision_frozen = False
@@ -1279,10 +1361,16 @@ class UnifiedHealingSwarmNode(Node):
     def _arm_command_callback(self, msg: Bool) -> None:
         now_sec = self._now_sec()
         if bool(msg.data):
+            self.individual_landing_drones.clear()
             if (
                 self.emergency_stopped
                 or self.swarm_disarmed
-                or self.state in (SwarmState.COMPLETED, SwarmState.GLOBAL_FAILSAFE)
+                or self.state
+                in (
+                    SwarmState.LAND,
+                    SwarmState.COMPLETED,
+                    SwarmState.GLOBAL_FAILSAFE,
+                )
                 or len(self.evicted_drones) > 0
             ):
                 self._reset_internal(now_sec=now_sec)
@@ -1513,6 +1601,10 @@ class UnifiedHealingSwarmNode(Node):
 
     def _begin_landing(self, now_sec: float) -> None:
         """Snapshot live (x0, y0, z0, downward vz0) per active drone and enter zero-bounce LAND."""
+        for lns in list(self.individual_landing_drones.keys()):
+            if lns not in self.active_drones:
+                self.active_drones.append(lns)
+        self.individual_landing_drones.clear()
         self.land_start_poses.clear()
         self.land_start_vz.clear()
         self.land_durations.clear()
@@ -1790,12 +1882,16 @@ class UnifiedHealingSwarmNode(Node):
                 SwarmState.GLOBAL_FAILSAFE,
             )
         ):
-            suspect_list = self.fault_monitor.step(
-                now=now_sec,
-                dt=dt_step,
-                formation_airborne=self._is_formation_airborne(),
-                z_base=self.z_base,
-            )
+            suspect_list = [
+                ns
+                for ns in self.fault_monitor.step(
+                    now=now_sec,
+                    dt=dt_step,
+                    formation_airborne=self._is_formation_airborne(),
+                    z_base=self.z_base,
+                )
+                if ns not in self.individual_landing_drones
+            ]
             if (
                 self.fault_monitor.correlated_infra_fault
                 and self.state != SwarmState.GLOBAL_FAILSAFE
@@ -1851,6 +1947,7 @@ class UnifiedHealingSwarmNode(Node):
                 z_rest = min(z0, self.z_touchdown)
                 self._publish_drone_command(ns, (x0, y0, z_rest), (0.0, 0.0, 0.0))
 
+        self._step_individual_landings(now_sec)
         self._maybe_publish_periodic_state(now_sec)
 
     # ------------------------------------------------------------------
@@ -2695,17 +2792,13 @@ class UnifiedHealingSwarmNode(Node):
     # ------------------------------------------------------------------
     # Command & State Publishing
     # ------------------------------------------------------------------
-    def _publish_drone_command(
+    def _emit_setpoint_msgs(
         self,
         ns: str,
         pos: Tuple[float, float, float],
         vel: Tuple[float, float, float],
         yaw_rad: Optional[float] = None,
     ) -> None:
-        """Publish world-frame target pose + feedforward Twist for ACTIVE drones only."""
-        if self.emergency_stopped or self.swarm_disarmed or ns not in self.active_drones:
-            return
-
         eff_yaw = (
             float(yaw_rad)
             if yaw_rad is not None
@@ -2756,6 +2849,45 @@ class UnifiedHealingSwarmNode(Node):
             float(vel[2]),
         )
         self.fault_monitor.update_target_pose(ns, pos[0], pos[1], pos[2])
+
+    def _step_individual_landings(self, now_sec: float) -> None:
+        if not self.individual_landing_drones or self.emergency_stopped or self.swarm_disarmed:
+            return
+        for ns, info in list(self.individual_landing_drones.items()):
+            elapsed = max(0.0, now_sec - float(info['t0']))
+            dur = float(info['dur'])
+            if elapsed >= dur:
+                self._emit_setpoint_msgs(
+                    ns,
+                    (float(info['x']), float(info['y']), self.z_touchdown),
+                    (0.0, 0.0, 0.0),
+                )
+                continue
+            z_val, vz_val = eval_safe_land_z_vz(
+                z0=float(info['z0']),
+                z_touchdown=self.z_touchdown,
+                elapsed=elapsed,
+                duration=dur,
+                vz0=float(info['vz0']),
+                max_peak_speed=self.land_max_peak_speed,
+            )
+            self._emit_setpoint_msgs(
+                ns,
+                (float(info['x']), float(info['y']), z_val),
+                (0.0, 0.0, vz_val),
+            )
+
+    def _publish_drone_command(
+        self,
+        ns: str,
+        pos: Tuple[float, float, float],
+        vel: Tuple[float, float, float],
+        yaw_rad: Optional[float] = None,
+    ) -> None:
+        """Publish world-frame target pose + feedforward Twist for ACTIVE drones only."""
+        if self.emergency_stopped or self.swarm_disarmed or ns not in self.active_drones:
+            return
+        self._emit_setpoint_msgs(ns, pos, vel, yaw_rad=yaw_rad)
 
     def _maybe_publish_periodic_state(self, now_sec: float) -> None:
         if (now_sec - self._last_state_pub_sec) >= 0.10 - 1e-6:

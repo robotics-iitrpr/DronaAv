@@ -324,6 +324,7 @@ export interface DroneFcDiagnostics {
   socPct: number | null;
   currentMa: number | null;
   mahDrawn: number | null;
+  mahRemaining: number | null;
   batteryWarning: number | null;
   activeModes: string[];
   motorsPwm: number[];
@@ -358,6 +359,10 @@ export interface DroneLiveSnapshot {
   hasCmdFeedback: boolean;
   batteryV: number | null;
   batteryPct: number | null;
+  batteryState: 0 | 1 | 2 | null;
+  mahConsumedSinceArm: number | null;
+  mahDrawnTotal: number | null;
+  currentMa: number | null;
   flightRemainingSec: number | null;
   locHz: number | null;
   lastOdomMs: number;

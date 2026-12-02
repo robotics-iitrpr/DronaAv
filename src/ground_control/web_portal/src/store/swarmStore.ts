@@ -1171,26 +1171,29 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
               (d.rcPwm?.aux4 ?? 0) >= 1400 ||
               (d.hasOdom && (d.position?.z ?? 0) > 0.18);
             const critBat =
-              d.batteryV !== null &&
-              d.batteryV <
-                (inFlight
-                  ? VALIDATOR_THRESHOLDS.batteryInFlightCriticalV
-                  : VALIDATOR_THRESHOLDS.batteryAdvisoryV);
-            if (critBat && d.batteryV !== null) {
+              d.batteryState === 2 ||
+              (d.batteryV !== null &&
+                d.batteryV <
+                  (inFlight
+                    ? VALIDATOR_THRESHOLDS.batteryInFlightCriticalV
+                    : VALIDATOR_THRESHOLDS.batteryAdvisoryV));
+            if (critBat && (d.batteryV !== null || d.batteryState === 2)) {
+              const vStr = d.batteryV !== null ? `${d.batteryV.toFixed(2)} V` : 'State 2';
               if (!alertLatch.lowBatIds.has(d.id)) {
                 alertLatch.lowBatIds.add(d.id);
                 pushLog(
                   'ALERTS',
                   'error',
                   inFlight
-                    ? `CRITICAL IN-FLIGHT BATTERY (${d.namespace}: ${d.batteryV.toFixed(2)} V)`
-                    : `Low Pre-Flight Battery (${d.namespace}: ${d.batteryV.toFixed(2)} V)`,
+                    ? `CRITICAL IN-FLIGHT BATTERY (${d.namespace}: ${vStr})`
+                    : `Low Pre-Flight Battery (${d.namespace}: ${vStr})`,
                   inFlight
-                    ? `1S LiPo dropped below ${VALIDATOR_THRESHOLDS.batteryInFlightCriticalV.toFixed(2)} V under load — click SAFE LAND immediately!`
+                    ? `1S LiPo critical (State=${d.batteryState ?? 'N/A'}, ${vStr}) — click SAFE LAND immediately!`
                     : `Replace 1S LiPo pack before arming.`
                 );
               }
             } else if (
+              d.batteryState !== 2 &&
               d.batteryV !== null &&
               d.batteryV > VALIDATOR_THRESHOLDS.batteryInFlightNominalV &&
               alertLatch.lowBatIds.has(d.id)
@@ -1740,11 +1743,13 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         (action === 'arm' || action === 'disarm')
       ) {
         const wantArm = action === 'arm';
-        const activeSlots = cur.topicConfig.drones.filter((_, idx) => {
-          const liveD = cur.drones[idx];
-          return !liveD || liveD.selfHealingStatus !== 'EVICTED';
-        });
-        const srvTargets = activeSlots
+        const targetSlots = wantArm
+          ? cur.topicConfig.drones
+          : cur.topicConfig.drones.filter((_, idx) => {
+              const liveD = cur.drones[idx];
+              return !liveD || liveD.selfHealingStatus !== 'EVICTED';
+            });
+        const srvTargets = targetSlots
           .map((s) => `/${s.namespace}_arm`)
           .filter((srvName) =>
             cur.discoveredServices.some(
@@ -1779,10 +1784,16 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
               700
             );
           }
-          telemetryBuffer.setAllArmed(wantArm, performance.now());
-          if (!wantArm) {
+          if (wantArm) {
+            telemetryBuffer.clearEvictionsForReset();
+            set({
+              hoverFrozen: false,
+              swarmState: telemetryBuffer.swarmState,
+            });
+          } else {
             set({ flightLaunchedWithOverride: false });
           }
+          telemetryBuffer.setAllArmed(wantArm, performance.now());
           set({
             commandBanner: {
               id: `bnr_${Date.now()}`,
@@ -1824,10 +1835,12 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         } else if (action === 'per_drone_arm' && slot) {
           telemetryBuffer.updateArmed(slot.id, true, performance.now());
         } else if (action === 'arm') {
+          telemetryBuffer.clearEvictionsForReset();
           telemetryBuffer.setAllArmed(true, performance.now());
-          set({ hoverFrozen: false });
+          set({ hoverFrozen: false, swarmState: telemetryBuffer.swarmState });
         } else if (
           action === 'land' ||
+          action === 'per_drone_land' ||
           action === 'start_wave' ||
           action === 'takeoff'
         ) {
