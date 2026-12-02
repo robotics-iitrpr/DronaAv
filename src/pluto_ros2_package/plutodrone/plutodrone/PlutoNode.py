@@ -344,7 +344,9 @@ class PlutoNode(Node):
                     mag_x, mag_y, mag_z,
                     alt,
                     rc_aux1, rc_aux2, rc_aux3, rc_aux4,
-                    rc_throttle, rc_pitch, rc_yaw, rc_roll
+                    rc_throttle, rc_pitch, rc_yaw, rc_roll,
+                    current, mah_drawn, mah_remaining,
+                    battery_soc, battery_warning
                 ) = telemetry
 
                 request = PlutoPilot.Request()
@@ -368,6 +370,12 @@ class PlutoNode(Node):
                 request.alt = float(alt)
                 request.battery = float(battery)
                 request.rssi = int(rssi)
+
+                request.current = int(current)
+                request.mah_drawn = int(mah_drawn)
+                request.mah_remaining = int(mah_remaining)
+                request.battery_soc = int(battery_soc)
+                request.battery_warning = int(battery_warning)
 
                 future = self.service_client.call_async(request)
 

@@ -48,6 +48,25 @@ Telemetry published by `plutoserver` on `/dN_sensor_data`.
 | `alt` | `float32` | metres |
 | `battery` | `float32` | volts |
 | `rssi` | `int32` | currently `0` in the decoder |
+| `current` | `uint16` | milliamps (mA) |
+| `mah_drawn` | `uint16` | mAh consumed since power-up |
+| `mah_remaining` | `uint16` | mAh estimated remaining |
+| `battery_soc` | `uint8` | percent, `0..100` |
+| `battery_warning` | `uint8` | `0` = OK, `1` = WARNING, `2` = CRITICAL |
+
+### Battery warning codes
+
+`battery_warning` is the firmware's `BatteryWarningMode`. ROS does not recalculate it, and it is not link quality.
+
+| Value | Meaning |
+|---|---|
+| `0` | OK |
+| `1` | WARNING |
+| `2` | CRITICAL |
+
+With current sensing, MagisV2 raises WARNING at `<= 3745 mV/cell` or `<= 15%` remaining, and CRITICAL at `<= 3600 mV/cell` or `<= 5%`. Without current sensing it uses fixed loaded thresholds of `<= 3100 mV` / `<= 3000 mV` per cell while armed. A condition must hold for 1.5 s before it changes state.
+
+While armed, the firmware reports CRITICAL as `1`, so in flight `1` means "warning or worse" and only `0` is definitely healthy. The firmware itself handles the alarm and auto-land; ROS currently only publishes the code.
 
 ## `PlutoPilot.srv`
 
@@ -64,6 +83,11 @@ Request carries decoded telemetry; response carries the service server's RC/auxi
 | `alt` | `float32` | metres |
 | `battery` | `float32` | volts |
 | `rssi` | `int32` | currently `0` |
+| `current` | `uint16` | milliamps (mA) |
+| `mah_drawn` | `uint16` | mAh consumed since power-up |
+| `mah_remaining` | `uint16` | mAh estimated remaining |
+| `battery_soc` | `uint8` | percent, `0..100` |
+| `battery_warning` | `uint8` | `0` = OK, `1` = WARNING, `2` = CRITICAL |
 
 ### Response
 

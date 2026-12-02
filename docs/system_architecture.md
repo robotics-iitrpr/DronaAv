@@ -90,7 +90,7 @@ The telemetry values decoded by `Protocol.py` include:
 - Battery voltage, current, consumed capacity, remaining capacity, state of charge, and warning from `MSP_ANALOG`.
 - RC channel values from `MSP_RC`.
 
-The current `returnData()` tuple passes attitude, battery, RSSI, IMU axes, altitude, and RC/auxiliary values to `PlutoNode.py`. Although `Protocol.py` decodes vario, current, capacity, state-of-charge, and battery-warning fields, those additional values are not currently included in `returnData()` or the `PlutoPilot.srv` definition.
+The `returnData()` tuple passes attitude, battery voltage, pack current, consumed capacity, remaining capacity, state of charge, battery warning, RSSI, IMU axes, altitude, and RC/auxiliary values to `PlutoNode.py`. These values are carried in the `PlutoPilot.srv` request and republished in `SensorMsg`. Only `vario` remains decoded but unused.
 
 The current analog decoder sets RSSI to `0`; therefore the RSSI field in the service request should not be interpreted as a live signal-strength measurement.
 
@@ -146,7 +146,7 @@ The autopilot blending code is present in `PlutoNode.py`, but the command callba
 - The ROS 2 node exchanges RC channel values; the flight controller determines how those channels affect the aircraft.
 - The roll/pitch/yaw values in ROS 2 are telemetry reported by MagisV2, not an independent ROS-side attitude estimate.
 - The service server currently logs telemetry and returns a fixed auxiliary-channel value. It is not currently implementing a closed-loop autonomy algorithm.
-- Extra battery and vertical-speed fields decoded internally by `Protocol.py` are not yet exposed through the current service interface.
+- `vario` is decoded internally by `Protocol.py` but is not yet exposed through the service interface.
 - The keyboard nodes publish raw RC commands; they do not run the trajectory controller or firmware stabilization loop.
 
 ## 6. Package documentation

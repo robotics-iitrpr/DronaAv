@@ -206,7 +206,17 @@ class Protocol:
     def returnData(self):
         global roll, pitch, yaw, battery, rssi, acc_x, acc_y, acc_z, gyro_x, gyro_y, gyro_z, mag_x, mag_y, mag_z, alt, rc_aux1, rc_aux2, rc_aux3, rc_aux4, rc_throttle, rc_pitch, rc_yaw, rc_roll
         global FC_versionMajor, FC_versionMinor, FC_versionPatchLevel, trim_roll, trim_pitch
-        return roll, pitch, yaw, battery, rssi, acc_x, acc_y, acc_z, gyro_x, gyro_y, gyro_z, mag_x, mag_y, mag_z, alt, rc_aux1, rc_aux2, rc_aux3, rc_aux4, rc_throttle, rc_pitch, rc_yaw, rc_roll
+        global current, mah_drawn, mah_remaining, battery_soc, battery_warning
+        return (
+            roll, pitch, yaw, battery, rssi,
+            acc_x, acc_y, acc_z,
+            gyro_x, gyro_y, gyro_z,
+            mag_x, mag_y, mag_z,
+            alt,
+            rc_aux1, rc_aux2, rc_aux3, rc_aux4,
+            rc_throttle, rc_pitch, rc_yaw, rc_roll,
+            current, mah_drawn, mah_remaining, battery_soc, battery_warning
+        )
   
     def sendRequestMSP(self, data):
         result = writeSock(self.sock, data)

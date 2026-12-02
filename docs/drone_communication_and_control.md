@@ -98,18 +98,20 @@ Keep these two paths separate when reading logs or designing a controller:
 
 ### Battery and additional telemetry fields
 
-The current decoder reads these `MSP_ANALOG` fields:
+The decoder reads these `MSP_ANALOG` fields:
 
 - Battery voltage (`battery`), converted from millivolts to volts.
-- Current.
-- Consumed capacity (`mah_drawn`).
-- Remaining capacity (`mah_remaining`).
-- Battery state of charge (`battery_soc`).
-- Battery warning (`battery_warning`).
+- Pack current (`current`), in milliamps.
+- Consumed capacity (`mah_drawn`), in mAh.
+- Remaining capacity (`mah_remaining`), in mAh.
+- Battery state of charge (`battery_soc`), in percent.
+- Battery warning (`battery_warning`), the firmware's `BatteryWarningMode`: `0` = OK, `1` = WARNING, `2` = CRITICAL.
 
 It also decodes vertical speed (`vario`) from `MSP_ALTITUDE`.
 
-The extra values `vario`, `current`, `mah_drawn`, `mah_remaining`, `battery_soc`, and `battery_warning` are stored in `Protocol.py`, but are not currently returned by `returnData()` or represented in the `PlutoPilot.srv` request. The present service path therefore exposes only the fields defined in that service.
+All six `MSP_ANALOG` values are now returned by `returnData()`, carried in the `PlutoPilot.srv` request, and published in `SensorMsg` on `/dN_sensor_data`. `vario` remains internal to `Protocol.py`.
+
+`battery_warning` is the firmware's `BatteryWarningMode`: `0` OK, `1` WARNING, `2` CRITICAL. With current sensing, warning starts at `<= 3745 mV/cell` or `<= 15%` remaining, and critical at `<= 3600 mV/cell` or `<= 5%`; without current sensing it uses fixed loaded thresholds of `<= 3100 mV` / `<= 3000 mV` per cell while armed, with a 1.5 s debounce. While armed, CRITICAL is reported as `1`, so in flight `1` means warning-or-worse. The firmware, not ROS, triggers the alarm and auto-land.
 
 The current `MSP_ANALOG` decoder assigns `rssi = 0`; the service's RSSI field is consequently not a live RSSI value in this implementation.
 
@@ -192,10 +194,10 @@ The firmware checks this condition in its main flight-control loop. This is a Ma
 - roll, pitch, yaw;
 - accelerometer, gyroscope, and magnetometer axes;
 - altitude;
-- battery voltage; and
+- battery voltage, pack current, consumed and remaining capacity, state of charge, and warning; and
 - RSSI field.
 
-`PlutoServer.py` provides the matching service. Its current callback logs the received sensor, attitude, altitude, battery, and RSSI values, republishes them as `custom_msgs/msg/SensorMsg` on `/dN_sensor_data`, sets `response.rc_aux1 = 1800`, and returns the response. The other response channel fields are not actively populated in the server code provided.
+`PlutoServer.py` provides the matching service. Its callback logs the received telemetry, republishes it as `custom_msgs/msg/SensorMsg` on `/dN_sensor_data`, sets `response.rc_aux1 = 1800`, and returns the response. The other response channel fields are not actively populated in the server code provided.
 
 This service currently demonstrates telemetry transfer and a basic response path. It is not a full autonomous controller; the sensor topic is the live telemetry output used by other nodes.
 
