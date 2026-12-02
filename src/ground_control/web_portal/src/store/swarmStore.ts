@@ -1820,6 +1820,41 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         action === 'hover_freeze'
           ? { ...binding, payload: { data: nextFrozen } }
           : binding;
+
+      // Sync selected trajectory & parameters BEFORE triggering takeoff/start_wave in Live WS
+      if (
+        (action === 'takeoff' || action === 'start_wave') &&
+        runtimeWsClient.isConnected()
+      ) {
+        const canSetTask = cur.discoveredTopics.some(
+          (t) => t.name === '/swarm/set_task' && t.publishable
+        );
+        if (canSetTask) {
+          const p = cur.formationParams;
+          const rosTask = cur.activeMode === 'circle_wave' ? 'circular_wave' : cur.activeMode;
+          await runtimeWsClient.dispatchRawPublish(
+            '/swarm/set_task',
+            'std_msgs/msg/String',
+            {
+              data: JSON.stringify({
+                task: rosTask,
+                z_base: p.zBase,
+                delta_x: p.deltaX ?? 0.4,
+                delta_y: p.deltaY ?? 0.0,
+                move_duration: p.moveDurationSec ?? 2.5,
+                radius: p.circleRadius,
+                line_spacing: p.lineSpacing,
+                amplitude: p.amplitude,
+                t_rot: p.tRot,
+                t_wave: p.tWave,
+                line_axis: p.lineAxis,
+              }),
+            },
+            700
+          );
+        }
+      }
+
       const result = await runtimeWsClient.dispatchCommand(
         effectiveBinding,
         target
@@ -1845,21 +1880,6 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           action === 'takeoff'
         ) {
           set({ hoverFrozen: false });
-        }
-
-        // When starting wave in Live Mode, also sync requested formation mode if allowlisted
-        if (action === 'start_wave' && runtimeWsClient.isConnected()) {
-          const canSetTask = get().discoveredTopics.some(
-            (t) => t.name === '/swarm/set_task' && t.publishable
-          );
-          if (canSetTask) {
-            void runtimeWsClient.dispatchRawPublish(
-              '/swarm/set_task',
-              'std_msgs/msg/String',
-              { data: get().activeMode },
-              700
-            );
-          }
         }
       }
       const banner: CommandBannerFeedback = {

@@ -918,10 +918,15 @@ export class MockSwarmSimulator {
           d.evicted = false;
           d.individualLanding = false;
           d.individualLanded = false;
+          d.pos.z = 0.04;
+          d.cmdPos = { x: d.pos.x, y: d.pos.y, z: 0.04 };
         });
-        this.setShState('WAITING_ODOM', 'Fleet ARMED -> WAITING_ODOM');
+        this.setShState('WAITING_ODOM', 'Fleet ARMED -> ground idle (1150 us) awaiting Takeoff');
         this.emitSwarmStateJson();
-        return { ok: true, detail: 'All mock drones ARMED (AUX4=1500)' };
+        return {
+          ok: true,
+          detail: 'All mock drones ARMED at low ground-idle throttle (no flight) — click Takeoff to launch',
+        };
 
       case 'disarm':
         this.drones.forEach((d) => {
@@ -1437,8 +1442,12 @@ export class MockSwarmSimulator {
     const suspects = active.filter((d) => d.status === 'SUSPECT');
 
     // 2. Step deterministic unified self-healing FSM
-    if (this.shState === 'WAITING_ODOM' && stageElapsed >= 0.4) {
-      this.setShState('TAKEOFF', 'WAITING_ODOM -> TAKEOFF');
+    if (this.shState === 'WAITING_ODOM') {
+      // Remain in ground idle (low motor spin, zero liftoff) until explicit Takeoff / Start Wave
+      active.forEach((d) => {
+        d.cmdPos = { x: d.pos.x, y: d.pos.y, z: 0.04 };
+        d.cmdVel = { x: 0, y: 0, z: 0 };
+      });
     } else if (this.shState === 'TAKEOFF') {
       const { s, dsDt } = quinticProfile(stageElapsed / 2.4, 2.4);
       active.forEach((d) => {
@@ -1968,7 +1977,12 @@ export class MockSwarmSimulator {
       const sim = this.drones[i];
       if (!slot || !sim) continue;
 
-      const currentMa = sim.armed ? 2450 + i * 80 : 125 + i * 5;
+      const isGroundIdle = sim.armed && this.shState === 'WAITING_ODOM';
+      const currentMa = !sim.armed
+        ? 125 + i * 5
+        : isGroundIdle
+          ? 420 + i * 15
+          : 2450 + i * 80;
       sim.mahDrawnTotal += (currentMa * dt) / 3600;
 
       if (sim.status === 'EVICTED') {
@@ -2006,7 +2020,7 @@ export class MockSwarmSimulator {
         sim.cmdVel = { x: 0, y: 0, z: 0 };
       } else if (sim.faultMode === 'freeze_pose') {
         sim.vel = { x: 0, y: 0, z: 0 };
-      } else if (!sim.armed) {
+      } else if (!sim.armed || this.shState === 'WAITING_ODOM') {
         sim.pos.z = Math.max(0.04, sim.pos.z - 1.2 * dt);
         sim.vel = { x: 0, y: 0, z: 0 };
       } else {
@@ -2138,9 +2152,13 @@ export class MockSwarmSimulator {
         msgCountThisTick += 1;
       }
 
-      const rcRoll = Math.round(1500 - sim.vel.y * 95);
-      const rcPitch = Math.round(1500 + sim.vel.x * 95);
-      const rcThrottle = sim.armed ? Math.round(1510 + sim.vel.z * 160) : 1000;
+      const rcRoll = isGroundIdle ? 1500 : Math.round(1500 - sim.vel.y * 95);
+      const rcPitch = isGroundIdle ? 1500 : Math.round(1500 + sim.vel.x * 95);
+      const rcThrottle = !sim.armed
+        ? 1000
+        : isGroundIdle
+          ? 1150
+          : Math.round(1510 + sim.vel.z * 160);
       const rcAux4 = sim.armed ? 1500 : 1000;
       this.onMessage({
         op: 'message',

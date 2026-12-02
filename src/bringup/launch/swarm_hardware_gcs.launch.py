@@ -88,7 +88,10 @@ def _build_nodes(context):
                 package='pluto_trajectory_controller',
                 executable='trajectory_controller',
                 name=f'pluto_trajectory_controller_d{did}',
-                parameters=pid_params + [{'drone_id': did}],
+                parameters=pid_params + [{
+                    'drone_id': did,
+                    'require_takeoff_to_fly': True,
+                }],
                 output='screen',
             )
         )

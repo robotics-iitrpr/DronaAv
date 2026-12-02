@@ -26,6 +26,7 @@ DEFAULT_PUBLISH_ALLOWLIST = ','.join([
     '/swarm/preflight_dryrun:std_msgs/msg/String',
     '/aruco/floor_cal_cmd:std_msgs/msg/String',
     *[f'/d{i}_arm:std_msgs/msg/Bool' for i in range(1, 11)],
+    *[f'/d{i}_takeoff:std_msgs/msg/Empty' for i in range(1, 11)],
     *[f'/d{i}_land:std_msgs/msg/Empty' for i in range(1, 11)],
     *[f'/d{i}_bypass_localization:std_msgs/msg/Bool' for i in range(1, 11)],
     *[f'/d{i}_motor_test:std_msgs/msg/String' for i in range(1, 11)],

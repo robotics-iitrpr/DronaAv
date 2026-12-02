@@ -107,6 +107,8 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('require_sensors_to_arm', True)   # refuse to arm without fresh odom AND IMU
         self.declare_parameter('bypass_odom_to_arm', False)      # GCS No-Cam Arm switch: allow in-place arm with IMU only
         self.declare_parameter('no_odom_arm_throttle_pwm', 1000) # Safe ground-idle throttle (us) when armed with bypass_odom_to_arm & no odom
+        self.declare_parameter('require_takeoff_to_fly', False)  # True under swarm_hardware_gcs: hold idle_arm_throttle_pwm until /swarm/takeoff
+        self.declare_parameter('idle_arm_throttle_pwm', 1150)    # Low-spin ground idle throttle (us) while armed & waiting for Takeoff (no flight)
         self.declare_parameter('lost_throttle_offset', -20)       # blind hold (tag/IMU lost): throttle = hover + this, so it eases down instead of climbing
         self.declare_parameter('enable_failsafe', False)          # False: never auto-LAND/disarm; hold level on sensor loss, resume when data returns
         self.declare_parameter('failsafe_land_delay_sec', 1.00)   # (only if enable_failsafe) hold hover this long before LAND
@@ -182,6 +184,8 @@ class PlutoTrajectoryController(Node):
         self.require_sensors_to_arm = bool(self.get_parameter('require_sensors_to_arm').value)
         self.bypass_odom_to_arm = bool(self.get_parameter('bypass_odom_to_arm').value)
         self.no_odom_arm_throttle_pwm = int(np.clip(int(self.get_parameter('no_odom_arm_throttle_pwm').value), 1000, 1350))
+        self.require_takeoff_to_fly = bool(self.get_parameter('require_takeoff_to_fly').value)
+        self.idle_arm_throttle_pwm = int(np.clip(int(self.get_parameter('idle_arm_throttle_pwm').value), 1000, 1300))
         self.enable_failsafe = bool(self.get_parameter('enable_failsafe').value)
         self.lost_throttle_offset = int(self.get_parameter('lost_throttle_offset').value)
         self.failsafe_land_delay = float(self.get_parameter('failsafe_land_delay_sec').value)
@@ -203,6 +207,7 @@ class PlutoTrajectoryController(Node):
 
         # --- Controller internal state ---
         self.is_armed = False
+        self.flight_authorized = not self.require_takeoff_to_fly
         self.arm_start_time = None
         self.operator_landing = False
         self.operator_land_start = None
@@ -257,6 +262,15 @@ class PlutoTrajectoryController(Node):
         )
         self.sub_swarm_land = self.create_subscription(
             Empty, '/swarm/land', self._land_cb, 10
+        )
+        self.sub_swarm_takeoff = self.create_subscription(
+            Empty, '/swarm/takeoff', self._takeoff_cb, 10
+        )
+        self.sub_swarm_start_wave = self.create_subscription(
+            Empty, '/swarm/start_wave', self._takeoff_cb, 10
+        )
+        self.sub_drone_takeoff = self.create_subscription(
+            Empty, f'{prefix}_takeoff', self._takeoff_cb, 10
         )
         self.sub_estop = self.create_subscription(
             Empty, '/swarm/emergency_stop', self._estop_cb, 10
@@ -337,6 +351,18 @@ class PlutoTrajectoryController(Node):
                         successful=False,
                         reason='no_odom_arm_throttle_pwm must be an integer',
                     )
+            elif p.name == 'idle_arm_throttle_pwm':
+                try:
+                    scalar_updates['idle_arm_throttle_pwm'] = int(
+                        np.clip(int(p.value), 1000, 1300)
+                    )
+                except (TypeError, ValueError):
+                    return SetParametersResult(
+                        successful=False,
+                        reason='idle_arm_throttle_pwm must be an integer',
+                    )
+            elif p.name == 'require_takeoff_to_fly':
+                scalar_updates['require_takeoff_to_fly'] = bool(p.value)
 
         # Only mutate internal state after all parameters passed validation.
         for name, arr in array_updates.items():
@@ -404,6 +430,7 @@ class PlutoTrajectoryController(Node):
             self.operator_land_start = None
             self.touchdown_since = None
             self.arm_start_time = self._now_sec()
+            self.flight_authorized = not self.require_takeoff_to_fly
             if self.last_odom_time is not None:
                 self.pos_d = self.pos_meas.copy()
                 self.vel_d.fill(0.0)
@@ -416,9 +443,18 @@ class PlutoTrajectoryController(Node):
                 self.get_logger().info(
                     f'Drone {self.drone_id}: holding heading {math.degrees(self.yaw_d) % 360.0:.0f} deg')
             self.pub_armed.publish(Bool(data=True))
-            self.get_logger().info(f'Drone {self.drone_id} ARMING (holding 1000 us throttle for {self.arm_warmup_sec:.2f}s)')
+            if self.require_takeoff_to_fly:
+                self.get_logger().info(
+                    f'Drone {self.drone_id} ARMING ({self.arm_warmup_sec:.2f}s @ 1000 us -> '
+                    f'ground idle {self.idle_arm_throttle_pwm} us until Takeoff)'
+                )
+            else:
+                self.get_logger().info(
+                    f'Drone {self.drone_id} ARMING (holding 1000 us throttle for {self.arm_warmup_sec:.2f}s)'
+                )
         elif not arm and self.is_armed:
             self.is_armed = False
+            self.flight_authorized = False
             self.arm_start_time = None
             self.sensor_loss_start = None
             self.failsafe_landing = False
@@ -434,12 +470,26 @@ class PlutoTrajectoryController(Node):
     def _arm_topic_cb(self, msg: Bool):
         self._set_armed(bool(msg.data))
 
+    def _takeoff_cb(self, _msg: Empty):
+        if not self.is_armed:
+            return
+        if not self.flight_authorized:
+            self.flight_authorized = True
+            self.sensor_loss_start = None
+            self._reset_integrators(keep_vel_int=False)
+            if self.last_odom_time is not None:
+                self.pos_d = self.pos_meas.copy()
+                self.vel_d.fill(0.0)
+            self.get_logger().info(
+                f'Drone {self.drone_id}: TAKEOFF authorized -> engaging trajectory controller'
+            )
+
     def _land_cb(self, _msg: Empty):
         if not self.is_armed or self.operator_landing:
             return
-        if self.bypass_odom_to_arm and self.last_odom_time is None:
+        if not self.flight_authorized or (self.bypass_odom_to_arm and self.last_odom_time is None):
             self.get_logger().info(
-                f'Drone {self.drone_id}: SAFE LAND in No-Cam bench mode -> clean DISARM'
+                f'Drone {self.drone_id}: SAFE LAND while idle on ground -> clean DISARM'
             )
             self._set_armed(False)
             self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
@@ -664,6 +714,23 @@ class PlutoTrajectoryController(Node):
 
         odom_ok = self.last_odom_time is not None and (now - self.last_odom_time) <= self.odom_timeout
         imu_ok = self.last_imu_time is not None and (now - self.last_imu_time) <= self.imu_timeout
+
+        # Armed ground idle (no flight) until Takeoff is triggered
+        if self.require_takeoff_to_fly and not self.flight_authorized:
+            self._reset_integrators(keep_vel_int=False)
+            self.sensor_loss_start = None
+            if odom_ok:
+                self.pos_d = self.pos_meas.copy()
+                self.vel_d.fill(0.0)
+            idle_pwm = (
+                self.no_odom_arm_throttle_pwm
+                if (self.bypass_odom_to_arm and self.last_odom_time is None)
+                else self.idle_arm_throttle_pwm
+            )
+            self._publish_pluto_msg(
+                1500, 1500, idle_pwm if imu_ok else 1000, 1500, armed=True
+            )
+            return
 
         if not (odom_ok and imu_ok):
             # In No-Cam bench arm mode (never received odom), hold safe ground-idle throttle in place
