@@ -491,6 +491,7 @@ class UnifiedHealingSwarmNode(Node):
         self.pose_pubs: Dict[str, Any] = {}
         self.vel_pubs: Dict[str, Any] = {}
         self.pluto_setpoint_pubs: Dict[str, Any] = {}
+        self.pluto_arm_pubs: Dict[str, Any] = {}
 
         for idx, ns in enumerate(self.drone_namespaces):
             drone_num = idx + 1
@@ -522,6 +523,11 @@ class UnifiedHealingSwarmNode(Node):
             self.pluto_setpoint_pubs[ns] = self.create_publisher(
                 Odometry,
                 f'/d{drone_num}_trajectory_setpoint',
+                10,
+            )
+            self.pluto_arm_pubs[ns] = self.create_publisher(
+                Bool,
+                f'/d{drone_num}_arm',
                 10,
             )
             self.create_subscription(
@@ -1703,7 +1709,10 @@ class UnifiedHealingSwarmNode(Node):
         """Evict drone_id, cease its setpoints immediately, and handle phase transition."""
         if drone_id in self.active_drones:
             self.active_drones = [ns for ns in self.active_drones if ns != drone_id]
+        self.fault_monitor.update_armed(drone_id, False)
         self.fault_monitor.evict_drone(drone_id, now_sec, reason)
+        if self.localization_source in ('pluto', 'hardware') and drone_id in self.pluto_arm_pubs:
+            self.pluto_arm_pubs[drone_id].publish(Bool(data=False))
         self.evicted_drones.append(
             {
                 'drone_id': drone_id,

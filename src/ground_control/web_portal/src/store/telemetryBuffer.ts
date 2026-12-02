@@ -494,6 +494,9 @@ class HighRateTelemetryBuffer {
   public updateArmed(droneId: string, armed: boolean, nowMs: number): void {
     const d = this.drones.get(droneId);
     if (!d) return;
+    if (d.selfHealingStatus === 'EVICTED' && armed) {
+      return;
+    }
     d.hasArmed = true;
     if (armed && d.armed !== true) {
       d.armedSinceMs = nowMs;
