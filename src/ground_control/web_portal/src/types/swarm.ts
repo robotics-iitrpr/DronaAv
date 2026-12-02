@@ -10,12 +10,15 @@ export type FsmStage = 'WAITING_ODOM' | 'TAKEOFF' | 'ALIGN' | 'WAVE' | 'LAND';
 
 export type SelfHealingFsmState =
   | 'WAITING_ODOM'
+  | 'READY_TO_START'
   | 'TAKEOFF'
   | 'ALIGN_CIRCLE'
   | 'CIRCULAR_WAVE'
   | 'FAULT_FLY_GRACE'
   | 'FAULT_HOVER_WAIT'
   | 'KILL_AND_CLEAR'
+  | 'SINGLE_LAND_HOLD'
+  | 'OBSTACLE_HOLD'
   | 'LEVEL_Z'
   | 'RECONFIG_XY'
   | 'DEGRADED_HOVER'
@@ -25,7 +28,13 @@ export type SelfHealingFsmState =
   | 'LAND'
   | 'COMPLETED';
 
-export type DroneSelfHealingStatus = 'ACTIVE' | 'SUSPECT' | 'EVICTED';
+export type DroneSelfHealingStatus =
+  | 'ACTIVE'
+  | 'SUSPECT'
+  | 'LANDING'
+  | 'LANDED'
+  | 'OBSTACLE_HOLD'
+  | 'EVICTED';
 
 export interface EvictedDroneRecord {
   drone_id: string;
@@ -48,6 +57,10 @@ export interface SwarmFormationSnapshot {
   wave_envelope: number;
   orbit_envelope: number;
   reconfig_progress: number;
+  speed_scale_current?: number;
+  speed_scale_target?: number;
+  effective_t_wave?: number;
+  effective_t_rot?: number;
 }
 
 export interface SwarmFaultSnapshot {
@@ -74,6 +87,7 @@ export interface SwarmCommandAck {
   action: string;
   ok: boolean;
   message: string;
+  timestamp?: number;
 }
 
 export interface SwarmRecentEvent {
@@ -90,6 +104,15 @@ export interface SwarmSelfHealingSnapshot {
   task_mode?: SwarmTaskMode;
   hover_frozen?: boolean;
   enable_self_healing: boolean;
+  wait_for_start_cmd?: boolean;
+  missing_odom_drones?: string[];
+  landing_drone?: string | null;
+  landed_drones?: string[];
+  confirmed_grounded_drones?: string[];
+  obstacle_hold_drones?: string[];
+  proximity_mode?: '2d_xy' | '3d_euclidean';
+  d_safe_active_m?: number;
+  floor_z_threshold_m?: number;
   active_drones: string[];
   evicted_drones: EvictedDroneRecord[];
   formation: SwarmFormationSnapshot;
@@ -297,6 +320,9 @@ export interface DroneLiveSnapshot {
   hasTarget: boolean;
   hasBattery: boolean;
   hasArmed: boolean;
+  hasAttitude: boolean;
+  hasRc: boolean;
+  hasCmdVel: boolean;
   armed: boolean | null;
   position: Vec3 | null;
   velocity: Vec3 | null;
@@ -315,6 +341,7 @@ export interface DroneLiveSnapshot {
   batteryPct: number | null;
   flightRemainingSec: number | null;
   locHz: number | null;
+  odomAgeMs: number | null;
   lastOdomMs: number;
   locLost: boolean;
   selfHealingStatus: DroneSelfHealingStatus;
@@ -372,6 +399,7 @@ export interface SwarmKpiSummary {
   evictedCount: number;
   originTagLocked: boolean | null;
   localizationUptimePct: number | null;
+  proximityMode: '2d_xy' | '3d_euclidean';
   proximityPairs: ProximityPairAlert[];
   lineMetrics: LineAccuracyMetrics;
   circleMetrics: CircleAccuracyMetrics;
@@ -570,4 +598,14 @@ export interface ArmedSafetyGuardState {
   armedDroneLabels: string[];
   targetSummary: string;
   intent: GuardedTransitionIntent | null;
+}
+
+export type StartAttemptStatus = 'idle' | 'pending' | 'started' | 'error';
+
+export interface StartAttemptState {
+  status: StartAttemptStatus;
+  cmdId: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  startedAtMs: number | null;
 }

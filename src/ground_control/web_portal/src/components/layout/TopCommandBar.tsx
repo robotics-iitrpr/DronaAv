@@ -23,7 +23,7 @@ import { useSwarmStore } from '../../store/swarmStore';
 import { evaluateTopBarGateSummary } from '../../store/validatorEngine';
 
 function formatClockOrNa(totalSeconds: number | null): string {
-  if (totalSeconds === null) return 'N/A';
+  if (totalSeconds === null) return 'NA';
   const s = Math.max(0, Math.floor(totalSeconds));
   const mins = Math.floor(s / 60);
   const secs = s % 60;
@@ -38,6 +38,8 @@ export const TopCommandBar: React.FC = () => {
   const wsHz = useSwarmStore((s) => s.wsHz);
   const videoHealth = useSwarmStore((s) => s.videoHealth);
   const fsmStage = useSwarmStore((s) => s.fsmStage);
+  const swarmState = useSwarmStore((s) => s.swarmState);
+  const receivedAnyOdomCount = useSwarmStore((s) => s.kpis.receivedAnyOdomCount);
   const hoverFrozen = useSwarmStore((s) => s.hoverFrozen);
   const cycleCurrent = useSwarmStore((s) => s.cycleCurrent);
   const totalCycles = useSwarmStore((s) => s.formationParams.totalCycles);
@@ -169,7 +171,11 @@ export const TopCommandBar: React.FC = () => {
                     : 'WS OFF'}
             </span>
             <span className="font-mono tabular-nums text-[#475569]">
-              {wsHz} Hz
+              {sourceMode === 'live' &&
+              (!wsConnected ||
+                (wsHz === 0 && !swarmState && receivedAnyOdomCount === 0))
+                ? 'NA Hz'
+                : `${wsHz} Hz`}
             </span>
             <span className="text-[#CBDCEB]">|</span>
             <Video className="h-3.5 w-3.5 text-[#475569]" />
@@ -235,12 +241,45 @@ export const TopCommandBar: React.FC = () => {
             data-tour="fsm-stepper"
             className="hidden xl:flex items-center gap-1 rounded-lg border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-1"
           >
-            {fsmStage === null ? (
-              <span className="rounded bg-slate-100 px-2 py-0.2 font-mono text-[10px] font-bold text-[#475569]">
-                FSM: N/A
-              </span>
-            ) : (
-              FSM_STAGE_ORDER.map((stage, idx) => {
+            {(() => {
+              const rawSh = swarmState?.fsm_state ?? null;
+              if (rawSh === 'OBSTACLE_HOLD') {
+                return (
+                  <span className="animate-pulse rounded bg-[#E11D48] px-2 py-0.2 font-mono text-[10px] font-extrabold tracking-wide text-white">
+                    OBSTACLE HOLD
+                  </span>
+                );
+              }
+              if (rawSh === 'SINGLE_LAND_HOLD') {
+                return (
+                  <span className="animate-pulse rounded bg-[#0284C7] px-2 py-0.2 font-mono text-[10px] font-extrabold tracking-wide text-white">
+                    LANDING {swarmState?.landing_drone ?? ''}
+                  </span>
+                );
+              }
+              if (rawSh === 'READY_TO_START') {
+                return (
+                  <span className="animate-pulse rounded border border-emerald-300 bg-emerald-50 px-2 py-0.2 font-mono text-[10px] font-extrabold tracking-wide text-emerald-800">
+                    READY TO START
+                  </span>
+                );
+              }
+              if (rawSh === 'WAITING_ODOM') {
+                const missCnt = swarmState?.missing_odom_drones?.length ?? 0;
+                return (
+                  <span className="rounded border border-slate-300 bg-slate-100 px-2 py-0.2 font-mono text-[10px] font-bold tracking-wide text-slate-700">
+                    AWAITING ODOM{missCnt > 0 ? ` (${missCnt})` : ''}
+                  </span>
+                );
+              }
+              if (fsmStage === null) {
+                return (
+                  <span className="rounded bg-slate-100 px-2 py-0.2 font-mono text-[10px] font-bold text-[#475569]">
+                    FSM: NA
+                  </span>
+                );
+              }
+              return FSM_STAGE_ORDER.map((stage, idx) => {
                 const isCurrent = stage === fsmStage;
                 const isPast = currentStageIdx >= 0 && idx < currentStageIdx;
                 return (
@@ -263,11 +302,11 @@ export const TopCommandBar: React.FC = () => {
                     )}
                   </React.Fragment>
                 );
-              })
-            )}
+              });
+            })()}
             <span className="mx-0.5 text-[#CBDCEB]">|</span>
             <span className="font-mono tabular-nums text-[10px] font-semibold text-[#0F172A]">
-              Cyc {cycleCurrent !== null ? `${cycleCurrent}/${totalCycles}` : 'N/A'}
+              Cyc {cycleCurrent !== null ? `${cycleCurrent}/${totalCycles}` : 'NA'}
             </span>
             <span className="mx-0.5 text-[#CBDCEB]">|</span>
             <Clock className="h-3 w-3 text-[#475569]" />
@@ -406,7 +445,7 @@ export const TopCommandBar: React.FC = () => {
         <div className="flex items-center gap-1.5">
           <Activity className="h-3.5 w-3.5 text-[#0284C7]" />
           <span className="font-semibold text-[#0F172A]">
-            Stage: {fsmStage ?? 'N/A'}
+            Stage: {swarmState?.fsm_state ?? fsmStage ?? 'NA'}
           </span>
           {hoverFrozen && (
             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
@@ -416,7 +455,7 @@ export const TopCommandBar: React.FC = () => {
         </div>
         <div className="flex items-center gap-3 font-mono tabular-nums text-[#475569]">
           <span>
-            Cycle {cycleCurrent !== null ? `${cycleCurrent}/${totalCycles}` : 'N/A'}
+            Cycle {cycleCurrent !== null ? `${cycleCurrent}/${totalCycles}` : 'NA'}
           </span>
           <span>Flight {formatClockOrNa(flightElapsedSec)}</span>
         </div>
@@ -499,6 +538,27 @@ export const EStopAndSafetyBanners: React.FC = () => {
       shSummary = isLineForm
         ? `RECONFIG_XY (${shProgressPct}%) — Non-crossing line contraction L: ${curLen.toFixed(2)} → ${tgtLen.toFixed(2)} m (d = ${spacingM.toFixed(2)} m) · Δφ = ${form.angular_spacing_deg.toFixed(0)}°`
         : `RECONFIG_XY (${shProgressPct}%) — Non-crossing polar shrink R: ${form.current_radius.toFixed(2)} → ${form.target_radius.toFixed(2)} m · Δθ = ${form.angular_spacing_deg.toFixed(0)}°`;
+    } else if (shFsm === 'WAITING_ODOM') {
+      shBannerTone = 'border-slate-300 bg-slate-50 text-slate-800';
+      shBarColor = 'bg-slate-400';
+      const missing = swarmState?.missing_odom_drones ?? [];
+      shSummary =
+        missing.length > 0
+          ? `AWAITING ODOM — Waiting for localization odometry from [${missing.join(', ')}]`
+          : 'AWAITING ODOM — Waiting for all drone ArUco odometry streams';
+    } else if (shFsm === 'READY_TO_START') {
+      shBannerTone = 'border-emerald-300 bg-emerald-50/90 text-emerald-950';
+      shBarColor = 'bg-emerald-500';
+      shSummary = `READY TO START — All ${activeCount} drones localized & idle on floor pads · Click Start Swarm to launch TAKEOFF`;
+    } else if (shFsm === 'SINGLE_LAND_HOLD') {
+      shBannerTone = 'border-sky-300 bg-sky-50/90 text-sky-950';
+      shBarColor = 'bg-[#0284C7]';
+      shSummary = `SINGLE_LAND_HOLD — Soft-landing ${swarmState?.landing_drone ?? 'drone'} vertically while surviving ${Math.max(0, activeCount - 1)} drones hold hover`;
+    } else if (shFsm === 'OBSTACLE_HOLD') {
+      shBannerTone = 'border-rose-400 bg-rose-100 text-rose-950';
+      shBarColor = 'bg-[#E11D48]';
+      const holdList = swarmState?.obstacle_hold_drones ?? [];
+      shSummary = `OBSTACLE_HOLD — ${holdList.join(', ') || 'Airborne obstacle'} did not confirm floor clearance · 2D XY collision pillar active`;
     } else if (shFsm === 'DEGRADED_HOVER') {
       shBannerTone = 'border-amber-300 bg-amber-50/80 text-amber-950';
       shBarColor = 'bg-amber-600';
@@ -536,7 +596,7 @@ export const EStopAndSafetyBanners: React.FC = () => {
               <code className="rounded bg-rose-100 px-1 font-mono">
                 websocket_server
               </code>
-              . All unreceived telemetry displays N/A.
+              . All unreceived telemetry displays NA.
             </span>
           </div>
         </div>

@@ -254,7 +254,7 @@ export const Line2DView: React.FC = () => {
         ctx.font = 'bold 11.5px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(
-          modeUnavailableTitle ?? 'Task 1: Line Wave — Not Available (N/A)',
+          modeUnavailableTitle ?? 'Task 1: Line Wave — Not Available (NA)',
           padL + plotW * 0.5,
           by + 25
         );
@@ -422,10 +422,22 @@ export const Line2DView: React.FC = () => {
           }
         }
 
-        // Pairwise proximity breach beams ONLY between non-evicted drones
-        const odomDrones = orderedDrones.filter(
-          (d) => d.selfHealingStatus !== 'EVICTED' && d.hasOdom
-        );
+        // Pairwise 3D Euclidean proximity breach beams across non-confirmed-grounded drones (Line Wave keeps 3D)
+        const shSnapLine = telemetryBuffer.swarmState;
+        const confirmedGroundedLine =
+          shSnapLine && Array.isArray(shSnapLine.confirmed_grounded_drones)
+            ? new Set<string>(shSnapLine.confirmed_grounded_drones)
+            : null;
+        const odomDrones = orderedDrones.filter((d) => {
+          if (!d.hasOdom) return false;
+          if (confirmedGroundedLine !== null) {
+            return !confirmedGroundedLine.has(d.namespace);
+          }
+          return (
+            d.selfHealingStatus !== 'EVICTED' &&
+            d.selfHealingStatus !== 'LANDED'
+          );
+        });
         for (let i = 0; i < odomDrones.length; i += 1) {
           for (let j = i + 1; j < odomDrones.length; j += 1) {
             const a = odomDrones[i];
@@ -461,6 +473,8 @@ export const Line2DView: React.FC = () => {
 
         for (const d of orderedDrones) {
           const isEvicted = d.selfHealingStatus === 'EVICTED';
+          const isLanded = d.selfHealingStatus === 'LANDED';
+          const isObstacleHold = d.selfHealingStatus === 'OBSTACLE_HOLD';
           const isSuspect = d.selfHealingStatus === 'SUSPECT';
           const actualH = linePlane === 'XZ' ? d.position.x : d.position.y;
           const targetH =
@@ -470,28 +484,53 @@ export const Line2DView: React.FC = () => {
           const tx = toPxX(targetH);
           const ty = toPxY(d.targetPosition.z);
 
-          if (isEvicted) {
+          if (isEvicted || isLanded || isObstacleHold) {
             if (d.hasOdom) {
               ctx.save();
-              ctx.fillStyle = '#CBD5E1';
-              ctx.strokeStyle = '#64748B';
-              ctx.lineWidth = 1.6;
-              ctx.beginPath();
-              ctx.arc(ax, ay, 6.5, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.stroke();
-              ctx.strokeStyle = '#475569';
-              ctx.lineWidth = 2.0;
-              ctx.beginPath();
-              ctx.moveTo(ax - 5.5, ay - 5.5);
-              ctx.lineTo(ax + 5.5, ay + 5.5);
-              ctx.moveTo(ax + 5.5, ay - 5.5);
-              ctx.lineTo(ax - 5.5, ay + 5.5);
-              ctx.stroke();
-              ctx.font = 'bold 9.5px ui-monospace, monospace';
-              ctx.fillStyle = '#64748B';
-              ctx.textAlign = 'center';
-              ctx.fillText(`${d.namespace} [EVICTED]`, ax, ay - 11);
+              if (isObstacleHold) {
+                ctx.strokeStyle = '#E11D48';
+                ctx.lineWidth = 2.4;
+                ctx.setLineDash([4, 3]);
+                ctx.beginPath();
+                ctx.arc(ax, ay, 14, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.setLineDash([]);
+                ctx.fillStyle = '#FFE4E6';
+                ctx.beginPath();
+                ctx.arc(ax, ay, 7.5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+                ctx.font = 'bold 9.5px ui-monospace, monospace';
+                ctx.fillStyle = '#BE123C';
+                ctx.textAlign = 'center';
+                ctx.fillText(`${d.namespace} [OBSTACLE HOLD]`, ax, ay - 17);
+              } else {
+                ctx.fillStyle = isLanded ? '#D1FAE5' : '#CBD5E1';
+                ctx.strokeStyle = isLanded ? '#059669' : '#64748B';
+                ctx.lineWidth = 1.6;
+                ctx.beginPath();
+                ctx.arc(ax, ay, 6.5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+                if (isEvicted) {
+                  ctx.strokeStyle = '#475569';
+                  ctx.lineWidth = 2.0;
+                  ctx.beginPath();
+                  ctx.moveTo(ax - 5.5, ay - 5.5);
+                  ctx.lineTo(ax + 5.5, ay + 5.5);
+                  ctx.moveTo(ax + 5.5, ay - 5.5);
+                  ctx.lineTo(ax - 5.5, ay + 5.5);
+                  ctx.stroke();
+                }
+                ctx.font = 'bold 9.5px ui-monospace, monospace';
+                ctx.fillStyle = isLanded ? '#047857' : '#64748B';
+                ctx.textAlign = 'center';
+                ctx.fillText(
+                  isLanded ? `${d.namespace} [LANDED]` : `${d.namespace} [EVICTED]`,
+                  ax,
+                  ay - 11
+                );
+              }
               ctx.restore();
             }
             continue;
@@ -662,7 +701,7 @@ export const Line2DView: React.FC = () => {
         ctx.font = 'bold 11px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(
-          modeUnavailableTitle ?? 'Task 1: Line Wave — Not Available (N/A)',
+          modeUnavailableTitle ?? 'Task 1: Line Wave — Not Available (NA)',
           padL + plotW * 0.5,
           padT + plotH * 0.5
         );
@@ -765,7 +804,7 @@ export const Line2DView: React.FC = () => {
         ctx.font = '600 11px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(
-          'Awaiting ROS Z(t) telemetry (N/A)',
+          'Awaiting ROS Z(t) telemetry (NA)',
           padL + plotW * 0.5,
           padT + plotH * 0.5
         );
@@ -834,7 +873,7 @@ export const Line2DView: React.FC = () => {
                   )}
               </>
             ) : (
-              'N/A'
+              'NA'
             )}
           </div>
         </div>
@@ -846,7 +885,7 @@ export const Line2DView: React.FC = () => {
           <div className="font-mono tabular-nums text-sm font-bold text-[#0F172A]">
             {lineMetrics.collinearityErrorM !== null
               ? `${(lineMetrics.collinearityErrorM * 100).toFixed(1)} cm`
-              : 'N/A'}
+              : 'NA'}
           </div>
         </div>
 
@@ -863,7 +902,7 @@ export const Line2DView: React.FC = () => {
                 </span>
               </>
             ) : (
-              'N/A'
+              'NA'
             )}
           </div>
         </div>
@@ -908,7 +947,7 @@ export const Line2DView: React.FC = () => {
                   <span className="font-mono tabular-nums font-semibold text-[#0F172A]">
                     {hasVal
                       ? `${item.dzM! >= 0 ? '+' : ''}${(item.dzM! * 100).toFixed(1)}cm`
-                      : 'N/A'}
+                      : 'NA'}
                   </span>
                 </div>
               );

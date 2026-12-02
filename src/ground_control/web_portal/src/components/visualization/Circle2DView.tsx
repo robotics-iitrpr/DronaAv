@@ -144,7 +144,7 @@ export const Circle2DView: React.FC = () => {
         ctx.font = 'bold 11px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(
-          modeUnavailableTitle ?? 'Task 2: Circular Wave — Not Available (N/A)',
+          modeUnavailableTitle ?? 'Task 2: Circular Wave — Not Available (NA)',
           cx,
           cy
         );
@@ -165,7 +165,11 @@ export const Circle2DView: React.FC = () => {
       const shSnap = telemetryBuffer.swarmState;
       if (overlays.expectedPath) {
         const activeTargets = drones.filter(
-          (d) => d.selfHealingStatus !== 'EVICTED' && d.hasTarget
+          (d) =>
+            d.selfHealingStatus !== 'EVICTED' &&
+            d.selfHealingStatus !== 'LANDED' &&
+            d.selfHealingStatus !== 'OBSTACLE_HOLD' &&
+            d.hasTarget
         );
         const centerRx =
           shSnap?.formation?.center_xy?.[0] ??
@@ -255,17 +259,27 @@ export const Circle2DView: React.FC = () => {
         }
       }
 
-      const odomDrones = drones.filter(
-        (d) => d.selfHealingStatus !== 'EVICTED' && d.hasOdom
-      );
+      const confirmedGrounded =
+        shSnap && Array.isArray(shSnap.confirmed_grounded_drones)
+          ? new Set<string>(shSnap.confirmed_grounded_drones)
+          : null;
+      const odomDrones = drones.filter((d) => {
+        if (!d.hasOdom) return false;
+        if (confirmedGrounded !== null) {
+          return !confirmedGrounded.has(d.namespace);
+        }
+        return (
+          d.selfHealingStatus !== 'EVICTED' && d.selfHealingStatus !== 'LANDED'
+        );
+      });
       for (let i = 0; i < odomDrones.length; i += 1) {
         for (let j = i + 1; j < odomDrones.length; j += 1) {
           const a = odomDrones[i];
           const b = odomDrones[j];
+          // Circular Wave enforces 2D planar XY separation (ignores ΔZ)
           const dist = Math.hypot(
             a.position.x - b.position.x,
-            a.position.y - b.position.y,
-            a.position.z - b.position.z
+            a.position.y - b.position.y
           );
           if (dist < params.dSafe) {
             ctx.save();
@@ -282,6 +296,8 @@ export const Circle2DView: React.FC = () => {
 
       for (const d of drones) {
         const isEvicted = d.selfHealingStatus === 'EVICTED';
+        const isLanded = d.selfHealingStatus === 'LANDED';
+        const isObstacleHold = d.selfHealingStatus === 'OBSTACLE_HOLD';
         const isSuspect = d.selfHealingStatus === 'SUSPECT';
         const ax = toX(d.position.x);
         const ay = toY(d.position.y);
@@ -289,32 +305,59 @@ export const Circle2DView: React.FC = () => {
         const ty = toY(d.targetPosition.y);
         const isLost =
           !isEvicted &&
+          !isLanded &&
+          !isObstacleHold &&
           d.hasOdom &&
           (d.lastOdomMs === 0 ||
             nowMs - d.lastOdomMs > SAFETY_THRESHOLDS.locStaleTimeoutMs);
 
-        if (isEvicted) {
+        if (isEvicted || isLanded || isObstacleHold) {
           if (d.hasOdom) {
             ctx.save();
-            ctx.fillStyle = '#CBD5E1';
-            ctx.strokeStyle = '#64748B';
-            ctx.lineWidth = 1.6;
-            ctx.beginPath();
-            ctx.arc(ax, ay, 6.5, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-            ctx.strokeStyle = '#475569';
-            ctx.lineWidth = 2.0;
-            ctx.beginPath();
-            ctx.moveTo(ax - 5.5, ay - 5.5);
-            ctx.lineTo(ax + 5.5, ay + 5.5);
-            ctx.moveTo(ax + 5.5, ay - 5.5);
-            ctx.lineTo(ax - 5.5, ay + 5.5);
-            ctx.stroke();
-            ctx.font = 'bold 9.5px ui-monospace, monospace';
-            ctx.fillStyle = '#64748B';
-            ctx.textAlign = 'center';
-            ctx.fillText(`${d.namespace} [EVICTED]`, ax, ay - 11);
+            if (isObstacleHold) {
+              ctx.strokeStyle = '#E11D48';
+              ctx.lineWidth = 2.4;
+              ctx.setLineDash([4, 3]);
+              ctx.beginPath();
+              ctx.arc(ax, ay, 14, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.setLineDash([]);
+              ctx.fillStyle = '#FFE4E6';
+              ctx.beginPath();
+              ctx.arc(ax, ay, 7.5, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+              ctx.font = 'bold 9.5px ui-monospace, monospace';
+              ctx.fillStyle = '#BE123C';
+              ctx.textAlign = 'center';
+              ctx.fillText(`${d.namespace} [OBSTACLE HOLD]`, ax, ay - 17);
+            } else {
+              ctx.fillStyle = isLanded ? '#D1FAE5' : '#CBD5E1';
+              ctx.strokeStyle = isLanded ? '#059669' : '#64748B';
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.arc(ax, ay, 6.5, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+              if (isEvicted) {
+                ctx.strokeStyle = '#475569';
+                ctx.lineWidth = 2.0;
+                ctx.beginPath();
+                ctx.moveTo(ax - 5.5, ay - 5.5);
+                ctx.lineTo(ax + 5.5, ay + 5.5);
+                ctx.moveTo(ax + 5.5, ay - 5.5);
+                ctx.lineTo(ax - 5.5, ay + 5.5);
+                ctx.stroke();
+              }
+              ctx.font = 'bold 9.5px ui-monospace, monospace';
+              ctx.fillStyle = isLanded ? '#047857' : '#64748B';
+              ctx.textAlign = 'center';
+              ctx.fillText(
+                isLanded ? `${d.namespace} [LANDED]` : `${d.namespace} [EVICTED]`,
+                ax,
+                ay - 11
+              );
+            }
             ctx.restore();
           }
           continue;
@@ -421,7 +464,7 @@ export const Circle2DView: React.FC = () => {
         ctx.fillStyle = '#475569';
         ctx.font = '600 11px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('Awaiting ROS poses (N/A)', cx, cy);
+        ctx.fillText('Awaiting ROS poses (NA)', cx, cy);
       }
 
       ctx.fillStyle = '#0F172A';
@@ -483,7 +526,7 @@ export const Circle2DView: React.FC = () => {
         ctx.font = 'bold 11px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(
-          modeUnavailableTitle ?? 'Task 2: Circular Wave — Not Available (N/A)',
+          modeUnavailableTitle ?? 'Task 2: Circular Wave — Not Available (NA)',
           padL + plotW * 0.5,
           padT + plotH * 0.5
         );
@@ -589,7 +632,7 @@ export const Circle2DView: React.FC = () => {
         ctx.font = '600 11px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(
-          'Awaiting ROS Z(t) telemetry (N/A)',
+          'Awaiting ROS Z(t) telemetry (NA)',
           padL + plotW * 0.5,
           padT + plotH * 0.5
         );
@@ -629,7 +672,7 @@ export const Circle2DView: React.FC = () => {
         </div>
       </div>
 
-      {/* Circular Wave Accuracy Strip (strictly N/A when live data absent) */}
+      {/* Circular Wave Accuracy Strip (strictly NA when live data absent) */}
       <div className="grid grid-cols-2 gap-2.5 rounded-b-xl border-t border-[#D6E6F7] bg-[#F8FBFF] px-3.5 py-2.5 sm:grid-cols-4">
         <div className="rounded-lg border border-[#D6E6F7] bg-white px-3 py-1.5">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-[#475569]">
@@ -638,7 +681,7 @@ export const Circle2DView: React.FC = () => {
           <div className="font-mono tabular-nums text-sm font-bold text-[#0F172A]">
             {circleMetrics.meanRadialErrorM !== null
               ? `${(circleMetrics.meanRadialErrorM * 100).toFixed(1)} cm`
-              : 'N/A'}
+              : 'NA'}
           </div>
         </div>
         <div className="rounded-lg border border-[#D6E6F7] bg-white px-3 py-1.5">
@@ -648,7 +691,7 @@ export const Circle2DView: React.FC = () => {
           <div className="font-mono tabular-nums text-sm font-bold text-[#0F172A]">
             {circleMetrics.maxRadialErrorM !== null
               ? `${(circleMetrics.maxRadialErrorM * 100).toFixed(1)} cm`
-              : 'N/A'}
+              : 'NA'}
           </div>
         </div>
         <div className="rounded-lg border border-[#D6E6F7] bg-white px-3 py-1.5">
@@ -658,7 +701,7 @@ export const Circle2DView: React.FC = () => {
           <div className="font-mono tabular-nums text-sm font-bold text-[#0F172A]">
             {circleMetrics.angularSpacingErrorDeg !== null
               ? `${circleMetrics.angularSpacingErrorDeg.toFixed(1)}°`
-              : 'N/A'}
+              : 'NA'}
           </div>
         </div>
         <div className="rounded-lg border border-[#D6E6F7] bg-white px-3 py-1.5">
@@ -668,7 +711,7 @@ export const Circle2DView: React.FC = () => {
           <div className="font-mono tabular-nums text-sm font-bold text-emerald-600">
             {circleMetrics.phaseSyncPct !== null
               ? `${circleMetrics.phaseSyncPct}%`
-              : 'N/A'}
+              : 'NA'}
           </div>
         </div>
       </div>

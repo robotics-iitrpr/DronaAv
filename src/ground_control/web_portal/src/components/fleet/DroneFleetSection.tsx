@@ -1,21 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowDownToLine,
   BatteryCharging,
+  CheckCircle2,
   Compass,
   Cpu,
   LayoutGrid,
   PowerOff,
   Radio,
   RotateCcw,
+  ShieldAlert,
   Table2,
   X,
 } from 'lucide-react';
 import { SAFETY_THRESHOLDS } from '../../config/constants';
 import { useSwarmStore } from '../../store/swarmStore';
+import { fmtNum } from '../../utils/format';
 import type { DroneLiveSnapshot, SwarmFaultSnapshot } from '../../types/swarm';
 
 function formatCountdown(sec: number | null): string {
-  if (sec === null) return 'N/A';
+  if (sec === null || !Number.isFinite(sec)) return 'NA';
   const s = Math.max(0, Math.floor(sec));
   const m = Math.floor(s / 60);
   const r = s % 60;
@@ -31,7 +35,7 @@ function getBatteryBarColor(pct: number | null): string {
 
 function getDriftBadgeClasses(errM: number | null): string {
   if (errM === null) {
-    return 'bg-slate-100 text-[#475569] border-slate-200';
+    return 'bg-slate-100 text-slate-400 border-slate-200';
   }
   if (errM < SAFETY_THRESHOLDS.driftGoodMaxM) {
     return 'bg-emerald-50 text-emerald-700 border-emerald-200';
@@ -42,10 +46,11 @@ function getDriftBadgeClasses(errM: number | null): string {
   return 'bg-rose-50 text-rose-700 border-rose-200';
 }
 
-const ProgressiveSelfHealingBadge: React.FC<{
+const LifecycleStatusBadge: React.FC<{
   drone: DroneLiveSnapshot;
   fault: SwarmFaultSnapshot | null;
-}> = ({ drone, fault }) => {
+  rawFsmState: string | null;
+}> = ({ drone, fault, rawFsmState }) => {
   if (drone.selfHealingStatus === 'EVICTED') {
     return (
       <span
@@ -53,6 +58,34 @@ const ProgressiveSelfHealingBadge: React.FC<{
         title={drone.evictedReason ?? 'Evicted from active ring'}
       >
         ✕ EVICTED
+      </span>
+    );
+  }
+  if (drone.selfHealingStatus === 'OBSTACLE_HOLD') {
+    return (
+      <span className="animate-pulse rounded-full border border-rose-400 bg-[#E11D48] px-2 py-0.5 font-mono text-[10px] font-extrabold text-white">
+        OBSTACLE HOLD
+      </span>
+    );
+  }
+  if (drone.selfHealingStatus === 'LANDED') {
+    return (
+      <span className="rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-extrabold text-emerald-700">
+        ✓ LANDED
+      </span>
+    );
+  }
+  if (drone.selfHealingStatus === 'LANDING') {
+    return (
+      <span className="animate-pulse rounded-full border border-sky-400 bg-[#0284C7] px-2 py-0.5 font-mono text-[10px] font-extrabold text-white">
+        LANDING
+      </span>
+    );
+  }
+  if (!drone.hasOdom) {
+    return (
+      <span className="rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-600">
+        AWAITING TELEMETRY
       </span>
     );
   }
@@ -70,28 +103,57 @@ const ProgressiveSelfHealingBadge: React.FC<{
     }
     return (
       <span className="animate-pulse rounded-full border border-amber-400 bg-amber-100 px-2 py-0.5 font-mono tabular-nums text-[10px] font-extrabold text-amber-900">
-        MONITORING {fault.remaining_to_hover_sec.toFixed(1)}s
+        MONITORING ({fault.remaining_to_hover_sec.toFixed(1)}s)
       </span>
     );
   }
-  return null;
+  if (rawFsmState === 'READY_TO_START') {
+    return (
+      <span className="rounded-full border border-sky-300 bg-sky-50 px-2 py-0.5 font-mono text-[10px] font-extrabold text-[#0284C7]">
+        READY
+      </span>
+    );
+  }
+  return (
+    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-700">
+      ACTIVE
+    </span>
+  );
 };
 
-const GuardedKillDroneControl: React.FC<{
+const GuardedDroneActionsControl: React.FC<{
   drone: DroneLiveSnapshot;
   fault: SwarmFaultSnapshot | null;
+  rawFsmState: string | null;
   compact?: boolean;
-}> = ({ drone, fault, compact = false }) => {
+}> = ({ drone, fault, rawFsmState, compact = false }) => {
   const killOrEvictDrone = useSwarmStore((s) => s.killOrEvictDrone);
   const cancelActiveFault = useSwarmStore((s) => s.cancelActiveFault);
-  const [confirming, setConfirming] = useState(false);
+  const landSingleDrone = useSwarmStore((s) => s.landSingleDrone);
+  const confirmFloorClear = useSwarmStore((s) => s.confirmFloorClear);
 
-  // 4.0 s auto-reset on 2-step Confirm / Cancel control
+  const [killConfirming, setKillConfirming] = useState(false);
+  const [landConfirming, setLandConfirming] = useState(false);
+  const [clearConfirming, setClearConfirming] = useState(false);
+
+  // 4.0 s auto-reset on all 2-step Confirm / Cancel controls
   useEffect(() => {
-    if (!confirming) return;
-    const t = window.setTimeout(() => setConfirming(false), 4000);
+    if (!killConfirming) return;
+    const t = window.setTimeout(() => setKillConfirming(false), 4000);
     return () => window.clearTimeout(t);
-  }, [confirming]);
+  }, [killConfirming]);
+
+  useEffect(() => {
+    if (!landConfirming) return;
+    const t = window.setTimeout(() => setLandConfirming(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [landConfirming]);
+
+  useEffect(() => {
+    if (!clearConfirming) return;
+    const t = window.setTimeout(() => setClearConfirming(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [clearConfirming]);
 
   if (drone.selfHealingStatus === 'EVICTED') {
     return (
@@ -101,14 +163,133 @@ const GuardedKillDroneControl: React.FC<{
     );
   }
 
+  if (drone.selfHealingStatus === 'LANDED') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-700">
+        ✓ Landed
+      </span>
+    );
+  }
+
+  if (drone.selfHealingStatus === 'LANDING') {
+    return (
+      <span className="inline-flex animate-pulse items-center gap-1 rounded-md border border-sky-300 bg-sky-50 px-2 py-0.5 font-mono text-[10px] font-bold text-[#0284C7]">
+        <ArrowDownToLine className="h-3 w-3" />
+        Landing...
+      </span>
+    );
+  }
+
+  if (drone.selfHealingStatus === 'OBSTACLE_HOLD') {
+    if (clearConfirming) {
+      return (
+        <div className="inline-flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              setClearConfirming(false);
+              void confirmFloorClear(drone.namespace);
+            }}
+            className={`inline-flex animate-pulse items-center gap-1 rounded-md border border-emerald-700 bg-emerald-600 font-extrabold text-white shadow-xs ${
+              compact ? 'px-2 py-0.5 text-[10px]' : 'px-2 py-1 text-[10px]'
+            }`}
+          >
+            <CheckCircle2 className="h-3 w-3" />
+            <span>Confirm Clear (4s)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setClearConfirming(false)}
+            className={`inline-flex items-center rounded-md border border-slate-300 bg-white font-semibold text-[#475569] hover:bg-slate-100 ${
+              compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-[10px]'
+            }`}
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => setClearConfirming(true)}
+        className={`inline-flex items-center gap-1 rounded-md border border-amber-400 bg-amber-500 font-extrabold text-white hover:bg-amber-600 transition ${
+          compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-[10.5px]'
+        }`}
+      >
+        <ShieldAlert className="h-3 w-3" />
+        <span>Confirm Floor Clear</span>
+      </button>
+    );
+  }
+
+  const landDisabled =
+    !drone.hasOdom ||
+    rawFsmState === 'WAITING_ODOM' ||
+    rawFsmState === 'READY_TO_START' ||
+    rawFsmState === 'SINGLE_LAND_HOLD' ||
+    rawFsmState === 'OBSTACLE_HOLD' ||
+    rawFsmState === 'LAND' ||
+    rawFsmState === 'COMPLETED' ||
+    rawFsmState === 'GLOBAL_FAILSAFE';
+
   const isSuspectCountdown =
     drone.selfHealingStatus === 'SUSPECT' &&
     fault?.suspect_drone === drone.namespace &&
     (fault.stage === 'FAULT_FLY_GRACE' || fault.stage === 'FAULT_HOVER_WAIT');
 
+  const landButtonEl = landConfirming ? (
+    <div className="inline-flex items-center gap-1">
+      <button
+        type="button"
+        onClick={() => {
+          setLandConfirming(false);
+          void landSingleDrone(drone.namespace);
+        }}
+        className={`inline-flex animate-pulse items-center gap-1 rounded-md border border-sky-600 bg-[#0284C7] font-extrabold text-white shadow-xs ${
+          compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-[10px]'
+        }`}
+      >
+        <ArrowDownToLine className="h-3 w-3" />
+        <span>Confirm Land?</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setLandConfirming(false)}
+        title="Cancel soft land"
+        className={`inline-flex items-center rounded-md border border-slate-300 bg-white font-semibold text-[#475569] hover:bg-slate-100 ${
+          compact ? 'px-1 py-0.5 text-[10px]' : 'px-1.5 py-1 text-[10px]'
+        }`}
+      >
+        <X className="h-3 w-3" />
+      </button>
+    </div>
+  ) : (
+    <button
+      type="button"
+      disabled={landDisabled}
+      onClick={() => {
+        setKillConfirming(false);
+        setLandConfirming(true);
+      }}
+      title={
+        landDisabled
+          ? 'Soft Land unavailable while grounded or another drone is landing'
+          : `Soft-land ${drone.namespace} vertically while survivors hold hover`
+      }
+      className={`inline-flex items-center gap-1 rounded-md border border-sky-300 bg-sky-50 font-bold text-sky-700 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-45 transition ${
+        compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-[10.5px]'
+      }`}
+    >
+      <ArrowDownToLine className="h-3 w-3" />
+      <span>Land</span>
+    </button>
+  );
+
   if (isSuspectCountdown) {
     return (
-      <div className="inline-flex items-center gap-1">
+      <div className="inline-flex flex-wrap items-center gap-1">
+        {landButtonEl}
         <button
           type="button"
           onClick={() => void killOrEvictDrone(drone.namespace, 'operator_kill_now')}
@@ -134,13 +315,13 @@ const GuardedKillDroneControl: React.FC<{
     );
   }
 
-  if (confirming) {
+  if (killConfirming) {
     return (
       <div className="inline-flex items-center gap-1">
         <button
           type="button"
           onClick={() => {
-            setConfirming(false);
+            setKillConfirming(false);
             void killOrEvictDrone(drone.namespace, 'manual_disarm');
           }}
           className={`inline-flex items-center gap-1 rounded-md border border-rose-600 bg-[#E11D48] font-extrabold text-white shadow-xs animate-pulse ${
@@ -152,7 +333,7 @@ const GuardedKillDroneControl: React.FC<{
         </button>
         <button
           type="button"
-          onClick={() => setConfirming(false)}
+          onClick={() => setKillConfirming(false)}
           className={`inline-flex items-center rounded-md border border-slate-300 bg-white font-semibold text-[#475569] hover:bg-slate-100 ${
             compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-[10px]'
           }`}
@@ -166,20 +347,26 @@ const GuardedKillDroneControl: React.FC<{
   }
 
   return (
-    <button
-      type="button"
-      onClick={() => setConfirming(true)}
-      className={`inline-flex items-center gap-1 rounded-md border font-bold transition ${
-        compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-[11px]'
-      } ${
-        drone.armed === true
-          ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
-          : 'border-rose-200 bg-white text-rose-700 hover:bg-rose-50'
-      }`}
-    >
-      <PowerOff className="h-3 w-3" />
-      <span>Kill / Disarm</span>
-    </button>
+    <div className="inline-flex items-center gap-1">
+      {landButtonEl}
+      <button
+        type="button"
+        onClick={() => {
+          setLandConfirming(false);
+          setKillConfirming(true);
+        }}
+        className={`inline-flex items-center gap-1 rounded-md border font-bold transition ${
+          compact ? 'px-2 py-0.5 text-[10px]' : 'px-2 py-1 text-[10.5px]'
+        } ${
+          drone.armed === true
+            ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+            : 'border-rose-200 bg-white text-rose-700 hover:bg-rose-50'
+        }`}
+      >
+        <PowerOff className="h-3 w-3" />
+        <span>Kill</span>
+      </button>
+    </div>
   );
 };
 
@@ -187,7 +374,7 @@ const AxisMiniBar: React.FC<{ axis: string; deltaM: number | null }> = ({
   axis,
   deltaM,
 }) => {
-  const hasVal = deltaM !== null;
+  const hasVal = deltaM !== null && Number.isFinite(deltaM);
   const absCm = hasVal ? Math.abs(deltaM! * 100) : 0;
   const widthPct = hasVal ? Math.min(100, (absCm / 20) * 100) : 0;
   const color =
@@ -204,10 +391,14 @@ const AxisMiniBar: React.FC<{ axis: string; deltaM: number | null }> = ({
           />
         )}
       </div>
-      <span className="w-12 text-right font-mono tabular-nums text-[#0F172A]">
+      <span
+        className={`w-12 text-right font-mono tabular-nums ${
+          hasVal ? 'text-[#0F172A]' : 'text-slate-400'
+        }`}
+      >
         {hasVal
-          ? `${deltaM! >= 0 ? '+' : ''}${(deltaM! * 100).toFixed(1)}`
-          : 'N/A'}
+          ? `${deltaM! >= 0 ? '+' : ''}${fmtNum(deltaM! * 100, 1)}`
+          : 'NA'}
       </span>
     </div>
   );
@@ -216,46 +407,66 @@ const AxisMiniBar: React.FC<{ axis: string; deltaM: number | null }> = ({
 const DroneTelemetryCard: React.FC<{
   drone: DroneLiveSnapshot;
   fault: SwarmFaultSnapshot | null;
-}> = ({ drone, fault }) => {
+  rawFsmState: string | null;
+}> = ({ drone, fault, rawFsmState }) => {
   const isEvicted = drone.selfHealingStatus === 'EVICTED';
+  const isLanded = drone.selfHealingStatus === 'LANDED';
+  const isObstacleHold = drone.selfHealingStatus === 'OBSTACLE_HOLD';
+  const isMutedCard = isEvicted || isLanded;
+
   const armLabel = isEvicted
     ? 'EVICTED'
-    : drone.armed === null
-      ? 'N/A'
-      : drone.armed
-        ? 'ARMED'
-        : 'DISARMED';
+    : isLanded
+      ? 'LANDED'
+      : drone.armed === null
+        ? 'NA'
+        : drone.armed
+          ? 'ARMED'
+          : 'DISARMED';
+
   const locLabel = isEvicted
     ? 'OFFLINE'
-    : !drone.hasOdom
-      ? 'N/A'
-      : drone.locLost
-        ? 'LOC LOST'
-        : `${(drone.locHz ?? 0).toFixed(0)} Hz`;
+    : isLanded
+      ? 'GROUNDED'
+      : !drone.hasOdom
+        ? 'NA'
+        : drone.locLost
+          ? 'LOC LOST'
+          : `${fmtNum(drone.locHz ?? 0, 0, ' Hz')}`;
 
   const controlOutText = isEvicted
     ? 'Setpoints Halted'
-    : !drone.hasCmdFeedback
-      ? 'N/A'
-      : drone.rcPwm
-        ? `PWM ${drone.rcPwm.roll}/${drone.rcPwm.pitch}/${drone.rcPwm.throttle}`
-        : drone.cmdVel
-          ? `v=(${drone.cmdVel.x.toFixed(1)},${drone.cmdVel.y.toFixed(1)},${drone.cmdVel.z.toFixed(1)})`
-          : 'N/A';
+    : isLanded
+      ? 'Landed & Disarmed'
+      : !drone.hasCmdFeedback
+        ? 'NA'
+        : drone.rcPwm
+          ? `PWM ${drone.rcPwm.roll}/${drone.rcPwm.pitch}/${drone.rcPwm.throttle}`
+          : drone.cmdVel
+            ? `v=(${fmtNum(drone.cmdVel.x, 1)},${fmtNum(drone.cmdVel.y, 1)},${fmtNum(drone.cmdVel.z, 1)})`
+            : 'NA';
 
   return (
     <div
       className={`relative flex flex-col justify-between overflow-hidden rounded-xl border p-3 shadow-studio transition ${
-        isEvicted
-          ? 'border-slate-300 bg-slate-50/90 opacity-75'
-          : drone.selfHealingStatus === 'SUSPECT'
-            ? 'border-amber-400 bg-amber-50/30 ring-1 ring-amber-300'
-            : 'border-[#D6E6F7] bg-white'
+        isMutedCard
+          ? 'border-slate-300 bg-slate-50/90 opacity-80'
+          : isObstacleHold
+            ? 'border-rose-400 bg-rose-50/40 ring-1 ring-rose-300'
+            : drone.selfHealingStatus === 'SUSPECT'
+              ? 'border-amber-400 bg-amber-50/30 ring-1 ring-amber-300'
+              : 'border-[#D6E6F7] bg-white'
       }`}
     >
       <div
         className="absolute inset-x-0 top-0 h-1"
-        style={{ backgroundColor: isEvicted ? '#94A3B8' : drone.color }}
+        style={{
+          backgroundColor: isMutedCard
+            ? '#94A3B8'
+            : isObstacleHold
+              ? '#E11D48'
+              : drone.color,
+        }}
       />
 
       {/* Header Row */}
@@ -263,7 +474,13 @@ const DroneTelemetryCard: React.FC<{
         <div className="flex min-w-0 items-center gap-1.5">
           <span
             className="h-2.5 w-2.5 shrink-0 rounded-full"
-            style={{ backgroundColor: isEvicted ? '#94A3B8' : drone.color }}
+            style={{
+              backgroundColor: isMutedCard
+                ? '#94A3B8'
+                : isObstacleHold
+                  ? '#E11D48'
+                  : drone.color,
+            }}
           />
           <span
             className={`truncate font-mono text-xs font-extrabold ${
@@ -275,12 +492,12 @@ const DroneTelemetryCard: React.FC<{
           <span className="rounded bg-[#F1F6FC] px-1.5 py-0.2 font-mono text-[10px] font-semibold text-[#475569]">
             Tag #{drone.arucoId}
           </span>
-          {drone.slotAngleDeg !== null && !isEvicted && (
+          {drone.slotAngleDeg !== null && !isMutedCard && !isObstacleHold && (
             <span className="rounded bg-sky-50 px-1.5 py-0.2 font-mono text-[10px] font-bold text-sky-800 border border-sky-200">
               {drone.slotAngleDeg.toFixed(0)}°
             </span>
           )}
-          {drone.slotLineOffsetM !== null && !isEvicted && (
+          {drone.slotLineOffsetM !== null && !isMutedCard && !isObstacleHold && (
             <span className="rounded bg-sky-50 px-1.5 py-0.2 font-mono text-[10px] font-bold text-sky-800 border border-sky-200">
               s={drone.slotLineOffsetM >= 0 ? '+' : ''}
               {drone.slotLineOffsetM.toFixed(2)}m
@@ -289,8 +506,12 @@ const DroneTelemetryCard: React.FC<{
         </div>
 
         <div className="flex flex-wrap items-center gap-1">
-          <ProgressiveSelfHealingBadge drone={drone} fault={fault} />
-          {!isEvicted && (
+          <LifecycleStatusBadge
+            drone={drone}
+            fault={fault}
+            rawFsmState={rawFsmState}
+          />
+          {!isMutedCard && drone.hasArmed && (
             <span
               className={`rounded-full border px-2 py-0.2 text-[10px] font-bold ${
                 drone.armed === true
@@ -303,8 +524,8 @@ const DroneTelemetryCard: React.FC<{
           )}
           <span
             className={`rounded-full border px-2 py-0.2 font-mono tabular-nums text-[10px] font-bold ${
-              isEvicted || !drone.hasOdom
-                ? 'border-slate-200 bg-slate-100 text-[#475569]'
+              isMutedCard || !drone.hasOdom || isObstacleHold
+                ? 'border-slate-200 bg-slate-100 text-slate-500'
                 : drone.locLost
                   ? 'animate-pulse border-rose-300 bg-rose-100 text-rose-800'
                   : 'border-emerald-200 bg-emerald-50 text-emerald-700'
@@ -323,19 +544,23 @@ const DroneTelemetryCard: React.FC<{
             {drone.batteryV !== null ? (
               <>
                 <span className="font-mono tabular-nums font-bold text-[#0F172A]">
-                  {drone.batteryV.toFixed(2)} V
+                  {fmtNum(drone.batteryV, 2, ' V')}
                 </span>
                 <span className="font-mono tabular-nums text-[10px]">
-                  ({drone.batteryPct}%)
+                  ({fmtNum(drone.batteryPct, 0, '%')})
                 </span>
               </>
             ) : (
-              <span className="font-mono font-bold text-[#475569]">
-                Battery: N/A
+              <span className="font-mono font-bold text-slate-400">
+                Battery: NA
               </span>
             )}
           </span>
-          <span className="font-mono tabular-nums text-[10px] font-semibold text-[#475569]">
+          <span
+            className={`font-mono tabular-nums text-[10px] font-semibold ${
+              drone.flightRemainingSec !== null ? 'text-[#475569]' : 'text-slate-400'
+            }`}
+          >
             Win {formatCountdown(drone.flightRemainingSec)}
           </span>
         </div>
@@ -359,25 +584,37 @@ const DroneTelemetryCard: React.FC<{
         <div className="text-left font-sans font-semibold text-[#0F172A]">
           Act
         </div>
-        <div className="font-semibold text-[#0F172A]">
-          {drone.position ? drone.position.x.toFixed(2) : 'N/A'}
+        <div
+          className={`font-semibold ${
+            drone.position ? 'text-[#0F172A]' : 'text-slate-400'
+          }`}
+        >
+          {fmtNum(drone.position?.x, 2)}
         </div>
-        <div className="font-semibold text-[#0F172A]">
-          {drone.position ? drone.position.y.toFixed(2) : 'N/A'}
+        <div
+          className={`font-semibold ${
+            drone.position ? 'text-[#0F172A]' : 'text-slate-400'
+          }`}
+        >
+          {fmtNum(drone.position?.y, 2)}
         </div>
-        <div className="font-semibold text-[#0F172A]">
-          {drone.position ? drone.position.z.toFixed(2) : 'N/A'}
+        <div
+          className={`font-semibold ${
+            drone.position ? 'text-[#0F172A]' : 'text-slate-400'
+          }`}
+        >
+          {fmtNum(drone.position?.z, 2)}
         </div>
 
         <div className="text-left font-sans text-[#475569]">Tgt</div>
-        <div className="text-[#475569]">
-          {drone.targetPosition ? drone.targetPosition.x.toFixed(2) : '—'}
+        <div className={drone.targetPosition ? 'text-[#475569]' : 'text-slate-400'}>
+          {fmtNum(drone.targetPosition?.x, 2)}
         </div>
-        <div className="text-[#475569]">
-          {drone.targetPosition ? drone.targetPosition.y.toFixed(2) : '—'}
+        <div className={drone.targetPosition ? 'text-[#475569]' : 'text-slate-400'}>
+          {fmtNum(drone.targetPosition?.y, 2)}
         </div>
-        <div className="text-[#475569]">
-          {drone.targetPosition ? drone.targetPosition.z.toFixed(2) : '—'}
+        <div className={drone.targetPosition ? 'text-[#475569]' : 'text-slate-400'}>
+          {fmtNum(drone.targetPosition?.z, 2)}
         </div>
       </div>
 
@@ -387,7 +624,11 @@ const DroneTelemetryCard: React.FC<{
           <span className="font-semibold text-[#475569]">
             {isEvicted
               ? `Evicted (${drone.evictedReason ?? 'isolated'})`
-              : '3D Drift Error (cm)'}
+              : isObstacleHold
+                ? 'Obstacle Hold — 2D XY Pillar Active'
+                : isLanded
+                  ? 'Soft Landed — Excluded From Active Wave'
+                  : '3D Drift Error (cm)'}
           </span>
           <span
             className={`rounded border px-1.5 py-0.2 font-mono tabular-nums font-bold ${getDriftBadgeClasses(
@@ -395,8 +636,8 @@ const DroneTelemetryCard: React.FC<{
             )}`}
           >
             {drone.drift3dM !== null
-              ? `${(drone.drift3dM * 100).toFixed(1)} cm`
-              : 'N/A'}
+              ? fmtNum(drone.drift3dM * 100, 1, ' cm')
+              : 'NA'}
           </span>
         </div>
         <AxisMiniBar
@@ -413,23 +654,32 @@ const DroneTelemetryCard: React.FC<{
         />
       </div>
 
-      {/* Footer: Yaw + Control Out + 2-Step Confirmed Kill / Disarm */}
-      <div className="mt-2.5 flex items-center justify-between gap-1 border-t border-[#E8F1FB] pt-2">
+      {/* Footer: Yaw + Control Out + Per-Drone 2-Step Land & Kill */}
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-[#E8F1FB] pt-2">
         <div className="min-w-0 text-[10px] text-[#475569]">
           <div className="flex items-center gap-1 font-mono tabular-nums">
             <Compass className="h-3 w-3 text-[#0284C7]" />
-            <span>
-              ψ{' '}
-              {drone.yawDeg !== null ? `${drone.yawDeg.toFixed(0)}°` : 'N/A'}
+            <span className={drone.yawDeg !== null ? 'text-[#0F172A]' : 'text-slate-400'}>
+              ψ {fmtNum(drone.yawDeg, 0, '°')}
             </span>
           </div>
-          <div className="truncate font-mono tabular-nums text-[9px] text-[#475569]">
+          <div
+            className={`truncate font-mono tabular-nums text-[9px] ${
+              drone.hasCmdFeedback || isEvicted || isLanded
+                ? 'text-[#475569]'
+                : 'text-slate-400'
+            }`}
+          >
             <Cpu className="mr-0.5 inline h-2.5 w-2.5 text-slate-400" />
             {controlOutText}
           </div>
         </div>
 
-        <GuardedKillDroneControl drone={drone} fault={fault} />
+        <GuardedDroneActionsControl
+          drone={drone}
+          fault={fault}
+          rawFsmState={rawFsmState}
+        />
       </div>
     </div>
   );
@@ -438,14 +688,15 @@ const DroneTelemetryCard: React.FC<{
 const CompactDroneTable: React.FC<{
   drones: DroneLiveSnapshot[];
   fault: SwarmFaultSnapshot | null;
-}> = ({ drones, fault }) => {
+  rawFsmState: string | null;
+}> = ({ drones, fault, rawFsmState }) => {
   return (
     <div className="overflow-x-auto rounded-xl border border-[#D6E6F7] bg-white shadow-studio">
       <table className="w-full border-collapse text-left text-xs">
         <thead>
           <tr className="border-b border-[#D6E6F7] bg-[#F8FBFF] text-[10px] font-bold uppercase tracking-wider text-[#475569]">
             <th className="px-3 py-2">Drone / Tag</th>
-            <th className="px-2.5 py-2">Self-Healing / State</th>
+            <th className="px-2.5 py-2">Lifecycle / State</th>
             <th className="px-2.5 py-2">Loc Rate</th>
             <th className="px-2.5 py-2">Battery / Win</th>
             <th className="px-2.5 py-2">Actual (X, Y, Z) m</th>
@@ -453,45 +704,57 @@ const CompactDroneTable: React.FC<{
             <th className="px-2.5 py-2">Slot / Yaw</th>
             <th className="px-2.5 py-2">3D Err & Axis (cm)</th>
             <th className="px-2.5 py-2">Control Out</th>
-            <th className="px-3 py-2 text-right">Override</th>
+            <th className="px-3 py-2 text-right">Actions</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-[#EFF5FC] font-mono tabular-nums text-[11px]">
           {drones.map((d) => {
             const isEvicted = d.selfHealingStatus === 'EVICTED';
+            const isLanded = d.selfHealingStatus === 'LANDED';
+            const isObstacleHold = d.selfHealingStatus === 'OBSTACLE_HOLD';
+            const isMuted = isEvicted || isLanded;
+
             const armLabel = isEvicted
               ? 'EVICTED'
-              : d.armed === null
-                ? 'N/A'
-                : d.armed
-                  ? 'ARMED'
-                  : 'DISARMED';
+              : isLanded
+                ? 'LANDED'
+                : d.armed === null
+                  ? 'NA'
+                  : d.armed
+                    ? 'ARMED'
+                    : 'DISARMED';
             const locLabel = isEvicted
               ? 'OFFLINE'
-              : !d.hasOdom
-                ? 'N/A'
-                : d.locLost
-                  ? 'LOC LOST'
-                  : `${(d.locHz ?? 0).toFixed(0)} Hz`;
+              : isLanded
+                ? 'GROUNDED'
+                : !d.hasOdom
+                  ? 'NA'
+                  : d.locLost
+                    ? 'LOC LOST'
+                    : fmtNum(d.locHz ?? 0, 0, ' Hz');
             const controlOut = isEvicted
               ? 'Setpoints Halted'
-              : !d.hasCmdFeedback
-                ? 'N/A'
-                : d.rcPwm
-                  ? `${d.rcPwm.roll}/${d.rcPwm.pitch}/${d.rcPwm.throttle}`
-                  : d.cmdVel
-                    ? `${d.cmdVel.x.toFixed(1)},${d.cmdVel.y.toFixed(1)},${d.cmdVel.z.toFixed(1)} m/s`
-                    : 'N/A';
+              : isLanded
+                ? 'Landed & Disarmed'
+                : !d.hasCmdFeedback
+                  ? 'NA'
+                  : d.rcPwm
+                    ? `${d.rcPwm.roll}/${d.rcPwm.pitch}/${d.rcPwm.throttle}`
+                    : d.cmdVel
+                      ? `${fmtNum(d.cmdVel.x, 1)},${fmtNum(d.cmdVel.y, 1)},${fmtNum(d.cmdVel.z, 1)} m/s`
+                      : 'NA';
 
             return (
               <tr
                 key={d.id}
                 className={
-                  isEvicted
-                    ? 'bg-slate-50 opacity-70'
-                    : d.selfHealingStatus === 'SUSPECT'
-                      ? 'bg-amber-50/40'
-                      : 'hover:bg-[#F8FBFF]'
+                  isMuted
+                    ? 'bg-slate-50 opacity-75'
+                    : isObstacleHold
+                      ? 'bg-rose-50/40'
+                      : d.selfHealingStatus === 'SUSPECT'
+                        ? 'bg-amber-50/40'
+                        : 'hover:bg-[#F8FBFF]'
                 }
               >
                 <td className="px-3 py-2 font-sans">
@@ -499,7 +762,11 @@ const CompactDroneTable: React.FC<{
                     <span
                       className="h-3 w-1.5 rounded-full"
                       style={{
-                        backgroundColor: isEvicted ? '#94A3B8' : d.color,
+                        backgroundColor: isMuted
+                          ? '#94A3B8'
+                          : isObstacleHold
+                            ? '#E11D48'
+                            : d.color,
                       }}
                     />
                     <span
@@ -518,8 +785,12 @@ const CompactDroneTable: React.FC<{
                 </td>
                 <td className="px-2.5 py-2 font-sans">
                   <div className="flex flex-wrap items-center gap-1">
-                    <ProgressiveSelfHealingBadge drone={d} fault={fault} />
-                    {!isEvicted && (
+                    <LifecycleStatusBadge
+                      drone={d}
+                      fault={fault}
+                      rawFsmState={rawFsmState}
+                    />
+                    {!isMuted && d.hasArmed && (
                       <span
                         className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
                           d.armed === true
@@ -535,8 +806,8 @@ const CompactDroneTable: React.FC<{
                 <td className="px-2.5 py-2">
                   <span
                     className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
-                      isEvicted || !d.hasOdom
-                        ? 'border-slate-200 bg-slate-100 text-[#475569]'
+                      isMuted || !d.hasOdom || isObstacleHold
+                        ? 'border-slate-200 bg-slate-100 text-slate-500'
                         : d.locLost
                           ? 'border-rose-300 bg-rose-100 text-rose-800'
                           : 'border-emerald-200 bg-emerald-50 text-emerald-700'
@@ -549,33 +820,34 @@ const CompactDroneTable: React.FC<{
                   {d.batteryV !== null ? (
                     <div className="flex items-center gap-1.5">
                       <span className="font-bold text-[#0F172A]">
-                        {d.batteryV.toFixed(2)}V
+                        {fmtNum(d.batteryV, 2, 'V')}
                       </span>
                       <span className="text-[10px] text-[#475569]">
-                        ({d.batteryPct}% · {formatCountdown(d.flightRemainingSec)})
+                        ({fmtNum(d.batteryPct, 0, '%')} ·{' '}
+                        {formatCountdown(d.flightRemainingSec)})
                       </span>
                     </div>
                   ) : (
-                    <span className="text-[#475569]">N/A</span>
+                    <span className="text-slate-400">NA</span>
                   )}
                 </td>
-                <td className="px-2.5 py-2 text-[#0F172A]">
+                <td className={`px-2.5 py-2 ${d.position ? 'text-[#0F172A]' : 'text-slate-400'}`}>
                   {d.position
-                    ? `(${d.position.x.toFixed(2)}, ${d.position.y.toFixed(2)}, ${d.position.z.toFixed(2)})`
-                    : 'N/A'}
+                    ? `(${fmtNum(d.position.x, 2)}, ${fmtNum(d.position.y, 2)}, ${fmtNum(d.position.z, 2)})`
+                    : 'NA'}
                 </td>
-                <td className="px-2.5 py-2 text-[#475569]">
+                <td className={`px-2.5 py-2 ${d.targetPosition ? 'text-[#475569]' : 'text-slate-400'}`}>
                   {d.targetPosition
-                    ? `(${d.targetPosition.x.toFixed(2)}, ${d.targetPosition.y.toFixed(2)}, ${d.targetPosition.z.toFixed(2)})`
-                    : '—'}
+                    ? `(${fmtNum(d.targetPosition.x, 2)}, ${fmtNum(d.targetPosition.y, 2)}, ${fmtNum(d.targetPosition.z, 2)})`
+                    : 'NA'}
                 </td>
-                <td className="px-2.5 py-2 text-[#0F172A]">
-                  {d.slotAngleDeg !== null && !isEvicted
+                <td className={`px-2.5 py-2 ${d.yawDeg !== null ? 'text-[#0F172A]' : 'text-slate-400'}`}>
+                  {d.slotAngleDeg !== null && !isMuted && !isObstacleHold
                     ? `${d.slotAngleDeg.toFixed(0)}° / `
-                    : d.slotLineOffsetM !== null && !isEvicted
+                    : d.slotLineOffsetM !== null && !isMuted && !isObstacleHold
                       ? `s=${d.slotLineOffsetM >= 0 ? '+' : ''}${d.slotLineOffsetM.toFixed(2)}m / `
                       : ''}
-                  {d.yawDeg !== null ? `${d.yawDeg.toFixed(0)}°` : 'N/A'}
+                  {fmtNum(d.yawDeg, 0, '°')}
                 </td>
                 <td className="px-2.5 py-2">
                   {d.drift3dM !== null && d.driftDelta !== null ? (
@@ -585,7 +857,7 @@ const CompactDroneTable: React.FC<{
                           d.drift3dM
                         )}`}
                       >
-                        {(d.drift3dM * 100).toFixed(1)}cm
+                        {fmtNum(d.drift3dM * 100, 1, 'cm')}
                       </span>
                       <span className="text-[10px] text-[#475569]">
                         Δ({(d.driftDelta.x * 100).toFixed(0)},
@@ -594,14 +866,23 @@ const CompactDroneTable: React.FC<{
                       </span>
                     </>
                   ) : (
-                    <span className="text-[#475569]">N/A</span>
+                    <span className="text-slate-400">NA</span>
                   )}
                 </td>
-                <td className="px-2.5 py-2 text-[10px] text-[#475569]">
+                <td
+                  className={`px-2.5 py-2 text-[10px] ${
+                    d.hasCmdFeedback || isMuted ? 'text-[#475569]' : 'text-slate-400'
+                  }`}
+                >
                   {controlOut}
                 </td>
                 <td className="px-3 py-2 text-right font-sans">
-                  <GuardedKillDroneControl drone={d} fault={fault} compact />
+                  <GuardedDroneActionsControl
+                    drone={d}
+                    fault={fault}
+                    rawFsmState={rawFsmState}
+                    compact
+                  />
                 </td>
               </tr>
             );
@@ -615,6 +896,7 @@ const CompactDroneTable: React.FC<{
 export const DroneFleetSection: React.FC = () => {
   const drones = useSwarmStore((s) => s.drones);
   const fault = useSwarmStore((s) => s.swarmState?.fault ?? null);
+  const rawFsmState = useSwarmStore((s) => s.swarmState?.fsm_state ?? null);
   const activeCount = useSwarmStore((s) => s.kpis.activeDroneCount);
   const evictedCount = useSwarmStore((s) => s.kpis.evictedCount);
   const fleetViewOverride = useSwarmStore((s) => s.fleetViewOverride);
@@ -633,7 +915,7 @@ export const DroneFleetSection: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <Radio className="h-4 w-4 text-[#0284C7]" />
           <h2 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
-            Swarm Fleet Telemetry & Per-Drone Overrides ({activeCount}/
+            Swarm Fleet Telemetry & Per-Drone Controls ({activeCount}/
             {drones.length} Active)
           </h2>
           {evictedCount > 0 && (
@@ -688,11 +970,20 @@ export const DroneFleetSection: React.FC = () => {
       </div>
 
       {showTable ? (
-        <CompactDroneTable drones={drones} fault={fault} />
+        <CompactDroneTable
+          drones={drones}
+          fault={fault}
+          rawFsmState={rawFsmState}
+        />
       ) : (
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
           {drones.map((d) => (
-            <DroneTelemetryCard key={d.id} drone={d} fault={fault} />
+            <DroneTelemetryCard
+              key={d.id}
+              drone={d}
+              fault={fault}
+              rawFsmState={rawFsmState}
+            />
           ))}
         </div>
       )}

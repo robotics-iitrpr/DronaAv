@@ -275,7 +275,7 @@ interface SimDroneInternal {
   psi: number;
   lineOffset: number;
   phi: number;
-  faultMode: 'none' | 'freeze_pose' | 'drop_odom';
+  faultMode: 'none' | 'freeze_pose' | 'drop_odom' | 'tumble_kill' | 'ignore_kill';
   faultReason: string | null;
   faultStartSec: number | null;
   healthyStreakSec: number;
@@ -326,6 +326,17 @@ export class MockSwarmSimulator {
   private suspectDrone: string | null = null;
   private earlyProximityTriggered = false;
   private clearingDrone: string | null = null;
+  private landingDrone: string | null = null;
+  private landedDrones: Set<string> = new Set();
+  private confirmedGroundedDrones: Set<string> = new Set();
+  private obstacleHoldDrones: Set<string> = new Set();
+  private speedScaleCurrent = 1.0;
+  private speedScaleTarget = 1.0;
+  private speedRampStartScale = 1.0;
+  private speedRampElapsedSec = 0.6;
+  private killIssuedSec: number | null = null;
+  private floorConfirmTimerSec = 0;
+  private singleLandTouchdownSec = 0;
   private evictedRecords: EvictedDroneRecord[] = [];
   private recentEvents: SwarmRecentEvent[] = [];
   private lastCmdAck: SwarmCommandAck | null = null;
@@ -338,9 +349,15 @@ export class MockSwarmSimulator {
   private readonly flyGraceSec = 3.0;
   private readonly hoverWaitSec = 3.0;
   private readonly brakeRampSec = 0.7;
+  private readonly speedRampSec = 0.6;
   private readonly levelZDuration = 1.8;
   private readonly reconfigDuration = 2.8;
-  private readonly clearanceMinSec = 1.2;
+  private readonly clearanceMinSec = 0.8;
+  private readonly floorZThresholdM = 0.12;
+  private readonly floorVzThresholdMps = 0.08;
+  private readonly floorConfirmSec = 0.25;
+  private readonly killBallisticWaitSec = 1.5;
+  private readonly killAirborneTimeoutSec = 2.0;
 
   public faults: MockFaultState = {
     driftSpikeUntilMs: 0,
@@ -428,7 +445,7 @@ export class MockSwarmSimulator {
       this.pushEvent('STATE_CHANGE', this.suspectDrone, detail ?? `${prev} -> ${next}`);
     }
     const nextCoarse: FsmStage =
-      next === 'WAITING_ODOM'
+      next === 'WAITING_ODOM' || next === 'READY_TO_START'
         ? 'WAITING_ODOM'
         : next === 'TAKEOFF'
           ? 'TAKEOFF'
@@ -474,6 +491,17 @@ export class MockSwarmSimulator {
     this.suspectDrone = null;
     this.earlyProximityTriggered = false;
     this.clearingDrone = null;
+    this.landingDrone = null;
+    this.landedDrones.clear();
+    this.confirmedGroundedDrones.clear();
+    this.obstacleHoldDrones.clear();
+    this.speedScaleCurrent = 1.0;
+    this.speedScaleTarget = 1.0;
+    this.speedRampStartScale = 1.0;
+    this.speedRampElapsedSec = this.speedRampSec;
+    this.killIssuedSec = null;
+    this.floorConfirmTimerSec = 0;
+    this.singleLandTouchdownSec = 0;
     this.estopActive = false;
     this.evictedRecords = [];
     this.recentEvents = [];
@@ -502,10 +530,27 @@ export class MockSwarmSimulator {
   }
 
   private activeDronesList(): SimDroneInternal[] {
-    return this.drones.filter((d) => d.status !== 'EVICTED');
+    return this.drones.filter(
+      (d) =>
+        d.status !== 'EVICTED' &&
+        d.status !== 'LANDED' &&
+        d.status !== 'OBSTACLE_HOLD'
+    );
   }
 
   private rebuildFleet(airborneReady: boolean): void {
+    this.landingDrone = null;
+    this.landedDrones.clear();
+    this.confirmedGroundedDrones.clear();
+    this.obstacleHoldDrones.clear();
+    this.clearingDrone = null;
+    this.killIssuedSec = null;
+    this.floorConfirmTimerSec = 0;
+    this.singleLandTouchdownSec = 0;
+    this.speedScaleCurrent = 1.0;
+    this.speedScaleTarget = 1.0;
+    this.speedRampStartScale = 1.0;
+    this.speedRampElapsedSec = this.speedRampSec;
     const n = this.config.drones.length;
     const spacing = computeLineSpacingSim(
       this.params.lineSpacing,
@@ -673,30 +718,42 @@ export class MockSwarmSimulator {
   }
 
   private evictDroneNow(drone: SimDroneInternal, reason: string): void {
-    if (drone.status === 'EVICTED') return;
-    drone.status = 'EVICTED';
-    drone.armed = false;
+    if (
+      drone.status === 'EVICTED' ||
+      drone.status === 'OBSTACLE_HOLD' ||
+      drone.status === 'LANDED'
+    ) {
+      return;
+    }
+    const isIgnoredKill = drone.faultMode === 'ignore_kill';
+    if (!isIgnoredKill) {
+      drone.status = 'EVICTED';
+      drone.armed = false;
+      this.evictedRecords.push({
+        drone_id: drone.namespace,
+        reason,
+        evicted_at: Number((1795810000 + this.simClockSec).toFixed(3)),
+      });
+    }
     drone.faultStartSec = null;
-    this.evictedRecords.push({
-      drone_id: drone.namespace,
-      reason,
-      evicted_at: Number((1795810000 + this.simClockSec).toFixed(3)),
-    });
     this.clearingDrone = drone.namespace;
+    this.killIssuedSec = this.simClockSec;
+    this.floorConfirmTimerSec = 0;
     this.suspectDrone = null;
     this.earlyProximityTriggered = false;
     const remaining = this.activeDronesList().length;
     this.pushEvent(
       'DRONE_KILLED',
       drone.namespace,
-      `Evicted ${drone.namespace} (${reason}); ${remaining} active remaining`
+      `Killing ${drone.namespace} (${reason}); verifying floor clearance`
     );
-    if (remaining === 0) {
+    if (remaining === 0 && !isIgnoredKill) {
+      this.confirmedGroundedDrones.add(drone.namespace);
       this.setShState('COMPLETED', 'Evicted final drone -> COMPLETED');
     } else {
       this.setShState(
         'KILL_AND_CLEAR',
-        `${this.shState} -> KILL_AND_CLEAR (evicted ${drone.namespace})`
+        `${this.shState} -> KILL_AND_CLEAR (verifying ${drone.namespace})`
       );
     }
     this.emitSwarmStateJson();
@@ -707,8 +764,177 @@ export class MockSwarmSimulator {
     action: string;
     drone_id?: string;
     reason?: string;
+    scale?: number;
+    speed_scale?: number;
   }): { ok: boolean; detail: string } {
     const action = payload.action.toUpperCase();
+    const nowTs = Number((1795810000 + this.simClockSec).toFixed(3));
+
+    if (action === 'START_SWARM') {
+      const missing = this.activeDronesList()
+        .filter((d) => d.faultMode === 'drop_odom')
+        .map((d) => d.namespace);
+      if (missing.length > 0) {
+        const msg = `Blocked: missing odometry from [${missing.join(', ')}]`;
+        this.lastCmdAck = { cmd_id: payload.cmd_id, action, ok: false, message: msg, timestamp: nowTs };
+        this.emitSwarmStateJson();
+        return { ok: false, detail: msg };
+      }
+      if (this.shState === 'GLOBAL_FAILSAFE' || this.shState === 'COMPLETED') {
+        const msg = `Swarm halted in ${this.shState}`;
+        this.lastCmdAck = { cmd_id: payload.cmd_id, action, ok: false, message: msg, timestamp: nowTs };
+        this.emitSwarmStateJson();
+        return { ok: false, detail: msg };
+      }
+      if (this.shState !== 'WAITING_ODOM' && this.shState !== 'READY_TO_START') {
+        const msg = `Swarm already active in ${this.shState}`;
+        this.lastCmdAck = { cmd_id: payload.cmd_id, action, ok: false, message: msg, timestamp: nowTs };
+        this.emitSwarmStateJson();
+        return { ok: false, detail: msg };
+      }
+      this.drones.forEach((d) => {
+        if (d.status !== 'EVICTED' && d.status !== 'LANDED') d.armed = true;
+      });
+      this.frozen = false;
+      this.estopActive = false;
+      this.lastCmdAck = {
+        cmd_id: payload.cmd_id,
+        action,
+        ok: true,
+        message: 'Entering TAKEOFF',
+        timestamp: nowTs,
+      };
+      this.pushEvent('START_SWARM', null, 'Operator START_SWARM -> TAKEOFF');
+      this.setShState('TAKEOFF', 'READY_TO_START -> TAKEOFF');
+      this.emitSwarmStateJson();
+      return { ok: true, detail: 'Entering TAKEOFF' };
+    }
+
+    if (action === 'SET_SPEED') {
+      const rawScale =
+        typeof payload.scale === 'number'
+          ? payload.scale
+          : typeof payload.speed_scale === 'number'
+            ? payload.speed_scale
+            : 1.0;
+      const clamped = Math.max(0.25, Math.min(1.5, rawScale));
+      this.speedRampStartScale = this.speedScaleCurrent;
+      this.speedScaleTarget = clamped;
+      this.speedRampElapsedSec = 0;
+      const msg = `Wave speed -> ${clamped.toFixed(2)}x (0.60s smooth ramp)`;
+      this.lastCmdAck = { cmd_id: payload.cmd_id, action, ok: true, message: msg, timestamp: nowTs };
+      this.pushEvent('SET_SPEED', null, msg);
+      this.emitSwarmStateJson();
+      return { ok: true, detail: msg };
+    }
+
+    if (action === 'LAND_DRONE') {
+      if (
+        this.shState === 'SINGLE_LAND_HOLD' ||
+        this.shState === 'LAND' ||
+        this.shState === 'GLOBAL_FAILSAFE' ||
+        this.shState === 'COMPLETED' ||
+        this.shState === 'WAITING_ODOM' ||
+        this.shState === 'READY_TO_START' ||
+        this.shState === 'OBSTACLE_HOLD'
+      ) {
+        const msg = `Cannot LAND_DRONE while FSM is in ${this.shState}`;
+        this.lastCmdAck = { cmd_id: payload.cmd_id, action, ok: false, message: msg, timestamp: nowTs };
+        this.emitSwarmStateJson();
+        return { ok: false, detail: msg };
+      }
+      const target = this.drones.find(
+        (d) =>
+          d.namespace === payload.drone_id &&
+          d.status !== 'EVICTED' &&
+          d.status !== 'LANDED' &&
+          d.status !== 'OBSTACLE_HOLD'
+      );
+      if (!target) {
+        const msg = `Drone ${payload.drone_id ?? ''} is not active`;
+        this.lastCmdAck = { cmd_id: payload.cmd_id, action, ok: false, message: msg, timestamp: nowTs };
+        this.emitSwarmStateJson();
+        return { ok: false, detail: msg };
+      }
+      this.landingDrone = target.namespace;
+      this.singleLandTouchdownSec = 0;
+      target.status = 'LANDING';
+      target.faultMode = 'none';
+      target.faultReason = null;
+      target.faultStartSec = null;
+      this.suspectDrone = null;
+      this.earlyProximityTriggered = false;
+      target.cmdPos = { x: target.pos.x, y: target.pos.y, z: target.pos.z };
+      target.landStartZ = target.pos.z;
+      target.landStartVz = Math.min(0, target.vel.z);
+      target.landDuration = computeSafeLandDurationSim(target.pos.z, 0.04);
+      this.drones.forEach((d) => {
+        if (d.namespace !== target.namespace && d.status !== 'EVICTED' && d.status !== 'LANDED') {
+          d.cmdPos = { x: d.pos.x, y: d.pos.y, z: d.pos.z };
+          d.cmdVel = { x: 0, y: 0, z: 0 };
+        }
+      });
+      const msg = `Soft-landing ${target.namespace}; survivors holding stationary hover`;
+      this.lastCmdAck = { cmd_id: payload.cmd_id, action, ok: true, message: msg, timestamp: nowTs };
+      this.pushEvent('LAND_DRONE', target.namespace, msg);
+      this.setShState('SINGLE_LAND_HOLD', `${this.shState} -> SINGLE_LAND_HOLD (${target.namespace})`);
+      this.emitSwarmStateJson();
+      return { ok: true, detail: msg };
+    }
+
+    if (action === 'CONFIRM_FLOOR_CLEAR') {
+      const targetNsList = payload.drone_id
+        ? [payload.drone_id]
+        : Array.from(this.obstacleHoldDrones);
+      const cleared: string[] = [];
+      for (const ns of targetNsList) {
+        if (this.obstacleHoldDrones.has(ns) || ns === this.clearingDrone) {
+          this.obstacleHoldDrones.delete(ns);
+          this.confirmedGroundedDrones.add(ns);
+          const obj = this.drones.find((d) => d.namespace === ns);
+          if (obj) {
+            obj.status = 'EVICTED';
+            obj.armed = false;
+            obj.faultMode = 'none';
+            obj.pos.z = 0.04;
+            obj.vel = { x: 0, y: 0, z: 0 };
+          }
+          if (!this.evictedRecords.some((r) => r.drone_id === ns)) {
+            this.evictedRecords.push({
+              drone_id: ns,
+              reason: 'operator_confirmed_clear',
+              evicted_at: nowTs,
+            });
+          }
+          cleared.push(ns);
+        }
+      }
+      const msg =
+        cleared.length > 0
+          ? `Operator confirmed floor clear for ${cleared.join(', ')}`
+          : 'No obstacle-hold drones awaiting clearance';
+      this.lastCmdAck = { cmd_id: payload.cmd_id, action, ok: true, message: msg, timestamp: nowTs };
+      this.pushEvent('CONFIRM_FLOOR_CLEAR', cleared[0] ?? null, msg);
+      if (this.obstacleHoldDrones.size === 0 && (this.shState === 'OBSTACLE_HOLD' || this.shState === 'KILL_AND_CLEAR')) {
+        this.clearingDrone = null;
+        const active = this.activeDronesList();
+        if (active.length === 0) {
+          this.setShState('COMPLETED', 'CONFIRM_FLOOR_CLEAR -> COMPLETED');
+        } else {
+          active.forEach((d) => {
+            d.levelZStart = d.cmdPos.z;
+          });
+          this.waveAmpGain = 0;
+          this.orbitGain = 0;
+          this.waveVelGain = 0;
+          this.reconfigProgress = 0;
+          this.setShState('LEVEL_Z', 'OBSTACLE_HOLD -> LEVEL_Z');
+        }
+      }
+      this.emitSwarmStateJson();
+      return { ok: true, detail: msg };
+    }
+
     if (action === 'KILL_DRONE') {
       const target = this.drones.find((d) => d.namespace === payload.drone_id);
       if (!target) {
@@ -723,6 +949,7 @@ export class MockSwarmSimulator {
         action,
         ok: true,
         message: `Evicting ${target.namespace} (${reason})`,
+        timestamp: nowTs,
       };
       this.evictDroneNow(target, reason);
       return { ok: true, detail: `Evicting ${target.namespace} (${reason})` };
@@ -733,6 +960,8 @@ export class MockSwarmSimulator {
       for (const d of this.drones) {
         if (
           d.status !== 'EVICTED' &&
+          d.status !== 'LANDED' &&
+          d.status !== 'OBSTACLE_HOLD' &&
           (!payload.drone_id || d.namespace === payload.drone_id)
         ) {
           if (d.status === 'SUSPECT' || d.faultMode !== 'none') {
@@ -768,6 +997,7 @@ export class MockSwarmSimulator {
         action,
         ok: true,
         message: msg,
+        timestamp: nowTs,
       };
       this.pushEvent('FAULT_CANCELLED', payload.drone_id ?? null, msg);
       this.emitSwarmStateJson();
@@ -781,6 +1011,34 @@ export class MockSwarmSimulator {
       return this.executeMockCommand('estop');
     }
     return { ok: false, detail: `Unsupported command ${action}` };
+  }
+
+  public injectMockTumbleKill(): string {
+    const active = this.activeDronesList();
+    if (active.length === 0) return 'No active drones remaining.';
+    const pick = active.length >= 2 ? active[1] : active[0];
+    pick.faultMode = 'tumble_kill';
+    this.dispatchSwarmCommand({
+      cmd_id: `mock_tumble_${Date.now()}`,
+      action: 'KILL_DRONE',
+      drone_id: pick.namespace,
+      reason: 'tumble_kill_branch_b',
+    });
+    return `Triggered Branch B (tumble_kill) on ${pick.namespace} -> drop + odom vanish -> 1.5s ballistic wait -> N-1`;
+  }
+
+  public injectMockIgnoreKill(): string {
+    const active = this.activeDronesList();
+    if (active.length === 0) return 'No active drones remaining.';
+    const pick = active.length >= 2 ? active[1] : active[0];
+    pick.faultMode = 'ignore_kill';
+    this.dispatchSwarmCommand({
+      cmd_id: `mock_ignore_${Date.now()}`,
+      action: 'KILL_DRONE',
+      drone_id: pick.namespace,
+      reason: 'ignore_kill_branch_c',
+    });
+    return `Triggered Branch C (ignore_kill) on ${pick.namespace} -> hovers after 2.0s -> OBSTACLE_HOLD`;
   }
 
   public freezeNextActiveDrone(): string {
@@ -1093,9 +1351,13 @@ export class MockSwarmSimulator {
     const dronesDict: Record<string, SwarmDroneReportItem> = {};
     for (const d of this.drones) {
       const ageMs = Math.round(Math.max(0, this.simClockSec - d.lastOdomSec) * 1000);
-      if (d.status === 'EVICTED') {
+      if (
+        d.status === 'EVICTED' ||
+        d.status === 'LANDED' ||
+        d.status === 'OBSTACLE_HOLD'
+      ) {
         dronesDict[d.namespace] = {
-          status: 'EVICTED',
+          status: d.status,
           slot_angle_deg: null,
           slot_line_offset_m: null,
           wave_phase_deg: null,
@@ -1123,6 +1385,12 @@ export class MockSwarmSimulator {
       }
     }
 
+    const missingOdom = this.drones
+      .filter((d) => d.faultMode === 'drop_odom' && d.status !== 'EVICTED')
+      .map((d) => d.namespace);
+    const effTWave = this.params.tWave / Math.max(0.25, this.speedScaleCurrent);
+    const effTRot = this.params.tRot / Math.max(0.25, this.speedScaleCurrent);
+
     return {
       timestamp: Number((1795810000 + this.simClockSec).toFixed(3)),
       fsm_state: this.shState,
@@ -1130,6 +1398,15 @@ export class MockSwarmSimulator {
       task_mode: this.mode,
       hover_frozen: this.frozen,
       enable_self_healing: true,
+      wait_for_start_cmd: true,
+      missing_odom_drones: missingOdom,
+      landing_drone: this.landingDrone,
+      landed_drones: Array.from(this.landedDrones),
+      confirmed_grounded_drones: Array.from(this.confirmedGroundedDrones),
+      obstacle_hold_drones: Array.from(this.obstacleHoldDrones),
+      proximity_mode: this.mode === 'circle_wave' ? '2d_xy' : '3d_euclidean',
+      d_safe_active_m: Number(Math.max(0.35, this.params.dSafe).toFixed(3)),
+      floor_z_threshold_m: this.floorZThresholdM,
       active_drones: active.map((d) => d.namespace),
       evicted_drones: [...this.evictedRecords],
       formation: {
@@ -1160,6 +1437,10 @@ export class MockSwarmSimulator {
         wave_envelope: Number(this.waveAmpGain.toFixed(4)),
         orbit_envelope: Number(this.orbitGain.toFixed(4)),
         reconfig_progress: Number(this.reconfigProgress.toFixed(4)),
+        speed_scale_current: Number(this.speedScaleCurrent.toFixed(4)),
+        speed_scale_target: Number(this.speedScaleTarget.toFixed(4)),
+        effective_t_wave: Number(effTWave.toFixed(3)),
+        effective_t_rot: Number(effTRot.toFixed(3)),
       },
       fault: {
         suspect_drone: this.suspectDrone,
@@ -1193,23 +1474,46 @@ export class MockSwarmSimulator {
     const stageElapsed = this.simClockSec - this.stageStartSec;
 
     const omegaW =
-      this.params.tWave > 0.1 ? (2 * Math.PI) / this.params.tWave : 1.0;
+      (this.params.tWave > 0.1 ? (2 * Math.PI) / this.params.tWave : 1.0) *
+      this.speedScaleCurrent;
     const omegaR =
-      this.params.tRot > 0.1 ? (2 * Math.PI) / this.params.tRot : 0.52;
+      (this.params.tRot > 0.1 ? (2 * Math.PI) / this.params.tRot : 0.52) *
+      this.speedScaleCurrent;
+
+    if (this.speedRampElapsedSec < this.speedRampSec) {
+      this.speedRampElapsedSec = Math.min(
+        this.speedRampSec,
+        this.speedRampElapsedSec + dt
+      );
+      const { s } = quinticProfile(
+        this.speedRampElapsedSec / this.speedRampSec,
+        this.speedRampSec
+      );
+      this.speedScaleCurrent =
+        this.speedRampStartScale +
+        (this.speedScaleTarget - this.speedRampStartScale) * s;
+    } else {
+      this.speedScaleCurrent = this.speedScaleTarget;
+    }
 
     const active = this.activeDronesList();
     const activeWaveState: SelfHealingFsmState =
       this.mode === 'line_wave' ? 'LINE_WAVE' : 'CIRCULAR_WAVE';
 
     // 1. Evaluate per-drone fault detection identically across BOTH Line Wave and Circular Wave
-    // (exempting WAITING_ODOM, LAND, COMPLETED, and GLOBAL_FAILSAFE so safe landing never false-trips)
+    // (exempting WAITING_ODOM, READY_TO_START, SINGLE_LAND_HOLD, OBSTACLE_HOLD, LAND, COMPLETED, GLOBAL_FAILSAFE)
     if (
       this.shState !== 'WAITING_ODOM' &&
+      this.shState !== 'READY_TO_START' &&
+      this.shState !== 'SINGLE_LAND_HOLD' &&
+      this.shState !== 'OBSTACLE_HOLD' &&
+      this.shState !== 'KILL_AND_CLEAR' &&
       this.shState !== 'LAND' &&
       this.shState !== 'COMPLETED' &&
       this.shState !== 'GLOBAL_FAILSAFE'
     ) {
       for (const d of active) {
+        if (d.namespace === this.landingDrone) continue;
         const odomLost =
           d.faultMode === 'drop_odom' &&
           this.simClockSec - d.lastOdomSec > 0.25;
@@ -1250,8 +1554,19 @@ export class MockSwarmSimulator {
     const suspects = active.filter((d) => d.status === 'SUSPECT');
 
     // 2. Step deterministic unified self-healing FSM
-    if (this.shState === 'WAITING_ODOM' && stageElapsed >= 0.4) {
-      this.setShState('TAKEOFF', 'WAITING_ODOM -> TAKEOFF');
+    if (this.shState === 'WAITING_ODOM') {
+      active.forEach((d) => {
+        d.cmdPos = { x: d.pos.x, y: d.pos.y, z: 0.05 };
+        d.cmdVel = { x: 0, y: 0, z: 0 };
+      });
+      if (stageElapsed >= 0.4) {
+        this.setShState('READY_TO_START', 'WAITING_ODOM -> READY_TO_START');
+      }
+    } else if (this.shState === 'READY_TO_START') {
+      active.forEach((d) => {
+        d.cmdPos = { x: d.pos.x, y: d.pos.y, z: 0.05 };
+        d.cmdVel = { x: 0, y: 0, z: 0 };
+      });
     } else if (this.shState === 'TAKEOFF') {
       const { s, dsDt } = quinticProfile(stageElapsed / 2.4, 2.4);
       active.forEach((d) => {
@@ -1369,16 +1684,24 @@ export class MockSwarmSimulator {
             sus.faultStartSec !== null
               ? this.simClockSec - sus.faultStartSec
               : stageElapsed;
-          const proximityRisk = active.some(
-            (other) =>
-              other.namespace !== sus.namespace &&
+          const proximityRisk = active.some((other) => {
+            if (other.namespace === sus.namespace) return false;
+            if (this.confirmedGroundedDrones.has(other.namespace)) return false;
+            if (this.mode === 'circle_wave') {
+              return (
+                Math.hypot(other.pos.x - sus.pos.x, other.pos.y - sus.pos.y) <
+                0.45
+              );
+            }
+            return (
               sus.pos.z >= 0.35 &&
               Math.hypot(
                 other.pos.x - sus.pos.x,
                 other.pos.y - sus.pos.y,
                 other.pos.z - sus.pos.z
               ) < 0.45
-          );
+            );
+          });
           if (proximityRisk) {
             this.earlyProximityTriggered = true;
             this.brakeAlphaStart = this.waveAmpGain;
@@ -1526,19 +1849,181 @@ export class MockSwarmSimulator {
       const clearedObj = this.drones.find(
         (d) => d.namespace === this.clearingDrone
       );
-      const floorClear =
-        !clearedObj ||
-        clearedObj.faultMode === 'drop_odom' ||
-        clearedObj.pos.z < 0.25;
-      if (stageElapsed >= this.clearanceMinSec && floorClear) {
-        active.forEach((d) => {
-          d.levelZStart = d.cmdPos.z;
+      const killElapsed =
+        this.killIssuedSec !== null
+          ? Math.max(0, this.simClockSec - this.killIssuedSec)
+          : stageElapsed;
+
+      if (!clearedObj) {
+        if (stageElapsed >= this.clearanceMinSec) {
+          active.forEach((d) => {
+            d.levelZStart = d.cmdPos.z;
+          });
+          this.waveAmpGain = 0;
+          this.orbitGain = 0;
+          this.waveVelGain = 0;
+          this.reconfigProgress = 0;
+          this.setShState('LEVEL_Z', 'KILL_AND_CLEAR -> LEVEL_Z');
+        }
+      } else if (clearedObj.faultMode === 'ignore_kill') {
+        if (
+          clearedObj.pos.z <= this.floorZThresholdM &&
+          Math.abs(clearedObj.vel.z) <= this.floorVzThresholdMps
+        ) {
+          this.floorConfirmTimerSec += dt;
+        } else {
+          this.floorConfirmTimerSec = 0;
+        }
+        if (this.floorConfirmTimerSec >= this.floorConfirmSec) {
+          this.confirmedGroundedDrones.add(clearedObj.namespace);
+          clearedObj.status = 'EVICTED';
+          clearedObj.armed = false;
+          this.pushEvent(
+            'KILL_BRANCH_A',
+            clearedObj.namespace,
+            `Branch A confirmed floor clearance for ${clearedObj.namespace}`
+          );
+          active.forEach((d) => {
+            d.levelZStart = d.cmdPos.z;
+          });
+          this.waveAmpGain = 0;
+          this.orbitGain = 0;
+          this.waveVelGain = 0;
+          this.reconfigProgress = 0;
+          this.setShState('LEVEL_Z', 'KILL_AND_CLEAR (Branch A) -> LEVEL_Z');
+        } else if (killElapsed >= this.killAirborneTimeoutSec) {
+          clearedObj.status = 'OBSTACLE_HOLD';
+          this.obstacleHoldDrones.add(clearedObj.namespace);
+          this.pushEvent(
+            'OBSTACLE_HOLD',
+            clearedObj.namespace,
+            `Branch C: ${clearedObj.namespace} ignored KILL (> ${this.floorZThresholdM.toFixed(2)}m) — 2D XY pillar active`
+          );
+          this.setShState(
+            'OBSTACLE_HOLD',
+            `KILL_AND_CLEAR (Branch C) -> OBSTACLE_HOLD (${clearedObj.namespace})`
+          );
+        }
+      } else if (
+        clearedObj.faultMode === 'tumble_kill' ||
+        clearedObj.faultMode === 'drop_odom'
+      ) {
+        if (killElapsed >= this.killBallisticWaitSec) {
+          this.confirmedGroundedDrones.add(clearedObj.namespace);
+          this.pushEvent(
+            'KILL_BRANCH_B',
+            clearedObj.namespace,
+            `Branch B ballistic impact wait (${this.killBallisticWaitSec.toFixed(2)}s) complete for ${clearedObj.namespace}`
+          );
+          active.forEach((d) => {
+            d.levelZStart = d.cmdPos.z;
+          });
+          this.waveAmpGain = 0;
+          this.orbitGain = 0;
+          this.waveVelGain = 0;
+          this.reconfigProgress = 0;
+          this.setShState('LEVEL_Z', 'KILL_AND_CLEAR (Branch B) -> LEVEL_Z');
+        }
+      } else {
+        if (
+          clearedObj.pos.z <= this.floorZThresholdM &&
+          Math.abs(clearedObj.vel.z) <= this.floorVzThresholdMps
+        ) {
+          this.floorConfirmTimerSec += dt;
+        } else {
+          this.floorConfirmTimerSec = 0;
+        }
+        if (
+          stageElapsed >= this.clearanceMinSec &&
+          this.floorConfirmTimerSec >= this.floorConfirmSec
+        ) {
+          this.confirmedGroundedDrones.add(clearedObj.namespace);
+          this.pushEvent(
+            'KILL_BRANCH_A',
+            clearedObj.namespace,
+            `Branch A confirmed floor touchdown (z<=${this.floorZThresholdM.toFixed(2)}m) for ${clearedObj.namespace}`
+          );
+          active.forEach((d) => {
+            d.levelZStart = d.cmdPos.z;
+          });
+          this.waveAmpGain = 0;
+          this.orbitGain = 0;
+          this.waveVelGain = 0;
+          this.reconfigProgress = 0;
+          this.setShState('LEVEL_Z', 'KILL_AND_CLEAR (Branch A) -> LEVEL_Z');
+        }
+      }
+    } else if (this.shState === 'OBSTACLE_HOLD') {
+      active.forEach((d) => {
+        d.cmdVel = { x: 0, y: 0, z: 0 };
+      });
+    } else if (this.shState === 'SINGLE_LAND_HOLD') {
+      const target = this.drones.find(
+        (d) => d.namespace === this.landingDrone
+      );
+      if (!target) {
+        this.landingDrone = null;
+        this.setShState('LEVEL_Z', 'SINGLE_LAND_HOLD -> LEVEL_Z');
+      } else {
+        const survivors = active.filter((d) => d.namespace !== target.namespace);
+        survivors.forEach((d) => {
+          d.cmdVel = { x: 0, y: 0, z: 0 };
         });
-        this.waveAmpGain = 0;
-        this.orbitGain = 0;
-        this.waveVelGain = 0;
-        this.reconfigProgress = 0;
-        this.setShState('LEVEL_Z', 'KILL_AND_CLEAR -> LEVEL_Z');
+        const { z, vz } = evalSafeLandZVzSim(
+          target.landStartZ,
+          target.landStartVz,
+          0.04,
+          stageElapsed,
+          target.landDuration
+        );
+        target.cmdPos = {
+          x: target.cmdPos.x,
+          y: target.cmdPos.y,
+          z,
+        };
+        target.cmdVel = { x: 0, y: 0, z: vz };
+
+        if (
+          target.pos.z <= this.floorZThresholdM &&
+          Math.abs(target.vel.z) <= this.floorVzThresholdMps
+        ) {
+          this.singleLandTouchdownSec += dt;
+        } else {
+          this.singleLandTouchdownSec = 0;
+        }
+
+        if (
+          this.singleLandTouchdownSec >= this.floorConfirmSec ||
+          stageElapsed >= target.landDuration + 0.35
+        ) {
+          target.status = 'LANDED';
+          target.armed = false;
+          target.pos.z = 0.04;
+          target.vel = { x: 0, y: 0, z: 0 };
+          this.landedDrones.add(target.namespace);
+          this.confirmedGroundedDrones.add(target.namespace);
+          this.landingDrone = null;
+          this.pushEvent(
+            'DRONE_LANDED',
+            target.namespace,
+            `${target.namespace} landed safely on floor pad; reconfiguring survivors`
+          );
+          if (survivors.length === 0) {
+            this.setShState('COMPLETED', 'SINGLE_LAND_HOLD -> COMPLETED');
+          } else {
+            survivors.forEach((d) => {
+              d.levelZStart = d.cmdPos.z;
+            });
+            this.waveAmpGain = 0;
+            this.orbitGain = 0;
+            this.waveVelGain = 0;
+            this.reconfigProgress = 0;
+            this.setShState(
+              'LEVEL_Z',
+              `SINGLE_LAND_HOLD (${target.namespace} LANDED) -> LEVEL_Z`
+            );
+          }
+        }
       }
     } else if (this.shState === 'LEVEL_Z') {
       const { s, dsDt } = quinticProfile(
@@ -1690,8 +2175,11 @@ export class MockSwarmSimulator {
       if (stageElapsed >= maxDur) {
         active.forEach((d) => {
           d.armed = false;
+          d.status = 'LANDED';
           d.pos.z = 0.04;
           d.vel = { x: 0, y: 0, z: 0 };
+          this.landedDrones.add(d.namespace);
+          this.confirmedGroundedDrones.add(d.namespace);
         });
         this.setShState('COMPLETED', 'LAND -> COMPLETED');
       }
@@ -1722,7 +2210,32 @@ export class MockSwarmSimulator {
       const sim = this.drones[i];
       if (!slot || !sim) continue;
 
-      if (sim.status === 'EVICTED') {
+      if (sim.faultMode === 'tumble_kill') {
+        if (sim.pos.z > 0.9) {
+          const prevZ = sim.pos.z;
+          sim.pos.z = Math.max(0.88, prevZ - 1.2 * dt);
+          sim.vel = { x: 0, y: 0, z: -1.2 };
+        } else {
+          sim.faultMode = 'drop_odom';
+          sim.vel = { x: 0, y: 0, z: -1.2 };
+          sim.pos.z = Math.max(0.04, sim.pos.z - 1.5 * dt);
+        }
+      } else if (
+        sim.status === 'OBSTACLE_HOLD' ||
+        (sim.faultMode === 'ignore_kill' && this.clearingDrone === sim.namespace)
+      ) {
+        // Unverified airborne obstacle ignores kill and stays hovering with gentle noise
+        const seed = now * 0.002 + i;
+        sim.pos = {
+          x: sim.pos.x + 0.0002 * Math.sin(seed),
+          y: sim.pos.y + 0.0002 * Math.cos(seed),
+          z: Math.max(1.25, sim.pos.z),
+        };
+        sim.vel = { x: 0, y: 0, z: 0 };
+      } else if (sim.status === 'LANDED') {
+        sim.pos.z = 0.04;
+        sim.vel = { x: 0, y: 0, z: 0 };
+      } else if (sim.status === 'EVICTED') {
         const prevZ = sim.pos.z;
         sim.pos.z = Math.max(0.04, prevZ - 1.5 * dt);
         sim.vel = { x: 0, y: 0, z: (sim.pos.z - prevZ) / dt };
@@ -1795,8 +2308,15 @@ export class MockSwarmSimulator {
       const targetQuat = yawDegToQuat(sim.yawDeg);
       const actualQuat = yawDegToQuat(sim.yawDeg);
 
-      // Publish target pose & cmd_vel ONLY when not in latched Remote E-Stop and not evicted (mirroring ROS node!)
-      if (!this.estopActive && sim.status !== 'EVICTED') {
+      // Publish target pose & cmd_vel ONLY when not in E-Stop, Waiting/Ready, or dead/landed/obstacle state
+      if (
+        !this.estopActive &&
+        this.shState !== 'WAITING_ODOM' &&
+        this.shState !== 'READY_TO_START' &&
+        sim.status !== 'EVICTED' &&
+        sim.status !== 'LANDED' &&
+        sim.status !== 'OBSTACLE_HOLD'
+      ) {
         this.onMessage({
           op: 'message',
           topic: resolveTopicTemplate(

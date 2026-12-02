@@ -19,6 +19,8 @@ export const VizStage: React.FC = () => {
   const activeMode = useSwarmStore((s) => s.activeMode);
   const linePlane = useSwarmStore((s) => s.linePlane);
   const overlays = useSwarmStore((s) => s.overlays);
+  const sourceMode = useSwarmStore((s) => s.sourceMode);
+  const receivedAnyOdomCount = useSwarmStore((s) => s.kpis.receivedAnyOdomCount);
 
   const setVizTab = useSwarmStore((s) => s.setVizTab);
   const setLinePlane = useSwarmStore((s) => s.setLinePlane);
@@ -124,13 +126,20 @@ export const VizStage: React.FC = () => {
       </div>
 
       {/* Strictly renders ONLY the active tab & ONLY the active swarm mode */}
-      {vizTab === '3d' ? (
-        <Arena3D />
-      ) : activeMode === 'line_wave' ? (
-        <Line2DView />
-      ) : (
-        <Circle2DView />
-      )}
+      <div className="relative">
+        {vizTab === '3d' ? (
+          <Arena3D />
+        ) : activeMode === 'line_wave' ? (
+          <Line2DView />
+        ) : (
+          <Circle2DView />
+        )}
+        {sourceMode === 'live' && receivedAnyOdomCount === 0 && (
+          <div className="pointer-events-none absolute top-3 right-3 z-10 rounded-lg border border-[#CBDCEB] bg-white/95 px-2.5 py-1 font-mono text-[10px] font-bold text-[#475569] shadow-sm backdrop-blur-xs">
+            Live ROS WS — Awaiting Drone Telemetry (NA)
+          </div>
+        )}
+      </div>
     </div>
   );
 };

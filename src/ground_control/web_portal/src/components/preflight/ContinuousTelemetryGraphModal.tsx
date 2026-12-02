@@ -12,6 +12,7 @@ import { VALIDATOR_THRESHOLDS } from '../../config/validatorConfig';
 import { downloadContinuousWindowCsv } from '../../services/flightRecorder';
 import { useSwarmStore } from '../../store/swarmStore';
 import { telemetryBuffer } from '../../store/telemetryBuffer';
+import { fmtNum } from '../../utils/format';
 import type { ContinuousTelemetrySample } from '../../types/swarm';
 
 type GraphTabId = 'attitude' | 'position' | 'drift_sep' | 'power_vision' | 'speed_rc';
@@ -304,15 +305,16 @@ const StudioTimeSeriesCanvas: React.FC<ChartPlotProps> = ({
   };
 
   const tooltipValues =
-    hoverIdx !== null && hoverIdx >= 0 && hoverIdx < tValues.length
-      ? series
-          .map((s) => ({
-            id: s.id,
-            label: s.label,
-            color: s.color,
-            val: s.values[hoverIdx],
-          }))
-          .filter((x) => x.val !== null && Number.isFinite(x.val))
+    hoverIdx !== null &&
+    hoverIdx >= 0 &&
+    hoverIdx < tValues.length &&
+    hasAnyNumeric
+      ? series.map((s) => ({
+          id: s.id,
+          label: s.label,
+          color: s.color,
+          val: s.values[hoverIdx],
+        }))
       : [];
 
   return (
@@ -357,7 +359,7 @@ const StudioTimeSeriesCanvas: React.FC<ChartPlotProps> = ({
             <span className="rounded-lg border border-[#D6E6F7] bg-white/95 px-3 py-1.5 font-mono text-xs font-bold text-[#475569] shadow-2xs">
               {tValues.length === 0
                 ? 'Awaiting continuous telemetry...'
-                : (emptyNote ?? 'N/A — Sensor stream inactive in current profile')}
+                : (emptyNote ?? 'NA — Sensor stream inactive in current profile')}
             </span>
           </div>
         )}
@@ -397,7 +399,7 @@ const StudioTimeSeriesCanvas: React.FC<ChartPlotProps> = ({
                       {item.label}
                     </span>
                     <span className="font-bold text-[#0F172A]">
-                      {item.val !== null ? item.val.toFixed(2) : 'N/A'} {unit}
+                      {fmtNum(item.val, 2, ` ${unit}`)}
                     </span>
                   </div>
                 ))}
@@ -633,7 +635,7 @@ export const ContinuousTelemetryGraphModal: React.FC = () => {
                 heightPx={360}
                 hoverIdx={hoverIdx}
                 onHoverIdx={setHoverIdx}
-                emptyNote="N/A — Awaiting Roll/Pitch IMU attitude from FC or Odometry"
+                emptyNote="NA — Awaiting Roll/Pitch IMU attitude from FC or Odometry"
                 guides={[
                   {
                     y: VALIDATOR_THRESHOLDS.imuTiltNominalDeg,
@@ -717,7 +719,7 @@ export const ContinuousTelemetryGraphModal: React.FC = () => {
                 heightPx={360}
                 hoverIdx={hoverIdx}
                 onHoverIdx={setHoverIdx}
-                emptyNote="N/A — Awaiting odometry / target pose stream"
+                emptyNote="NA — Awaiting odometry / target pose stream"
                 guides={
                   posAxis === 'Z'
                     ? [
@@ -792,7 +794,7 @@ export const ContinuousTelemetryGraphModal: React.FC = () => {
                 hoverIdx={hoverIdx}
                 onHoverIdx={setHoverIdx}
                 suggestedRange={[0, SAFETY_THRESHOLDS.driftWarnMaxM * 100 + 4]}
-                emptyNote="N/A — Awaiting odometry + target pose for drift calculation"
+                emptyNote="NA — Awaiting odometry + target pose for drift calculation"
                 guides={[
                   {
                     y: SAFETY_THRESHOLDS.driftGoodMaxM * 100,
@@ -821,7 +823,7 @@ export const ContinuousTelemetryGraphModal: React.FC = () => {
                 hoverIdx={hoverIdx}
                 onHoverIdx={setHoverIdx}
                 suggestedRange={[0, Math.max(1.0, params.dSafe * 2)]}
-                emptyNote="N/A — Requires >= 2 active drones with odometry"
+                emptyNote="NA — Requires >= 2 active drones with odometry"
                 guides={[
                   {
                     y: params.dSafe,
@@ -854,7 +856,7 @@ export const ContinuousTelemetryGraphModal: React.FC = () => {
                   SAFETY_THRESHOLDS.batteryMinV,
                   SAFETY_THRESHOLDS.batteryFullV,
                 ]}
-                emptyNote="N/A — Battery voltage stream inactive in current profile"
+                emptyNote="NA — Battery voltage stream inactive in current profile"
                 guides={[
                   {
                     y: VALIDATOR_THRESHOLDS.batteryNominalV,
@@ -883,7 +885,7 @@ export const ContinuousTelemetryGraphModal: React.FC = () => {
                 hoverIdx={hoverIdx}
                 onHoverIdx={setHoverIdx}
                 suggestedRange={[0, 35]}
-                emptyNote="N/A — Awaiting localization rate telemetry"
+                emptyNote="NA — Awaiting localization rate telemetry"
                 guides={[
                   {
                     y: VALIDATOR_THRESHOLDS.visionHzNominal,
@@ -916,7 +918,7 @@ export const ContinuousTelemetryGraphModal: React.FC = () => {
                 hoverIdx={hoverIdx}
                 onHoverIdx={setHoverIdx}
                 suggestedRange={[0, SAFETY_THRESHOLDS.plutoMaxHorizVelMps + 0.2]}
-                emptyNote="N/A — Awaiting velocity twist telemetry"
+                emptyNote="NA — Awaiting velocity twist telemetry"
                 guides={[
                   {
                     y: SAFETY_THRESHOLDS.plutoMaxHorizVelMps,
@@ -943,7 +945,7 @@ export const ContinuousTelemetryGraphModal: React.FC = () => {
                   VALIDATOR_THRESHOLDS.rcMinPwm,
                   VALIDATOR_THRESHOLDS.rcMaxPwm,
                 ]}
-                emptyNote="N/A — RC PWM throttle channel inactive in current profile"
+                emptyNote="NA — RC PWM throttle channel inactive in current profile"
                 guides={[
                   {
                     y: VALIDATOR_THRESHOLDS.rcIdleThrottleMax,

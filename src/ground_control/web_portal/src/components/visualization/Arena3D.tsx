@@ -742,15 +742,20 @@ const LiveDroneActor3D: React.FC<{
 }> = ({ droneId, overlays, modeAvailable, hideLabels }) => {
   const droneGroupRef = useRef<THREE.Group>(null);
   const targetGroupRef = useRef<THREE.Group>(null);
+  const obstacleCylinderRef = useRef<THREE.Mesh>(null);
   const bodyMatRef = useRef<THREE.MeshStandardMaterial>(null);
   const arrowMatRef = useRef<THREE.MeshBasicMaterial>(null);
 
   const [locLostUi, setLocLostUi] = useState(false);
   const [hasOdomUi, setHasOdomUi] = useState(false);
   const [evictedUi, setEvictedUi] = useState(false);
+  const [landedUi, setLandedUi] = useState(false);
+  const [obstacleUi, setObstacleUi] = useState(false);
   const locLostRef = useRef(false);
   const hasOdomRef = useRef(false);
   const evictedRef = useRef(false);
+  const landedRef = useRef(false);
+  const obstacleRef = useRef(false);
 
   const rawSlot = telemetryBuffer.drones.get(droneId);
   const baseColor = rawSlot?.color ?? '#2563EB';
@@ -813,10 +818,13 @@ const LiveDroneActor3D: React.FC<{
 
     const nowMs = performance.now();
     const isEvicted = d.selfHealingStatus === 'EVICTED';
+    const isLanded = d.selfHealingStatus === 'LANDED';
+    const isObstacleHold = d.selfHealingStatus === 'OBSTACLE_HOLD';
+    const isInactive = isEvicted || isLanded || isObstacleHold;
     const hasOdom = d.hasOdom;
-    const hasTarget = !isEvicted && d.hasTarget;
+    const hasTarget = !isInactive && d.hasTarget;
     const isLost =
-      !isEvicted &&
+      !isInactive &&
       hasOdom &&
       (d.lastOdomMs === 0 ||
         nowMs - d.lastOdomMs > SAFETY_THRESHOLDS.locStaleTimeoutMs);
@@ -832,6 +840,14 @@ const LiveDroneActor3D: React.FC<{
     if (isEvicted !== evictedRef.current) {
       evictedRef.current = isEvicted;
       setEvictedUi(isEvicted);
+    }
+    if (isLanded !== landedRef.current) {
+      landedRef.current = isLanded;
+      setLandedUi(isLanded);
+    }
+    if (isObstacleHold !== obstacleRef.current) {
+      obstacleRef.current = isObstacleHold;
+      setObstacleUi(isObstacleHold);
     }
 
     const [tx, ty, tz] = enuToThree(d.targetPosition);
@@ -852,18 +868,30 @@ const LiveDroneActor3D: React.FC<{
         );
       }
     }
+    if (obstacleCylinderRef.current) {
+      obstacleCylinderRef.current.visible = hasOdom && isObstacleHold;
+      if (hasOdom && isObstacleHold) {
+        obstacleCylinderRef.current.position.set(px, 0.9, pz);
+      }
+    }
 
     if (bodyMatRef.current) {
-      bodyMatRef.current.color.set(isEvicted ? '#94A3B8' : baseColor);
-      bodyMatRef.current.opacity = isEvicted ? 0.42 : isLost ? 0.28 : 1.0;
+      bodyMatRef.current.color.set(
+        isEvicted || isLanded ? '#94A3B8' : isObstacleHold ? '#E11D48' : baseColor
+      );
+      bodyMatRef.current.opacity =
+        isEvicted || isLanded ? 0.42 : isLost ? 0.28 : 1.0;
     }
     if (arrowMatRef.current) {
-      arrowMatRef.current.color.set(isEvicted ? '#94A3B8' : baseColor);
-      arrowMatRef.current.opacity = isEvicted ? 0.35 : isLost ? 0.28 : 1.0;
+      arrowMatRef.current.color.set(
+        isEvicted || isLanded ? '#94A3B8' : isObstacleHold ? '#E11D48' : baseColor
+      );
+      arrowMatRef.current.opacity =
+        isEvicted || isLanded ? 0.35 : isLost ? 0.28 : 1.0;
     }
 
     const showTether =
-      !isEvicted && overlays.driftTethers && hasOdom && hasTarget;
+      !isInactive && overlays.driftTethers && hasOdom && hasTarget;
     tetherLineObj.visible = showTether;
     if (showTether) {
       const attr = tetherLineObj.geometry.getAttribute(
@@ -884,7 +912,7 @@ const LiveDroneActor3D: React.FC<{
     }
 
     const showTrail =
-      !isEvicted && overlays.actualTrails && hasOdom && d.trailCount >= 2;
+      !isInactive && overlays.actualTrails && hasOdom && d.trailCount >= 2;
     trailLineObj.visible = showTrail;
     if (showTrail) {
       const attr = trailLineObj.geometry.getAttribute(
@@ -970,6 +998,17 @@ const LiveDroneActor3D: React.FC<{
       <primitive object={trailLineObj} />
       <primitive object={tetherLineObj} />
 
+      {/* 2D XY Hazard Pillar for OBSTACLE_HOLD */}
+      <mesh ref={obstacleCylinderRef} visible={false}>
+        <cylinderGeometry args={[0.38, 0.38, 1.8, 24, 1, true]} />
+        <meshBasicMaterial
+          color="#E11D48"
+          transparent
+          opacity={0.18}
+          side={THREE.DoubleSide}
+        />
+      </mesh>
+
       <group ref={droneGroupRef} visible={false}>
         <mesh>
           <cylinderGeometry args={[0.055, 0.065, 0.032, 16]} />
@@ -1015,14 +1054,35 @@ const LiveDroneActor3D: React.FC<{
               <span
                 className="whitespace-nowrap rounded border px-1.5 py-0.2 font-mono text-[9px] font-bold shadow-xs"
                 style={{
-                  backgroundColor: evictedUi ? '#F1F5F9EE' : '#FFFFFFEE',
-                  borderColor: evictedUi ? '#94A3B8' : baseColor,
-                  color: evictedUi ? '#64748B' : '#0F172A',
+                  backgroundColor:
+                    evictedUi || landedUi
+                      ? '#F1F5F9EE'
+                      : obstacleUi
+                        ? '#FFF1F2EE'
+                        : '#FFFFFFEE',
+                  borderColor:
+                    evictedUi || landedUi
+                      ? '#94A3B8'
+                      : obstacleUi
+                        ? '#E11D48'
+                        : baseColor,
+                  color:
+                    evictedUi || landedUi
+                      ? '#64748B'
+                      : obstacleUi
+                        ? '#BE123C'
+                        : '#0F172A',
                 }}
               >
-                {evictedUi ? `✕ ${labelText} [EVICTED]` : labelText}
+                {evictedUi
+                  ? `✕ ${labelText} [EVICTED]`
+                  : landedUi
+                    ? `✓ ${labelText} [LANDED]`
+                    : obstacleUi
+                      ? `⚠ ${labelText} [OBSTACLE HOLD]`
+                      : labelText}
               </span>
-              {locLostUi && !evictedUi && (
+              {locLostUi && !evictedUi && !landedUi && !obstacleUi && (
                 <span className="animate-pulse whitespace-nowrap rounded bg-[#E11D48] px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-white shadow">
                   LOC LOST
                 </span>
@@ -1177,7 +1237,7 @@ export const Arena3D: React.FC = () => {
                   `${activeMode === 'line_wave' ? 'Task 1: Line Wave' : 'Task 2: Circular Wave'} — Not Available`}
               </span>
               <span className="ml-auto rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#E11D48]">
-                N/A
+                NA
               </span>
             </div>
             <p className="mt-1.5 text-[11px] leading-relaxed text-[#475569]">

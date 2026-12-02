@@ -53,6 +53,12 @@ export function quaternionToYawDeg(
 export function normalizeFsmStage(rawText: string): FsmStage | null {
   const upper = rawText.trim().toUpperCase();
   if (!upper) return null;
+  if (upper.includes('READY_TO_START')) {
+    return 'WAITING_ODOM';
+  }
+  if (upper.includes('SINGLE_LAND_HOLD') || upper.includes('OBSTACLE_HOLD')) {
+    return 'WAVE';
+  }
   if (
     upper.includes('WAIT') &&
     !upper.includes('HOVER_WAIT') &&
@@ -202,7 +208,12 @@ export class ConfigurableTopicAdapter {
       const targetTopic = resolveTopicTemplate(tpl.targetPose, slot, idx);
       this.addRoute(targetTopic, (msg, nowMs) => {
         const d = telemetryBuffer.drones.get(slot.id);
-        if (d && d.selfHealingStatus === 'EVICTED') {
+        if (
+          d &&
+          (d.selfHealingStatus === 'EVICTED' ||
+            d.selfHealingStatus === 'LANDED' ||
+            d.selfHealingStatus === 'OBSTACLE_HOLD')
+        ) {
           return;
         }
         const tx =
@@ -295,7 +306,10 @@ export class ConfigurableTopicAdapter {
         const sensorYaw = extractNumberByPath(msg, fp.sensorYawDeg);
         if (sensorYaw !== undefined) {
           const d = telemetryBuffer.drones.get(slot.id);
-          if (d) d.yawDeg = sensorYaw;
+          if (d) {
+            d.yawDeg = sensorYaw;
+            d.hasAttitude = true;
+          }
         }
       });
 
@@ -323,9 +337,18 @@ export class ConfigurableTopicAdapter {
           });
           const d = telemetryBuffer.drones.get(slot.id);
           if (d) {
-            if (typeof parsed.roll_deg === 'number') d.rollDeg = parsed.roll_deg;
-            if (typeof parsed.pitch_deg === 'number') d.pitchDeg = parsed.pitch_deg;
-            if (typeof parsed.yaw_deg === 'number') d.yawDeg = parsed.yaw_deg;
+            if (typeof parsed.roll_deg === 'number') {
+              d.rollDeg = parsed.roll_deg;
+              d.hasAttitude = true;
+            }
+            if (typeof parsed.pitch_deg === 'number') {
+              d.pitchDeg = parsed.pitch_deg;
+              d.hasAttitude = true;
+            }
+            if (typeof parsed.yaw_deg === 'number') {
+              d.yawDeg = parsed.yaw_deg;
+              d.hasAttitude = true;
+            }
             if (typeof parsed.battery_v === 'number' && parsed.battery_v > 0.5) {
               telemetryBuffer.updateBattery(slot.id, parsed.battery_v);
             }

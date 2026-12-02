@@ -527,6 +527,9 @@ export const OnboardingTour: React.FC = () => {
       }
       const headerEl = document.querySelector('header');
       if (headerEl) observer.observe(headerEl);
+      const missionSection = queryAnchorElement('mission-controls')?.closest('section');
+      if (missionSection) observer.observe(missionSection);
+      if (document.body) observer.observe(document.body);
     }
 
     const onViewportChange = () => measureRects();

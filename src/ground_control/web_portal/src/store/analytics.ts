@@ -169,6 +169,21 @@ export function evaluateSwarmTelemetry(
       }
     }
   }
+  const obstacleHoldSet = new Set<string>(
+    swarmSnap && Array.isArray(swarmSnap.obstacle_hold_drones)
+      ? swarmSnap.obstacle_hold_drones
+      : []
+  );
+  const landedSet = new Set<string>(
+    swarmSnap && Array.isArray(swarmSnap.landed_drones)
+      ? swarmSnap.landed_drones
+      : []
+  );
+  const confirmedGroundedSet =
+    swarmSnap && Array.isArray(swarmSnap.confirmed_grounded_drones)
+      ? new Set<string>(swarmSnap.confirmed_grounded_drones)
+      : null;
+  const landingNs = swarmSnap?.landing_drone ?? null;
 
   for (const id of orderedIds) {
     const raw = droneMap.get(id);
@@ -179,6 +194,21 @@ export function evaluateSwarmTelemetry(
     if (evictedReasons.has(raw.namespace) || droneReport?.status === 'EVICTED') {
       selfHealingStatus = 'EVICTED';
     } else if (
+      obstacleHoldSet.has(raw.namespace) ||
+      droneReport?.status === 'OBSTACLE_HOLD'
+    ) {
+      selfHealingStatus = 'OBSTACLE_HOLD';
+    } else if (
+      landedSet.has(raw.namespace) ||
+      droneReport?.status === 'LANDED'
+    ) {
+      selfHealingStatus = 'LANDED';
+    } else if (
+      (landingNs !== null && raw.namespace === landingNs) ||
+      droneReport?.status === 'LANDING'
+    ) {
+      selfHealingStatus = 'LANDING';
+    } else if (
       droneReport?.status === 'SUSPECT' ||
       swarmSnap?.fault?.suspect_drone === raw.namespace
     ) {
@@ -188,18 +218,27 @@ export function evaluateSwarmTelemetry(
     }
 
     const isEvicted = selfHealingStatus === 'EVICTED';
+    const isLanded = selfHealingStatus === 'LANDED';
+    const isObstacleHold = selfHealingStatus === 'OBSTACLE_HOLD';
+    const isInactiveFormation = isEvicted || isLanded || isObstacleHold;
     if (isEvicted) {
       evictedCount += 1;
     }
 
     const hasOdom = raw.hasOdom;
-    const hasTarget = !isEvicted && raw.hasTarget;
-    const ageMs = hasOdom && raw.lastOdomMs > 0 ? nowMs - raw.lastOdomMs : Infinity;
-    // Evicted drones are excluded from active LOC LOST alarms & uptime penalties
+    const hasTarget = !isInactiveFormation && raw.hasTarget;
+    const odomAgeMs =
+      hasOdom && raw.lastOdomMs > 0
+        ? Math.max(0, Math.round(nowMs - raw.lastOdomMs))
+        : null;
+    const ageMs = odomAgeMs ?? Infinity;
+    // Evicted, landed, and obstacle-hold drones are excluded from active LOC LOST alarms & uptime penalties
     const locLost =
-      !isEvicted && hasOdom && ageMs > SAFETY_THRESHOLDS.locStaleTimeoutMs;
+      !isInactiveFormation &&
+      hasOdom &&
+      ageMs > SAFETY_THRESHOLDS.locStaleTimeoutMs;
 
-    if (hasOdom && !isEvicted) {
+    if (hasOdom && !isInactiveFormation) {
       receivedAnyOdomCount += 1;
       raw.totalHealthSamples += 1;
       if (!locLost) {
@@ -216,7 +255,7 @@ export function evaluateSwarmTelemetry(
     }
     let locHz: number | null = null;
     if (hasOdom) {
-      if (!isEvicted && !locLost && raw.rxTimestampsMs.length >= 2) {
+      if (!isEvicted && !isLanded && !locLost && raw.rxTimestampsMs.length >= 2) {
         const spanSec =
           (raw.rxTimestampsMs[raw.rxTimestampsMs.length - 1] -
             raw.rxTimestampsMs[0]) *
@@ -232,7 +271,7 @@ export function evaluateSwarmTelemetry(
 
     let driftDelta: Vec3 | null = null;
     let drift3dM: number | null = null;
-    if (!isEvicted && hasOdom && hasTarget) {
+    if (!isInactiveFormation && hasOdom && hasTarget) {
       const dx = raw.position.x - raw.targetPosition.x;
       const dy = raw.position.y - raw.targetPosition.y;
       const dz = raw.position.z - raw.targetPosition.z;
@@ -245,7 +284,7 @@ export function evaluateSwarmTelemetry(
       }
     }
 
-    if (!isEvicted && hasOdom && !locLost && raw.position.z > 0.12) {
+    if (!isInactiveFormation && hasOdom && !locLost && raw.position.z > 0.12) {
       if (
         Math.abs(raw.position.x) > params.geofenceHalfX ||
         Math.abs(raw.position.y) > params.geofenceHalfY ||
@@ -314,24 +353,28 @@ export function evaluateSwarmTelemetry(
       hasTarget,
       hasBattery: raw.hasBattery,
       hasArmed: raw.hasArmed,
+      hasAttitude: raw.hasAttitude,
+      hasRc: raw.hasRc,
+      hasCmdVel: raw.hasCmdVel,
       armed: raw.hasArmed ? raw.armed : null,
       position: hasOdom ? { ...raw.position } : null,
       velocity: hasOdom ? { ...raw.velocity } : null,
-      rollDeg: raw.rollDeg,
-      pitchDeg: raw.pitchDeg,
-      yawDeg: hasOdom ? raw.yawDeg : null,
+      rollDeg: raw.hasAttitude ? raw.rollDeg : null,
+      pitchDeg: raw.hasAttitude ? raw.pitchDeg : null,
+      yawDeg: raw.hasAttitude ? raw.yawDeg : null,
       targetPosition: hasTarget ? { ...raw.targetPosition } : null,
       targetYawDeg: hasTarget ? raw.targetYawDeg : null,
       driftDelta,
       drift3dM,
-      cmdVel: raw.cmdVel ? { ...raw.cmdVel } : null,
-      cmdYawRate: raw.cmdYawRate,
-      rcPwm: raw.rcPwm ? { ...raw.rcPwm } : null,
+      cmdVel: raw.hasCmdVel && raw.cmdVel ? { ...raw.cmdVel } : null,
+      cmdYawRate: raw.hasCmdVel ? raw.cmdYawRate : null,
+      rcPwm: raw.hasRc && raw.rcPwm ? { ...raw.rcPwm } : null,
       hasCmdFeedback: raw.hasCmdFeedback,
       batteryV,
       batteryPct,
       flightRemainingSec,
       locHz,
+      odomAgeMs,
       lastOdomMs: raw.lastOdomMs,
       locLost,
       selfHealingStatus,
@@ -344,27 +387,46 @@ export function evaluateSwarmTelemetry(
     });
   }
 
-  // Pairwise 3D separation strictly across NON-EVICTED drones with received odometry
+  // Pairwise separation strictly across drones with received odometry that are NOT confirmed grounded
+  // (keeps ACTIVE, SUSPECT, LANDING/SINGLE_LAND_HOLD, and OBSTACLE_HOLD drones inside safety check)
+  const proximityMode: '2d_xy' | '3d_euclidean' =
+    mode === 'circle_wave' ? '2d_xy' : '3d_euclidean';
+  const airborneOdomDrones = snapshots.filter(
+    (s): s is DroneLiveSnapshot & { position: Vec3 } => {
+      if (!s.hasOdom || s.position === null) return false;
+      if (confirmedGroundedSet !== null) {
+        return !confirmedGroundedSet.has(s.namespace);
+      }
+      return s.selfHealingStatus !== 'EVICTED' && s.selfHealingStatus !== 'LANDED';
+    }
+  );
   const activeOdomDrones = snapshots.filter(
     (s): s is DroneLiveSnapshot & { position: Vec3 } =>
-      s.selfHealingStatus !== 'EVICTED' && s.hasOdom && s.position !== null
+      s.selfHealingStatus !== 'EVICTED' &&
+      s.selfHealingStatus !== 'LANDED' &&
+      s.selfHealingStatus !== 'OBSTACLE_HOLD' &&
+      s.hasOdom &&
+      s.position !== null
   );
 
   let minSeparationM: number | null = null;
-  let closestPairLabel = 'N/A (Awaiting >=2 odom feeds)';
+  let closestPairLabel = 'NA (Awaiting >=2 odom feeds)';
   const proximityPairs: ProximityPairAlert[] = [];
 
-  if (activeOdomDrones.length >= 2) {
+  if (airborneOdomDrones.length >= 2) {
     let bestSep = Infinity;
-    for (let i = 0; i < activeOdomDrones.length; i += 1) {
-      for (let j = i + 1; j < activeOdomDrones.length; j += 1) {
-        const a = activeOdomDrones[i];
-        const b = activeOdomDrones[j];
-        const dist = Math.hypot(
-          a.position.x - b.position.x,
-          a.position.y - b.position.y,
-          a.position.z - b.position.z
-        );
+    for (let i = 0; i < airborneOdomDrones.length; i += 1) {
+      for (let j = i + 1; j < airborneOdomDrones.length; j += 1) {
+        const a = airborneOdomDrones[i];
+        const b = airborneOdomDrones[j];
+        const dist =
+          proximityMode === '2d_xy'
+            ? Math.hypot(a.position.x - b.position.x, a.position.y - b.position.y)
+            : Math.hypot(
+                a.position.x - b.position.x,
+                a.position.y - b.position.y,
+                a.position.z - b.position.z
+              );
         if (dist < bestSep) {
           bestSep = dist;
           closestPairLabel = `${a.namespace} ↔ ${b.namespace}`;
@@ -389,7 +451,7 @@ export function evaluateSwarmTelemetry(
       }
     }
     minSeparationM = Number.isFinite(bestSep) ? bestSep : null;
-  } else if (activeOdomDrones.length === 1) {
+  } else if (airborneOdomDrones.length === 1) {
     closestPairLabel = 'Single active drone';
   }
 
@@ -419,12 +481,12 @@ export function evaluateSwarmTelemetry(
       modeAvailable = false;
       modeUnavailableTitle = `${modeTitle} — Not Available`;
       modeUnavailableDetail =
-        'Live ROS 2 WebSocket bridge is disconnected. Telemetry and formation plots are N/A.';
+        'Live ROS 2 WebSocket bridge is disconnected. Telemetry and formation plots are NA.';
     } else if (receivedAnyOdomCount === 0 && targetPoints.length === 0) {
       modeAvailable = false;
       modeUnavailableTitle = `${modeTitle} — Not Available`;
       modeUnavailableDetail =
-        'No active ROS 2 odometry or target-pose node is publishing on the mapped topics (N/A).';
+        'No active ROS 2 odometry or target-pose node is publishing on the mapped topics (NA).';
     } else if (
       mode === 'line_wave' &&
       (rosReportedMode === 'circle_wave' ||
@@ -436,8 +498,8 @@ export function evaluateSwarmTelemetry(
       modeUnavailableTitle = 'Task 1: Line Wave — Not Available';
       modeUnavailableDetail =
         rosReportedMode === 'circle_wave'
-          ? `Active ROS 2 backend is publishing Task 2: Circular Wave (${liveContext.rawFsmState}). Line Wave is N/A.`
-          : 'Active ROS 2 target poses form a 2D circular orbit rather than a collinear line. Line Wave is N/A.';
+          ? `Active ROS 2 backend is publishing Task 2: Circular Wave (${liveContext.rawFsmState}). Line Wave is NA.`
+          : 'Active ROS 2 target poses form a 2D circular orbit rather than a collinear line. Line Wave is NA.';
     } else if (
       mode === 'circle_wave' &&
       (rosReportedMode === 'line_wave' ||
@@ -450,8 +512,8 @@ export function evaluateSwarmTelemetry(
       modeUnavailableTitle = 'Task 2: Circular Wave — Not Available';
       modeUnavailableDetail =
         rosReportedMode === 'line_wave'
-          ? `Active ROS 2 backend is publishing Task 1: Line Wave (${liveContext.rawFsmState}). Circular Wave is N/A.`
-          : 'Active ROS 2 target poses form a 1D collinear line rather than a circular orbit. Circular Wave is N/A.';
+          ? `Active ROS 2 backend is publishing Task 1: Line Wave (${liveContext.rawFsmState}). Circular Wave is NA.`
+          : 'Active ROS 2 target poses form a 1D collinear line rather than a circular orbit. Circular Wave is NA.';
     }
   }
 
@@ -500,7 +562,13 @@ export function evaluateSwarmTelemetry(
   const localizationUptimePct =
     sumTotalTicks > 0 ? (sumValidTicks / sumTotalTicks) * 100 : null;
 
-  const activeDroneCount = Math.max(0, snapshots.length - evictedCount);
+  const groundedOrLandedCount = snapshots.filter(
+    (s) =>
+      s.selfHealingStatus === 'EVICTED' ||
+      s.selfHealingStatus === 'LANDED' ||
+      s.selfHealingStatus === 'OBSTACLE_HOLD'
+  ).length;
+  const activeDroneCount = Math.max(0, snapshots.length - groundedOrLandedCount);
 
   return {
     drones: snapshots,
@@ -520,6 +588,7 @@ export function evaluateSwarmTelemetry(
       evictedCount,
       originTagLocked,
       localizationUptimePct,
+      proximityMode,
       proximityPairs,
       lineMetrics,
       circleMetrics,
@@ -540,7 +609,14 @@ function computeLineAccuracy(
     droneId: d.id,
     label: d.namespace,
     color: d.color,
-    dzM: d.selfHealingStatus === 'EVICTED' ? null : d.driftDelta ? d.driftDelta.z : null,
+    dzM:
+      d.selfHealingStatus === 'EVICTED' ||
+      d.selfHealingStatus === 'LANDED' ||
+      d.selfHealingStatus === 'OBSTACLE_HOLD'
+        ? null
+        : d.driftDelta
+          ? d.driftDelta.z
+          : null,
   }));
 
   const withBoth = drones.filter(
@@ -548,6 +624,8 @@ function computeLineAccuracy(
       d
     ): d is DroneLiveSnapshot & { position: Vec3; targetPosition: Vec3 } =>
       d.selfHealingStatus !== 'EVICTED' &&
+      d.selfHealingStatus !== 'LANDED' &&
+      d.selfHealingStatus !== 'OBSTACLE_HOLD' &&
       d.hasOdom &&
       d.hasTarget &&
       d.position !== null &&
@@ -555,7 +633,11 @@ function computeLineAccuracy(
   );
   const withOdom = drones.filter(
     (d): d is DroneLiveSnapshot & { position: Vec3 } =>
-      d.selfHealingStatus !== 'EVICTED' && d.hasOdom && d.position !== null
+      d.selfHealingStatus !== 'EVICTED' &&
+      d.selfHealingStatus !== 'LANDED' &&
+      d.selfHealingStatus !== 'OBSTACLE_HOLD' &&
+      d.hasOdom &&
+      d.position !== null
   );
 
   // Auto-detect active line axis from /swarm/state.formation or received ROS target poses
@@ -657,7 +739,11 @@ function computeCircleAccuracy(
 ): CircleAccuracyMetrics {
   const withOdom = drones.filter(
     (d): d is DroneLiveSnapshot & { position: Vec3 } =>
-      d.selfHealingStatus !== 'EVICTED' && d.hasOdom && d.position !== null
+      d.selfHealingStatus !== 'EVICTED' &&
+      d.selfHealingStatus !== 'LANDED' &&
+      d.selfHealingStatus !== 'OBSTACLE_HOLD' &&
+      d.hasOdom &&
+      d.position !== null
   );
   if (withOdom.length === 0) {
     return {
@@ -794,11 +880,14 @@ export function runPreFlightValidation(
       }
       for (let i = 0; i < n; i += 1) {
         for (let j = i + 1; j < n; j += 1) {
-          const d = Math.hypot(
-            pts[i].x - pts[j].x,
-            pts[i].y - pts[j].y,
-            pts[i].z - pts[j].z
-          );
+          const d =
+            mode === 'circle_wave'
+              ? Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y)
+              : Math.hypot(
+                  pts[i].x - pts[j].x,
+                  pts[i].y - pts[j].y,
+                  pts[i].z - pts[j].z
+                );
           if (d < minCycleDist) minCycleDist = d;
         }
       }
@@ -813,16 +902,19 @@ export function runPreFlightValidation(
   }
   assertions.push({
     key: 'pairwise_separation',
-    title: '1. Pairwise 3D Separation',
+    title:
+      mode === 'circle_wave'
+        ? '1. Pairwise 2D XY Separation'
+        : '1. Pairwise 3D Separation',
     status: sepStatus,
     measuredValue: n >= 2 ? `${minCycleDist.toFixed(2)} m` : 'Single drone',
     limitText: `>= ${params.dSafe.toFixed(2)} m`,
     detail:
       sepStatus === 'FAIL'
-        ? `Trajectory brings drones within ${minCycleDist.toFixed(2)} m (< ${params.dSafe.toFixed(2)} m safe clearance). Increase ${mode === 'line_wave' ? 'line spacing' : 'orbit radius'}.`
+        ? `Trajectory brings drones within ${minCycleDist.toFixed(2)} m (< ${params.dSafe.toFixed(2)} m safe ${mode === 'circle_wave' ? '2D XY' : '3D'} clearance). Increase ${mode === 'line_wave' ? 'line spacing' : 'orbit radius'}.`
         : sepStatus === 'WARN'
           ? `Minimum clearance ${minCycleDist.toFixed(2)} m is within 15% margin of d_safe.`
-          : `All ${n} drones maintain >= ${minCycleDist.toFixed(2)} m 3D clearance across full wave cycle.`,
+          : `All ${n} drones maintain >= ${minCycleDist.toFixed(2)} m ${mode === 'circle_wave' ? '2D XY' : '3D'} clearance across full wave cycle.`,
   });
 
   // 2. 10 ft Overhead Camera 2D Rectangular FOV Coverage at Crest (HFOV + VFOV)

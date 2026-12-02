@@ -60,7 +60,7 @@ export class FlightTelemetryRecorder {
       this.rows.push({
         tSec,
         mode,
-        fsmStage: fsmStage ?? 'N/A',
+        fsmStage: fsmStage ?? 'NA',
         fsmShState: fsmShState ?? null,
         droneId: d.namespace,
         droneStatus: d.selfHealingStatus,
@@ -129,7 +129,7 @@ export class FlightTelemetryRecorder {
     let anyOdomRows = 0;
 
     for (const r of this.rows) {
-      if (r.droneStatus === 'EVICTED') continue;
+      if (r.droneStatus === 'EVICTED' || r.droneStatus === 'LANDED') continue;
       if (r.err3d !== null) {
         sumSqErr += r.err3d * r.err3d;
         errCount += 1;
@@ -170,9 +170,9 @@ export class FlightTelemetryRecorder {
 }
 
 function csvCell(val: string | number | null | undefined): string {
-  if (val === null || val === undefined) return 'N/A';
+  if (val === null || val === undefined) return 'NA';
   if (typeof val === 'number') {
-    return Number.isFinite(val) ? String(val) : 'N/A';
+    return Number.isFinite(val) ? String(val) : 'NA';
   }
   const str = String(val);
   if (

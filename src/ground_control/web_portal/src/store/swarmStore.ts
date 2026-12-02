@@ -62,6 +62,7 @@ import type {
   PostFlightSummary,
   PreFlightReport,
   ProfileId,
+  StartAttemptState,
   SwarmKpiSummary,
   SwarmSelfHealingSnapshot,
   SwarmTaskMode,
@@ -240,6 +241,7 @@ export interface SwarmStoreState {
   flightLaunchedWithOverride: boolean;
   topicStats: TopicRuntimeStats[];
   inspectorPaused: boolean;
+  startAttempt: StartAttemptState;
 
   events: SystemEventLog[];
   totalFaultAlertCount: number;
@@ -289,6 +291,11 @@ export interface SwarmStoreState {
   applyParamsToMockSim: () => void;
 
   executeCommand: (action: CommandActionKey, droneIndex?: number) => Promise<void>;
+  requestStartSwarm: (opts?: { skipPreflightGate?: boolean }) => Promise<void>;
+  dismissStartError: () => void;
+  setWaveSpeed: (scale: number) => Promise<void>;
+  landSingleDrone: (droneNamespace: string) => Promise<void>;
+  confirmFloorClear: (droneNamespace?: string) => Promise<void>;
   killOrEvictDrone: (droneNamespace: string, reason?: string) => Promise<void>;
   cancelActiveFault: (droneNamespace?: string) => Promise<void>;
   dismissCommandBanner: () => void;
@@ -299,6 +306,8 @@ export interface SwarmStoreState {
   injectMockFreezeDrone: () => void;
   injectMockDropOdom: () => void;
   injectMockInstantKill: () => void;
+  injectMockTumbleKill: () => void;
+  injectMockIgnoreKill: () => void;
 
   toggleCsvRecording: () => void;
   clearEvents: () => void;
@@ -362,7 +371,25 @@ let localPulseTimer: number | null = null;
 let ingestSuspended = false;
 let sessionEpoch = 1;
 let transitionSeq = 0;
+let startWatchdogTimer: number | null = null;
+let lastSwarmStateRxMs = 0;
+let pendingStartOverride = false;
 const flightRecorder = new FlightTelemetryRecorder();
+
+const IDLE_START_ATTEMPT: StartAttemptState = {
+  status: 'idle',
+  cmdId: null,
+  errorCode: null,
+  errorMessage: null,
+  startedAtMs: null,
+};
+
+function clearStartWatchdog(): void {
+  if (startWatchdogTimer !== null) {
+    window.clearTimeout(startWatchdogTimer);
+    startWatchdogTimer = null;
+  }
+}
 
 const alertLatch = {
   driftIds: new Set<string>(),
@@ -497,6 +524,9 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         },
       });
 
+      clearStartWatchdog();
+      pendingStartOverride = false;
+      lastSwarmStateRxMs = 0;
       clearAlertLatches();
       armedFlightAnchorMs = null;
       const curCfg = get().topicConfig;
@@ -557,6 +587,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         drones: cleanEval.drones,
         kpis: cleanEval.kpis,
         topicStats: [],
+        startAttempt: IDLE_START_ATTEMPT,
       });
 
       await sleepMs(340);
@@ -820,13 +851,14 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     flightLaunchedWithOverride: false,
     topicStats: [],
     inspectorPaused: false,
+    startAttempt: IDLE_START_ATTEMPT,
 
     events: [
       createEventItem(
         'FSM',
         'info',
         'Live ROS 2 Mode Active',
-        `Awaiting real telemetry from ${initialConfig.wsUrl}. All unreceived fields display N/A.`
+        `Awaiting real telemetry from ${initialConfig.wsUrl}. All unreceived fields display NA.`
       ),
     ],
     totalFaultAlertCount: 0,
@@ -872,6 +904,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         },
         (snap) => {
           if (ingestSuspended) return;
+          lastSwarmStateRxMs = performance.now();
           if (typeof snap.hover_frozen === 'boolean') {
             set({ hoverFrozen: snap.hover_frozen });
           }
@@ -879,6 +912,53 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
             telemetryBuffer.setAllArmed(false, performance.now());
             set({ hoverFrozen: false });
           }
+
+          const curAttempt = get().startAttempt;
+          if (curAttempt.status === 'pending' && curAttempt.cmdId) {
+            const airborneStates = new Set([
+              'TAKEOFF',
+              'ALIGN_CIRCLE',
+              'ALIGN_LINE',
+              'CIRCULAR_WAVE',
+              'LINE_WAVE',
+              'LEVEL_Z',
+              'RECONFIG_XY',
+              'DEGRADED_HOVER',
+            ]);
+            const ackMatches = snap.last_cmd_ack?.cmd_id === curAttempt.cmdId;
+            if (
+              airborneStates.has(snap.fsm_state) ||
+              (ackMatches &&
+                snap.last_cmd_ack?.ok === true &&
+                snap.fsm_state !== 'READY_TO_START' &&
+                snap.fsm_state !== 'WAITING_ODOM')
+            ) {
+              clearStartWatchdog();
+              set({
+                startAttempt: {
+                  status: 'started',
+                  cmdId: curAttempt.cmdId,
+                  errorCode: null,
+                  errorMessage: null,
+                  startedAtMs: null,
+                },
+              });
+            } else if (ackMatches && snap.last_cmd_ack?.ok === false) {
+              clearStartWatchdog();
+              const msg = `Swarm start rejected: ${snap.last_cmd_ack.message}.`;
+              set({
+                startAttempt: {
+                  status: 'error',
+                  cmdId: curAttempt.cmdId,
+                  errorCode: 'REJECTED_ACK',
+                  errorMessage: msg,
+                  startedAtMs: null,
+                },
+              });
+              pushLog('ALERTS', 'error', 'START_FAILED', msg);
+            }
+          }
+
           if (Array.isArray(snap.recent_events)) {
             for (const ev of snap.recent_events) {
               const dedupKey = `${ev.ts}_${ev.type}_${ev.drone_id ?? ''}_${ev.detail}`;
@@ -889,18 +969,30 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
                 ev.type === 'FAULT_DETECTED' ||
                 ev.type === 'EARLY_PROXIMITY_HOLD' ||
                 ev.type === 'CORRELATED_FAULT' ||
-                ev.type === 'REMOTE_ESTOP'
+                ev.type === 'REMOTE_ESTOP' ||
+                ev.type === 'OBSTACLE_HOLD' ||
+                ev.type === 'PROXIMITY_2D_XY_BREACH' ||
+                ev.type === 'START_FAILED'
                   ? 'ALERTS'
                   : 'FSM';
               const sev: EventSeverity =
                 ev.type === 'DRONE_KILLED' ||
                 ev.type === 'CORRELATED_FAULT' ||
-                ev.type === 'REMOTE_ESTOP'
+                ev.type === 'REMOTE_ESTOP' ||
+                ev.type === 'OBSTACLE_HOLD' ||
+                ev.type === 'PROXIMITY_2D_XY_BREACH' ||
+                ev.type === 'START_FAILED'
                   ? 'error'
                   : ev.type === 'FAULT_DETECTED' ||
-                      ev.type === 'EARLY_PROXIMITY_HOLD'
+                      ev.type === 'EARLY_PROXIMITY_HOLD' ||
+                      ev.type === 'KILL_BRANCH_A' ||
+                      ev.type === 'KILL_BRANCH_B'
                     ? 'warn'
-                    : ev.type === 'WAVE_RESYNC' || ev.type === 'FAULT_RECOVERED'
+                    : ev.type === 'WAVE_RESYNC' ||
+                        ev.type === 'FAULT_RECOVERED' ||
+                        ev.type === 'START_SWARM' ||
+                        ev.type === 'CONFIRM_FLOOR_CLEAR' ||
+                        ev.type === 'DRONE_LANDED'
                       ? 'success'
                       : 'info';
               pushLog(
@@ -1308,6 +1400,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       }, 2500);
 
       return () => {
+        clearStartWatchdog();
         window.clearInterval(uiTimer);
         window.clearInterval(videoPollTimer);
         runtimeMockSim?.stop();
@@ -1502,8 +1595,13 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         droneIndex
       );
       const isEStop = action === 'estop';
-      if (isEStop && cur.tour.active) {
-        get().stopTour();
+      if (isEStop) {
+        clearStartWatchdog();
+        pendingStartOverride = false;
+        set({ startAttempt: IDLE_START_ATTEMPT });
+        if (cur.tour.active) {
+          get().stopTour();
+        }
       }
 
       if (cur.sourceMode === 'mock') {
@@ -1660,6 +1758,297 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
     },
 
     dismissCommandBanner: () => set({ commandBanner: null }),
+
+    dismissStartError: () => {
+      clearStartWatchdog();
+      set({ startAttempt: IDLE_START_ATTEMPT });
+    },
+
+    requestStartSwarm: async (opts) => {
+      const cur = get();
+      const cmdTopic = cur.topicConfig.swarmCommandTopic || '/swarm/command';
+      const failStart = (errorCode: string, errorMessage: string) => {
+        clearStartWatchdog();
+        set({
+          startAttempt: {
+            status: 'error',
+            cmdId: null,
+            errorCode,
+            errorMessage,
+            startedAtMs: null,
+          },
+        });
+        pushLog('ALERTS', 'error', 'START_FAILED', errorMessage);
+      };
+
+      // Live ROS 2 pre-dispatch transport & planner readiness diagnostics (always surface Coral Red root cause)
+      if (cur.sourceMode === 'live') {
+        if (!cur.wsConnected || !runtimeWsClient?.isConnected()) {
+          failStart(
+            'WS_DISCONNECTED',
+            `Swarm failed to start: Ground Control WebSocket is disconnected (check websocket_server on ${cur.topicConfig.wsUrl}).`
+          );
+          return;
+        }
+        const canSwarmCmd = cur.discoveredTopics.some(
+          (t) => t.name === cmdTopic && t.publishable
+        );
+        if (!canSwarmCmd) {
+          failStart(
+            'ALLOWLIST_LOCKED',
+            `Swarm failed to start: ${cmdTopic} is not in websocket_server publish_allowlist.`
+          );
+          return;
+        }
+        const snap = telemetryBuffer.swarmState;
+        const staleState =
+          snap === null ||
+          lastSwarmStateRxMs === 0 ||
+          performance.now() - lastSwarmStateRxMs > 2000;
+        if (staleState) {
+          failStart(
+            'PLANNER_OFFLINE',
+            'Swarm failed to start: Trajectory planner node is offline (no /swarm/state heartbeat received).'
+          );
+          return;
+        }
+        if (snap.fsm_state === 'WAITING_ODOM') {
+          const missing = (snap.missing_odom_drones ?? []).join(', ');
+          failStart(
+            'WAITING_ODOM',
+            `Swarm failed to start: Waiting for localization odometry from [${missing}].`
+          );
+          return;
+        }
+      }
+
+      if (!opts?.skipPreflightGate) {
+        const gateSummary = evaluateTopBarGateSummary(
+          cur.preflightSnapshot,
+          cur.topicConfig.profileId
+        );
+        if (gateSummary.tone !== 'GREEN') {
+          pendingStartOverride = true;
+          set({
+            overrideModal: {
+              open: true,
+              pendingCommand: 'takeoff',
+            },
+          });
+          return;
+        }
+      }
+
+      const cmdId = `gcs_start_${Date.now()}`;
+      const cmdPayload = { cmd_id: cmdId, action: 'START_SWARM' };
+      clearStartWatchdog();
+      set({
+        startAttempt: {
+          status: 'pending',
+          cmdId,
+          errorCode: null,
+          errorMessage: null,
+          startedAtMs: performance.now(),
+        },
+      });
+
+      if (cur.sourceMode === 'mock') {
+        const res = runtimeMockSim?.dispatchSwarmCommand(cmdPayload) ?? {
+          ok: false,
+          detail: 'Mock simulator unavailable',
+        };
+        if (res.ok) {
+          telemetryBuffer.setAllArmed(true, performance.now());
+          set({
+            startAttempt: {
+              status: 'started',
+              cmdId,
+              errorCode: null,
+              errorMessage: null,
+              startedAtMs: null,
+            },
+          });
+        } else {
+          const msg = `Swarm start rejected: ${res.detail}.`;
+          failStart('REJECTED_ACK', msg);
+        }
+        return;
+      }
+
+      startWatchdogTimer = window.setTimeout(() => {
+        const latest = get();
+        if (
+          latest.startAttempt.status === 'pending' &&
+          latest.startAttempt.cmdId === cmdId
+        ) {
+          const msg =
+            'Swarm failed to start (timeout 3.5 s): Planner received command but did not enter TAKEOFF. Check ROS terminal logs and controller node.';
+          set({
+            startAttempt: {
+              status: 'error',
+              cmdId,
+              errorCode: 'TIMEOUT_3_5S',
+              errorMessage: msg,
+              startedAtMs: null,
+            },
+          });
+          pushLog('ALERTS', 'error', 'START_FAILED', msg);
+        }
+      }, 3500);
+
+      await runtimeWsClient!.dispatchRawPublish(
+        cmdTopic,
+        'std_msgs/msg/String',
+        { data: JSON.stringify(cmdPayload) },
+        900
+      );
+    },
+
+    setWaveSpeed: async (scale) => {
+      const cur = get();
+      const clamped = Math.max(0.25, Math.min(1.5, scale));
+      const cmdTopic = cur.topicConfig.swarmCommandTopic || '/swarm/command';
+      const cmdPayload = {
+        cmd_id: `gcs_spd_${Date.now()}`,
+        action: 'SET_SPEED',
+        scale: clamped,
+      };
+      if (cur.sourceMode === 'mock') {
+        runtimeMockSim?.dispatchSwarmCommand(cmdPayload);
+        return;
+      }
+      if (!runtimeWsClient) return;
+      const res = await runtimeWsClient.dispatchRawPublish(
+        cmdTopic,
+        'std_msgs/msg/String',
+        { data: JSON.stringify(cmdPayload) },
+        900
+      );
+      pushLog(
+        'COMMANDS',
+        res.ok ? 'info' : 'error',
+        `SET_SPEED (${clamped.toFixed(2)}x)`,
+        res.message
+      );
+    },
+
+    landSingleDrone: async (droneNamespace) => {
+      const cur = get();
+      const cmdTopic = cur.topicConfig.swarmCommandTopic || '/swarm/command';
+      const cmdPayload = {
+        cmd_id: `gcs_land_${Date.now()}`,
+        action: 'LAND_DRONE',
+        drone_id: droneNamespace,
+      };
+      if (cur.sourceMode === 'mock') {
+        const res = runtimeMockSim?.dispatchSwarmCommand(cmdPayload) ?? {
+          ok: true,
+          detail: `Soft-landing ${droneNamespace}`,
+        };
+        set({
+          commandBanner: {
+            id: `bnr_${Date.now()}`,
+            isEStop: false,
+            ok: res.ok,
+            title: `LAND_DRONE (${droneNamespace}) — ACK (Mock)`,
+            detail: res.detail,
+            timestampMs: Date.now(),
+          },
+        });
+        return;
+      }
+      if (!runtimeWsClient) return;
+      const res = await runtimeWsClient.dispatchRawPublish(
+        cmdTopic,
+        'std_msgs/msg/String',
+        { data: JSON.stringify(cmdPayload) },
+        900
+      );
+      set({
+        commandBanner: {
+          id: `bnr_${Date.now()}`,
+          isEStop: false,
+          ok: res.ok,
+          title: res.ok
+            ? `LAND_DRONE (${droneNamespace}) — ROS ACK`
+            : `LAND_DRONE (${droneNamespace}) — FAILED`,
+          detail: res.message,
+          timestampMs: Date.now(),
+        },
+      });
+      pushLog(
+        'COMMANDS',
+        res.ok ? 'info' : 'error',
+        `LAND_DRONE (${droneNamespace})`,
+        res.message
+      );
+    },
+
+    confirmFloorClear: async (droneNamespace) => {
+      const cur = get();
+      const cmdTopic = cur.topicConfig.swarmCommandTopic || '/swarm/command';
+      const targetNs =
+        droneNamespace ?? cur.swarmState?.obstacle_hold_drones?.[0] ?? '';
+      const cmdPayload = {
+        cmd_id: `gcs_clr_${Date.now()}`,
+        action: 'CONFIRM_FLOOR_CLEAR',
+        ...(targetNs ? { drone_id: targetNs } : {}),
+      };
+      if (cur.sourceMode === 'mock') {
+        const res = runtimeMockSim?.dispatchSwarmCommand(cmdPayload) ?? {
+          ok: true,
+          detail: `Confirmed floor clear for ${targetNs || 'obstacle'}`,
+        };
+        set({
+          commandBanner: {
+            id: `bnr_${Date.now()}`,
+            isEStop: false,
+            ok: res.ok,
+            title: 'CONFIRM_FLOOR_CLEAR — ACK (Mock)',
+            detail: res.detail,
+            timestampMs: Date.now(),
+          },
+        });
+        return;
+      }
+      if (!runtimeWsClient) return;
+      const targets = droneNamespace
+        ? [droneNamespace]
+        : cur.swarmState?.obstacle_hold_drones ?? [''];
+      let allOk = true;
+      let lastMsg = '';
+      for (const ns of targets) {
+        const itemPayload = {
+          cmd_id: `gcs_clr_${Date.now()}_${ns}`,
+          action: 'CONFIRM_FLOOR_CLEAR',
+          ...(ns ? { drone_id: ns } : {}),
+        };
+        const res = await runtimeWsClient.dispatchRawPublish(
+          cmdTopic,
+          'std_msgs/msg/String',
+          { data: JSON.stringify(itemPayload) },
+          900
+        );
+        if (!res.ok) allOk = false;
+        lastMsg = res.message;
+      }
+      set({
+        commandBanner: {
+          id: `bnr_${Date.now()}`,
+          isEStop: false,
+          ok: allOk,
+          title: allOk ? 'CONFIRM_FLOOR_CLEAR — ROS ACK' : 'CONFIRM_FLOOR_CLEAR — FAILED',
+          detail: lastMsg,
+          timestampMs: Date.now(),
+        },
+      });
+      pushLog(
+        'COMMANDS',
+        allOk ? 'success' : 'error',
+        `CONFIRM_FLOOR_CLEAR${targetNs ? ` (${targetNs})` : ''}`,
+        lastMsg
+      );
+    },
 
     killOrEvictDrone: async (droneNamespace, reason = 'manual_disarm') => {
       const cur = get();
@@ -1825,6 +2214,18 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       pushLog('COMMANDS', 'warn', 'Self-Healing Test: Instant Kill Drone', msg);
     },
 
+    injectMockTumbleKill: () => {
+      if (get().sourceMode !== 'mock' || !runtimeMockSim) return;
+      const msg = runtimeMockSim.injectMockTumbleKill();
+      pushLog('COMMANDS', 'warn', 'Self-Healing Test: Tumble Kill (Branch B)', msg);
+    },
+
+    injectMockIgnoreKill: () => {
+      if (get().sourceMode !== 'mock' || !runtimeMockSim) return;
+      const msg = runtimeMockSim.injectMockIgnoreKill();
+      pushLog('COMMANDS', 'error', 'Self-Healing Test: Ignore Kill (Branch C)', msg);
+    },
+
     toggleCsvRecording: () => {
       const cur = get();
       if (!cur.isRecordingCsv) {
@@ -1907,7 +2308,9 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         cur.tour.openedPanel,
         track.steps[0]
       );
+      clearStartWatchdog();
       set({
+        startAttempt: IDLE_START_ATTEMPT,
         preFlightOpen: false,
         configDrawerOpen: false,
         ...panelPatch,
@@ -2267,12 +2670,16 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       });
     },
 
-    cancelPreFlightOverride: () =>
-      set({ overrideModal: { open: false, pendingCommand: null } }),
+    cancelPreFlightOverride: () => {
+      pendingStartOverride = false;
+      set({ overrideModal: { open: false, pendingCommand: null } });
+    },
 
     confirmPreFlightOverrideAndProceed: async () => {
       const cur = get();
       const pending = cur.overrideModal.pendingCommand;
+      const shouldStartSwarm = pendingStartOverride;
+      pendingStartOverride = false;
       if (!pending) {
         set({ overrideModal: { open: false, pendingCommand: null } });
         return;
@@ -2299,7 +2706,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       pushLog(
         'ALERTS',
         'warn',
-        `PREFLIGHT_OVERRIDE (${pending.toUpperCase()} — ${snap.swarm_verdict})`,
+        `PREFLIGHT_OVERRIDE (${(shouldStartSwarm ? 'START_SWARM' : pending).toUpperCase()} — ${snap.swarm_verdict})`,
         `Operator acknowledged ${snap.warnings.length} active warning(s) and proceeded: ${summaryReasons}`
       );
 
@@ -2310,7 +2717,11 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         acknowledged: true,
       });
 
-      await get().executeCommand(pending);
+      if (shouldStartSwarm) {
+        await get().requestStartSwarm({ skipPreflightGate: true });
+      } else {
+        await get().executeCommand(pending);
+      }
     },
 
     exportPreFlightCertificateJson: () => {

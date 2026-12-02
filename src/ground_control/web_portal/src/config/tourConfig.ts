@@ -27,8 +27,8 @@ export const TOUR_TRACKS: Record<TourTrackId, TourTrackConfig> = {
         summary:
           'Switch cleanly between offline 30 Hz synthetic telemetry (MOCK) and the two-lane live ROS 2 stack (LIVE WS: websocket_server + video_server).',
         highlights: [
-          'MOCK runs 100% locally in-browser with simulated ArUco odometry and fault responses.',
-          'LIVE WS streams real ROS 2 JSON telemetry on :8765 and MJPEG video on :8080.',
+          'LIVE WS enforces strict NA pure-hardware telemetry — showing AWAITING TELEMETRY with zero phantom (0, 0, 0) markers or false alarms until real ROS packets arrive.',
+          'MOCK runs 100% locally in-browser with full physics emulation, 3-branch kill testing, and single-drone soft landing.',
           'For live flight safety, this interactive walkthrough is only available in MOCK mode and auto-exits when switching to LIVE WS.',
         ],
         anchors: ['source-switcher'],
@@ -39,12 +39,12 @@ export const TOUR_TRACKS: Record<TourTrackId, TourTrackConfig> = {
       {
         id: 'formation-mode',
         phase: 'Setup',
-        title: 'Single Active Swarm Mode',
+        title: 'Single Active Swarm Mode & Separation Geometry',
         summary:
           'Toggle cleanly between Task 1: Line Wave and Task 2: Circular Wave so the 3D arena, 2D projection, KPIs, and validator reflect only one active formation.',
         highlights: [
-          'Mode changes run an atomic Stop -> Flush -> Restart transition sequence.',
-          'Trajectory rings, Z(t) history, and stale error latches flush cleanly so metrics never bleed across modes.',
+          'Circular Wave enforces a 2D XY cylindrical proximity guard (blocking vertical stacking & falling-drone impact), while Line Wave keeps 3D Euclidean separation.',
+          'Mode changes run an atomic Stop -> Flush -> Restart transition sequence so trajectory rings and error latches never bleed across modes.',
         ],
         anchors: ['mode-switcher'],
         interactive: false,
@@ -54,12 +54,12 @@ export const TOUR_TRACKS: Record<TourTrackId, TourTrackConfig> = {
       {
         id: 'fsm-stepper',
         phase: 'Setup',
-        title: 'Live 5-Stage FSM & Mission Clock',
+        title: 'Live Unified FSM & State Badges',
         summary:
-          'Monitor the active mission lifecycle (WAIT -> TAKEOFF -> ALIGN -> WAVE -> LAND), current wave cycle counter, and elapsed armed flight timer.',
+          'Monitor the active mission lifecycle — including READY_TO_START, SINGLE_LAND_HOLD, OBSTACLE_HOLD, nominal wave stages, cycle counter, and armed flight timer.',
         highlights: [
-          'Active stage highlights in electric blue (or amber when phase-frozen in hover).',
-          'Tracks completed wave cycles against totalCycles and armed flight clock in mm:ss.',
+          'READY_TO_START holds all drones idle on floor pads until operator clicks Start Swarm; SINGLE_LAND_HOLD lands one drone while survivors hold; OBSTACLE_HOLD latches unverified airborne hazards.',
+          'Displays NA in Live mode for unreceived telemetry fields instead of synthetic 0 values.',
         ],
         anchors: ['fsm-stepper'],
         interactive: false,
@@ -71,10 +71,10 @@ export const TOUR_TRACKS: Record<TourTrackId, TourTrackConfig> = {
         phase: 'Setup',
         title: '3-Color Pre-Flight Readiness Gate',
         summary:
-          'Inspect Green / Yellow / Red readiness rules, the 4-layer ROS Pipeline Strip, Primus V5 Motor Bench, and Isotropic 2D Algo Dry-Run inside the auto-opened validator.',
+          'Inspect Green / Yellow / Red readiness rules, the 4-layer ROS Pipeline Strip, Primus V5 Motor Bench, and Algo Dry-Run inside the auto-opened validator.',
         highlights: [
+          'Tab 3 Algo Dry-Run validates 2D XY planar separation for Circular Wave rings (N -> N-1 -> 2) alongside 16:9 VFOV crest clearance (Line Wave validates 3D separation).',
           'Green = all checks pass; Yellow = REQUIRED gates pass with OPTIONAL advisory active; Red = required gate, motor check, or physical sign-off pending.',
-          'Scroll freely inside the validator tabs to inspect sensor bounds, camera preview, and algo frustum geometry.',
           'The modal auto-opened for this step and closes automatically when you click Next, Back, or Stop Tour.',
         ],
         anchors: ['preflight-pill'],
@@ -86,12 +86,12 @@ export const TOUR_TRACKS: Record<TourTrackId, TourTrackConfig> = {
       {
         id: 'mission-controls',
         phase: 'Flight',
-        title: 'Guarded Mission Lifecycle Controls',
+        title: 'Start Swarm Gate, Speed Scaling & Recovery Bar',
         summary:
-          'Execute 2-step Arm/Disarm, sequential Takeoff / Align / Start Wave / Safe Land, phase-preserving Hover / Freeze, and clean session restarts.',
+          'Launch cleanly with Start Swarm, tune wave speed live (0.5x–1.25x), toggle Hover / Freeze, or respond to conditional OBSTACLE_HOLD / SINGLE_LAND_HOLD recovery bars.',
         highlights: [
-          'Arm and Takeoff are intercepted by the Pre-Flight Override modal whenever caution or warning flags remain active.',
-          'Hover / Freeze pauses the wave phase smoothly without dropping altitude or resetting formation state.',
+          'Webpage-first Start Swarm button releases READY_TO_START -> TAKEOFF with a 3.5 s closed-loop watchdog surfacing exact Coral Red root-cause errors if offline or missing odom.',
+          'Live Mid-Wave Speed Scaling (0.5x–1.25x) uses a smooth 0.6 s quintic ramp with zero setpoint jump; OBSTACLE_HOLD surfaces Land Surviving Drones / Confirm Floor Clear actions.',
         ],
         anchors: ['mission-controls'],
         interactive: false,
@@ -101,12 +101,12 @@ export const TOUR_TRACKS: Record<TourTrackId, TourTrackConfig> = {
       {
         id: 'fault-sim',
         phase: 'Flight',
-        title: 'Self-Healing Fault Simulator',
+        title: '3-Branch Self-Healing & Fault Simulator',
         summary:
-          'Inject offline faults to verify autonomous fault isolation, proximity hold guards, and non-crossing swarm contraction before hardware flights.',
+          'Inject offline faults to verify 3-branch KILL_AND_CLEAR logic, 2D XY proximity early-hold, and non-crossing N -> N-1 swarm contraction before hardware flights.',
         highlights: [
-          'Freeze Drone & Drop ArUco Odom test the 3s Fly-Grace + 3s Hover-Wait countdown and < 0.45 m proximity early-hold.',
-          'Drift Spike and Instant Kill exercise telemetry alerts, eviction, and smooth ring/line contraction.',
+          'Tumble Kill (Branch B) simulates mid-air flip + odom vanish -> 1.5 s ballistic wait -> N-1 shrink; Ignore Kill (Branch C) triggers OBSTACLE_HOLD until Confirm Floor Clear.',
+          'Freeze Drone (3s+3s), Drop Odom, Instant Kill (Branch A floor touchdown), and Drift Spike remain one-click testable offline.',
         ],
         anchors: ['mock-fault-injectors'],
         interactive: false,
@@ -118,10 +118,10 @@ export const TOUR_TRACKS: Record<TourTrackId, TourTrackConfig> = {
         phase: 'Viz',
         title: '3D Arena & 2D Projection Stage',
         summary:
-          'Inspect swarm geometry in the Three.js 3D Arena (Isometric / Side / Top-Down) or switch to the adaptive 2D projection view.',
+          'Inspect swarm geometry in the Three.js 3D Arena or switch to the adaptive 2D projection view with pure-hardware zero-phantom guards.',
         highlights: [
-          'Renders expected paths, actual trails, drift tethers, proximity beams, arena geofence box, and the 10 ft camera FOV cone.',
-          'Adapts automatically between Line Wave X-Z/Y-Z elevation and Circular Wave X-Y radar + Z(t) strip chart.',
+          'Unreceived Live drones remain hidden until first odom packet; LANDED drones dim cleanly on the floor pad.',
+          'Circular mode draws 2D XY proximity beams and pulsing Coral Red vertical hazard cylinders/rings whenever OBSTACLE_HOLD keeps an unverified drone in air.',
         ],
         anchors: ['viz-stage'],
         interactive: false,
@@ -146,12 +146,12 @@ export const TOUR_TRACKS: Record<TourTrackId, TourTrackConfig> = {
       {
         id: 'health-events',
         phase: 'Telemetry',
-        title: 'Swarm Health KPIs & Event Audit',
+        title: 'Swarm Health KPIs (2D XY / 3D) & Event Audit',
         summary:
-          'Track real-time RMS drift, pairwise separation d_min vs. d_safe, geofence/FOV compliance, ArUco lock %, and the timestamped event console.',
+          'Track RMS drift, mode-aware 2D XY / 3D pairwise separation d_min, geofence/FOV compliance, ArUco lock %, and timestamped event logs.',
         highlights: [
-          'Swarm Health surfaces immediate safety margins for inter-drone spacing and camera FOV containment.',
-          'Event Console filters ALERTS, COMMANDS, and FSM transitions with exact timestamps.',
+          'Live 2D XY (Circular) vs 3D (Line) badge beside Min Separation shows the exact separation law active; KPIs display NA before live telemetry arrives.',
+          'Event Console audits START_SWARM, START_FAILED, SET_SPEED, LAND_DRONE, OBSTACLE_HOLD, and CONFIRM_FLOOR_CLEAR with severity color tags.',
         ],
         anchors: ['swarm-health', 'event-console'],
         interactive: false,
@@ -161,12 +161,12 @@ export const TOUR_TRACKS: Record<TourTrackId, TourTrackConfig> = {
       {
         id: 'fleet-section',
         phase: 'Telemetry',
-        title: 'Scalable Drone Fleet & Overrides',
+        title: 'Drone Fleet Telemetry, Per-Drone Land & Kill',
         summary:
-          'Monitor individual drones with auto-scaling layouts (detailed cards for N <= 4, compact table for N = 5..10), drift bars, and per-drone fault overrides.',
+          'Monitor individual drones with auto-scaling layouts (cards for N <= 4, compact table for N = 5..10), strict NA readouts, and per-drone 2-step Land / Kill controls.',
         highlights: [
-          'Displays per-axis dX / dY / dZ drift bars, 1S battery voltage window, and progressive fault countdown pills.',
-          'Provides guarded 2-step Kill/Evict and Cancel Fault controls per namespace.',
+          'Per-drone 2-step Land soft-lands one drone in SINGLE_LAND_HOLD while surviving N-1 hold hover frozen, then smoothly reconfigures to N-1 wave.',
+          'Shows AWAITING TELEMETRY / NA before packets arrive, plus READY, ACTIVE, MONITORING, KILLING, LANDING, LANDED, and OBSTACLE HOLD lifecycle badges.',
         ],
         anchors: ['fleet-section'],
         scrollTargetAnchor: 'fleet-section',
@@ -179,10 +179,10 @@ export const TOUR_TRACKS: Record<TourTrackId, TourTrackConfig> = {
         phase: 'Telemetry',
         title: 'Live Continuous Graphs & 44-Col CSV',
         summary:
-          'Open the 5-tab real-time 30 s telemetry plotter or record synchronized 44-column flight CSV logs with an automatic Post-Flight Accuracy Report.',
+          'Open the 5-tab real-time 30 s telemetry plotter with pen-up null gaps or record synchronized 44-column flight CSV logs with NA null safety.',
         highlights: [
-          'Live Graphs plots IMU attitude, position, drift & d_min, battery/Hz, and speed/PWM on crisp studio canvases.',
-          'Stopping CSV recording compiles flight metrics into the Post-Flight Summary modal and exports the .csv file.',
+          'Live Graphs renders clean pen-up line breaks for missing null samples and shows NA in hover tooltips rather than faking zero lines.',
+          'Stopping CSV recording compiles flight metrics and exports all 44 columns cleanly with consistent NA formatting for unreceived values.',
         ],
         anchors: ['live-graphs-btn', 'csv-btn'],
         scrollTargetAnchor: 'live-graphs-btn',
@@ -215,7 +215,7 @@ export const TOUR_TRACKS: Record<TourTrackId, TourTrackConfig> = {
           'Inspect live ROS 2 topic rates/JSON payloads in Topics, and trigger immediate global emergency disarm anytime via single-click REMOTE E-STOP (Alt+Shift+X).',
         highlights: [
           'Topics Inspector verifies discovered ROS 2 topic names, message types, live Hz, and latest parsed payloads.',
-          'REMOTE E-STOP stays permanently unblurred and clickable throughout every step of this walkthrough.',
+          'Single-click REMOTE E-STOP immediately overrides every state including READY_TO_START, SINGLE_LAND_HOLD, and OBSTACLE_HOLD.',
         ],
         anchors: ['topics-btn', 'remote-estop'],
         interactive: false,

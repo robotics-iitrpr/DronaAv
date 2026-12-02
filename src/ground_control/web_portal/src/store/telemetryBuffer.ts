@@ -33,6 +33,9 @@ export interface MutableDroneTelemetry {
   hasTarget: boolean;
   hasBattery: boolean;
   hasArmed: boolean;
+  hasAttitude: boolean;
+  hasRc: boolean;
+  hasCmdVel: boolean;
   armed: boolean | null;
   armedSinceMs: number | null;
   position: Vec3;
@@ -84,6 +87,9 @@ function createEmptyDroneTelemetry(slot: DroneSlotConfig): MutableDroneTelemetry
     hasTarget: false,
     hasBattery: false,
     hasArmed: false,
+    hasAttitude: false,
+    hasRc: false,
+    hasCmdVel: false,
     armed: null,
     armedSinceMs: null,
     position: { x: 0, y: 0, z: 0 },
@@ -187,6 +193,14 @@ class HighRateTelemetryBuffer {
         }
       }
     }
+    const obstacleHoldSet = new Set<string>(
+      Array.isArray(snap.obstacle_hold_drones) ? snap.obstacle_hold_drones : []
+    );
+    const landedSet = new Set<string>(
+      Array.isArray(snap.landed_drones) ? snap.landed_drones : []
+    );
+    const landingNs = snap.landing_drone ?? null;
+
     for (const d of this.drones.values()) {
       const report = snap.drones?.[d.namespace];
       if (evictedMap.has(d.namespace) || report?.status === 'EVICTED') {
@@ -195,6 +209,25 @@ class HighRateTelemetryBuffer {
         d.hasTarget = false;
         d.armed = false;
         d.hasArmed = true;
+      } else if (
+        obstacleHoldSet.has(d.namespace) ||
+        report?.status === 'OBSTACLE_HOLD'
+      ) {
+        d.selfHealingStatus = 'OBSTACLE_HOLD';
+        d.evictedReason = null;
+        d.hasTarget = false;
+      } else if (landedSet.has(d.namespace) || report?.status === 'LANDED') {
+        d.selfHealingStatus = 'LANDED';
+        d.evictedReason = null;
+        d.hasTarget = false;
+        d.armed = false;
+        d.hasArmed = true;
+      } else if (
+        (landingNs !== null && d.namespace === landingNs) ||
+        report?.status === 'LANDING'
+      ) {
+        d.selfHealingStatus = 'LANDING';
+        d.evictedReason = null;
       } else if (
         report?.status === 'SUSPECT' ||
         snap.fault?.suspect_drone === d.namespace
@@ -297,12 +330,15 @@ class HighRateTelemetryBuffer {
     }
     if (rollDeg !== null && Number.isFinite(rollDeg)) {
       d.rollDeg = rollDeg;
+      d.hasAttitude = true;
     }
     if (pitchDeg !== null && Number.isFinite(pitchDeg)) {
       d.pitchDeg = pitchDeg;
+      d.hasAttitude = true;
     }
     if (yawDeg !== null && Number.isFinite(yawDeg)) {
       d.yawDeg = yawDeg;
+      d.hasAttitude = true;
     }
 
     d.lastOdomMs = nowMs;
@@ -379,6 +415,7 @@ class HighRateTelemetryBuffer {
     if (!d) return;
     d.cmdVel = { x: linear.x, y: linear.y, z: linear.z };
     d.cmdYawRate = yawRate;
+    d.hasCmdVel = true;
     d.hasCmdFeedback = true;
   }
 
@@ -386,6 +423,7 @@ class HighRateTelemetryBuffer {
     const d = this.drones.get(droneId);
     if (!d) return;
     d.rcPwm = pwm;
+    d.hasRc = true;
     d.hasCmdFeedback = true;
   }
 
@@ -520,7 +558,14 @@ class HighRateTelemetryBuffer {
 
     for (const id of this.orderedIds) {
       const d = this.drones.get(id);
-      if (!d || d.selfHealingStatus === 'EVICTED') continue;
+      if (
+        !d ||
+        d.selfHealingStatus === 'EVICTED' ||
+        d.selfHealingStatus === 'LANDED' ||
+        d.selfHealingStatus === 'OBSTACLE_HOLD'
+      ) {
+        continue;
+      }
       if (d.hasTarget && Number.isFinite(d.targetPosition.z) && d.targetPosition.z > 0.08) {
         targetSum += d.targetPosition.z;
         targetCount += 1;
