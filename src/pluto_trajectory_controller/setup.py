@@ -15,12 +15,8 @@ setup(
     ],
     install_requires=['setuptools'],
     zip_safe=True,
-<<<<<<< HEAD
-    maintainer='6739',
-=======
     maintainer='DronaAv',
     maintainer_email='nobody@example.com',
->>>>>>> c7f2ad3fee3e1a6fe25c115ad218d2326c887414
     description='Offboard cascaded position-velocity trajectory controller for Pluto 1.2 (MagisV2) drones.',
     license='GPL-3.0-or-later',
     tests_require=['pytest'],
