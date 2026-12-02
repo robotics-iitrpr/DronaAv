@@ -59,6 +59,7 @@ class UnifiedSwarmPreFlightValidator:
         t_rot: float = 12.0,
         t_wave: float = 6.0,
         d_safe: float = 0.40,
+        d_safe_xy: float = 0.40,
         v_max: float = 1.50,
         a_max: float = 2.00,
         land_v_max: float = 0.35,
@@ -74,6 +75,7 @@ class UnifiedSwarmPreFlightValidator:
         self.num_drones = max(2, int(num_drones))
         self.requested_radius = float(radius)
         self.d_safe = float(d_safe)
+        self.d_safe_xy = max(0.35, float(d_safe_xy), self.d_safe)
         self.line_spacing = compute_line_spacing(line_spacing, self.d_safe)
         self.line_axis_deg = float(line_axis_deg)
         self.z_base = float(z_base)
@@ -230,13 +232,12 @@ class UnifiedSwarmPreFlightValidator:
 
                 for i in range(len(pts)):
                     for j in range(i + 1, len(pts)):
-                        d = math.sqrt(
-                            (pts[i][0] - pts[j][0]) ** 2
-                            + (pts[i][1] - pts[j][1]) ** 2
-                            + (pts[i][2] - pts[j][2]) ** 2
+                        d_xy = math.hypot(
+                            pts[i][0] - pts[j][0],
+                            pts[i][1] - pts[j][1],
                         )
-                        if d < worst_min_sep:
-                            worst_min_sep = d
+                        if d_xy < worst_min_sep:
+                            worst_min_sep = d_xy
 
         return worst_min_sep, peak_speed
 
@@ -303,13 +304,12 @@ class UnifiedSwarmPreFlightValidator:
 
                 for i in range(len(pts)):
                     for j in range(i + 1, len(pts)):
-                        d = math.sqrt(
-                            (pts[i][0] - pts[j][0]) ** 2
-                            + (pts[i][1] - pts[j][1]) ** 2
-                            + (pts[i][2] - pts[j][2]) ** 2
+                        d_xy = math.hypot(
+                            pts[i][0] - pts[j][0],
+                            pts[i][1] - pts[j][1],
                         )
-                        if d < worst_min_sep:
-                            worst_min_sep = d
+                        if d_xy < worst_min_sep:
+                            worst_min_sep = d_xy
 
         return worst_min_sep, peak_speed, max_shift
 
@@ -515,7 +515,10 @@ class UnifiedSwarmPreFlightValidator:
                 min_dist = float('inf')
                 for i in range(n_act):
                     for j in range(i + 1, n_act):
-                        dists = np.linalg.norm(positions[i] - positions[j], axis=1)
+                        dists = np.hypot(
+                            positions[i, :, 0] - positions[j, :, 0],
+                            positions[i, :, 1] - positions[j, :, 1],
+                        )
                         pair_curves.append(dists)
                         cur_min = float(np.min(dists))
                         if cur_min < min_dist:
@@ -536,7 +539,7 @@ class UnifiedSwarmPreFlightValidator:
                     and (z_max <= self.geofence_max_z + 1e-9)
                 )
 
-                sep_ok = min_dist >= self.d_safe
+                sep_ok = min_dist >= self.d_safe_xy
                 vel_ok = max_vel <= self.v_max
                 acc_ok = (max_acc <= self.a_max) and (bank_deg <= 18.0)
                 fov_ok = (
@@ -549,11 +552,11 @@ class UnifiedSwarmPreFlightValidator:
                 status = 'PASS' if (sep_ok and vel_ok and acc_ok and fov_ok) else 'FAIL'
                 print(
                     f'  [Ring N={n_act} | R={rad:.2f}m | {360.0 / n_act:5.1f} deg] '
-                    f'min_d={min_dist:.3f}m (>= {self.d_safe:.2f}m), '
+                    f'min_d_xy={min_dist:.3f}m (>= {self.d_safe_xy:.2f}m), '
                     f'|v|_max={max_vel:.3f}m/s, |a|_max={max_acc:.3f}m/s^2, bank={bank_deg:.1f}deg, '
                     f'2D_FOV(R<={min(act_fov_x, act_fov_y):.2f}m)={"OK" if fov_ok else "CLIP"} -> {status}'
                 )
-                assert sep_ok, f'Ring N={n_act} separation violation: {min_dist:.3f}m'
+                assert sep_ok, f'Ring N={n_act} 2D XY separation violation: {min_dist:.3f}m'
                 assert vel_ok, f'Ring N={n_act} velocity violation: {max_vel:.3f}m/s'
                 assert acc_ok, f'Ring N={n_act} acceleration/bank violation: {max_acc:.3f}m/s^2 ({bank_deg:.1f}deg)'
                 assert fov_ok, (
@@ -567,10 +570,10 @@ class UnifiedSwarmPreFlightValidator:
                 n_from = counts_to_check[idx]
                 n_to = counts_to_check[idx + 1]
                 trans_sep, trans_spd = self.validate_polar_transition(n_from, n_to)
-                trans_ok = (trans_sep >= self.d_safe) and (trans_spd <= self.v_max)
+                trans_ok = (trans_sep >= self.d_safe_xy) and (trans_spd <= self.v_max)
                 print(
                     f'  [Polar Shrink {n_from} -> {n_to}] '
-                    f'min_d={trans_sep:.3f}m (>= {self.d_safe:.2f}m), '
+                    f'min_d_xy={trans_sep:.3f}m (>= {self.d_safe_xy:.2f}m), '
                     f'|v|_max={trans_spd:.3f}m/s -> {"PASS" if trans_ok else "FAIL"}'
                 )
                 assert trans_ok, f'Polar shrink {n_from}->{n_to} violated safety bounds'

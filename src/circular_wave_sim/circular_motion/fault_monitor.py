@@ -260,6 +260,7 @@ class SwarmFaultMonitor:
         dt: float,
         formation_airborne: bool,
         z_base: float = 1.30,
+        exempt_ids: Optional[Set[str]] = None,
     ) -> List[str]:
         """Evaluate all 50 Hz fault triggers, hysteresis, and correlated drops.
 
@@ -268,6 +269,7 @@ class SwarmFaultMonitor:
         now_f = float(now)
         dt_f = max(0.0, float(dt))
         airborne_check = bool(formation_airborne) and (float(z_base) > 0.60)
+        exempt_set = exempt_ids if exempt_ids is not None else set()
         self._prune_onset_window(now_f)
 
         for ns in self.drone_ids:
@@ -278,14 +280,19 @@ class SwarmFaultMonitor:
             # Update floor-drop persistence for BOTH active/suspect and evicted drones
             if (
                 not odom_lost
-                and rec.z < self.floor_z_threshold
-                and abs(rec.vz) < self.floor_vz_threshold
+                and rec.z <= self.floor_z_threshold
+                and abs(rec.vz) <= self.floor_vz_threshold
             ):
                 rec.grounded_streak_sec += dt_f
             else:
                 rec.grounded_streak_sec = 0.0
 
-            if rec.status == DroneHealthStatus.EVICTED:
+            if rec.status == DroneHealthStatus.EVICTED or ns in exempt_set:
+                if ns in exempt_set and rec.status == DroneHealthStatus.SUSPECT:
+                    rec.status = DroneHealthStatus.ACTIVE
+                    rec.fault_reason = None
+                    rec.fault_start_t = None
+                    rec.healthy_streak_sec = 0.0
                 continue
 
             if not odom_lost and rec.target_pose is not None:
@@ -359,15 +366,23 @@ class SwarmFaultMonitor:
         proximity_early_hold_dist: Optional[float] = None,
         grounded_exempt_z: Optional[float] = None,
         now: Optional[float] = None,
+        planar_xy: bool = False,
+        confirmed_grounded: Optional[Set[str]] = None,
     ) -> bool:
-        """Check whether any healthy active drone is within rear-end risk of suspect.
+        """Check whether any airborne drone is within proximity hold distance of suspect.
 
-        Computes horizontal/3D distance against the suspect drone's live pose
-        (or last_valid_pose if odometry dropped). Exempts ONLY if the suspect
-        has fresh odometry confirming it is already grounded (z < grounded_exempt_z).
+        When planar_xy=True (Circular Wave), checks 2D horizontal distance d_xy ignoring
+        vertical separation delta_z. When planar_xy=False (Line Wave), preserves 3D
+        Euclidean distance d_3d. Exempts ONLY drones in confirmed_grounded (or confirmed
+        freshly below grounded_exempt_z when confirmed_grounded is omitted).
         """
         suspect = self.records.get(suspect_id)
-        if suspect is None or suspect.status == DroneHealthStatus.EVICTED:
+        if suspect is None:
+            return False
+        if confirmed_grounded is not None:
+            if suspect_id in confirmed_grounded:
+                return False
+        elif suspect.status == DroneHealthStatus.EVICTED:
             return False
 
         thresh = (
@@ -397,15 +412,19 @@ class SwarmFaultMonitor:
             return False
 
         sx, sy, sz = suspect_pose
-        # Confirmed low/grounded with fresh odometry: out of the flight plane
-        if (not odom_lost) and (sz < exempt_z):
+        if confirmed_grounded is None and (not odom_lost) and (sz < exempt_z):
             return False
 
         for other_id in active_ids:
             if other_id == suspect_id:
                 continue
             other = self.records.get(other_id)
-            if other is None or other.status == DroneHealthStatus.EVICTED:
+            if other is None:
+                continue
+            if confirmed_grounded is not None:
+                if other_id in confirmed_grounded:
+                    continue
+            elif other.status == DroneHealthStatus.EVICTED:
                 continue
             other_pose = (
                 (other.x, other.y, other.z)
@@ -415,9 +434,11 @@ class SwarmFaultMonitor:
             if other_pose is None:
                 continue
             ox, oy, oz = other_pose
-            d_xy = math.hypot(ox - sx, oy - sy)
-            d_3d = math.sqrt((ox - sx) ** 2 + (oy - sy) ** 2 + (oz - sz) ** 2)
-            if min(d_xy, d_3d) < thresh:
+            if planar_xy:
+                dist = math.hypot(ox - sx, oy - sy)
+            else:
+                dist = math.sqrt((ox - sx) ** 2 + (oy - sy) ** 2 + (oz - sz) ** 2)
+            if dist < thresh:
                 return True
 
         return False

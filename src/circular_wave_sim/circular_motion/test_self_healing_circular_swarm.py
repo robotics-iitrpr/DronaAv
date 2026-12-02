@@ -6,10 +6,11 @@ Run with either:
   python3 -m unittest src/circular_wave_sim/circular_motion/test_self_healing_circular_swarm.py -v
 """
 
+import json
 import math
 from pathlib import Path
 import sys
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import unittest
 
 _MODULE_DIR = str(Path(__file__).resolve().parent)
@@ -17,6 +18,9 @@ if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
 from fault_monitor import DroneHealthStatus, SwarmFaultMonitor  # noqa: E402
+from nav_msgs.msg import Odometry  # noqa: E402
+import rclpy  # noqa: E402
+from rclpy.parameter import Parameter  # noqa: E402
 from ring_geometry import (  # noqa: E402
     LevelZSpline,
     LineReconfigSpline,
@@ -40,6 +44,9 @@ from ring_geometry import (  # noqa: E402
     solve_minimum_displacement_slots,
     wrap_angle_pi,
 )
+from std_msgs.msg import Bool, String  # noqa: E402
+from unified_healing_swarm import SwarmState, UnifiedHealingSwarmNode  # noqa: E402
+from preflight_circular_wave_validator import UnifiedSwarmPreFlightValidator  # noqa: E402
 
 
 class TestSelfHealingCircularSwarm(unittest.TestCase):
@@ -846,6 +853,541 @@ class TestSelfHealingCircularSwarm(unittest.TestCase):
                 'X3_2', ['X3_1', 'X3_2', 'X3_3', 'X3_4'], 0.45, now=1.0
             )
         )
+
+
+class TestUnifiedSwarmNodeEdgeCases(unittest.TestCase):
+    """Deterministic unit tests covering Wave 1 planner hardening features."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._owns_rclpy = False
+        if not rclpy.ok():
+            rclpy.init(args=[])
+            cls._owns_rclpy = True
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls._owns_rclpy and rclpy.ok():
+            rclpy.shutdown()
+
+    def _make_node(
+        self,
+        task: str = 'circle_wave',
+        wait_for_start_cmd: bool = False,
+        localization_source: str = 'sim',
+        extra_overrides: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[UnifiedHealingSwarmNode, List[float]]:
+        clock = [1.0]
+        overrides: Dict[str, Any] = {
+            'task': task,
+            'wait_for_start_cmd': wait_for_start_cmd,
+            'localization_source': localization_source,
+            'num_drones': 4,
+            'radius': 0.80,
+            'z_base': 1.30,
+            'amplitude': 0.25,
+            't_rot': 12.0,
+            't_wave': 6.0,
+        }
+        if extra_overrides:
+            overrides.update(extra_overrides)
+        node = UnifiedHealingSwarmNode(
+            default_task=task,
+            node_name=f'test_uhs_{id(clock)}',
+            cli_overrides=overrides,
+        )
+        node.timer.cancel()
+        node._now_sec = lambda: clock[0]  # type: ignore[method-assign]
+        self.addCleanup(node.destroy_node)
+        return node, clock
+
+    @staticmethod
+    def _feed_odom(
+        node: UnifiedHealingSwarmNode,
+        ns: str,
+        x: float,
+        y: float,
+        z: float,
+        vx: float = 0.0,
+        vy: float = 0.0,
+        vz: float = 0.0,
+    ) -> None:
+        msg = Odometry()
+        t = node._now_sec()
+        sec = int(t)
+        nsec = int((t - sec) * 1e9)
+        msg.header.stamp.sec = sec
+        msg.header.stamp.nanosec = nsec
+        msg.pose.pose.position.x = float(x)
+        msg.pose.pose.position.y = float(y)
+        msg.pose.pose.position.z = float(z)
+        msg.twist.twist.linear.x = float(vx)
+        msg.twist.twist.linear.y = float(vy)
+        msg.twist.twist.linear.z = float(vz)
+        node._odom_callback(msg, ns)
+
+    @staticmethod
+    def _send_cmd(node: UnifiedHealingSwarmNode, payload: Dict[str, Any]) -> None:
+        msg = String()
+        msg.data = json.dumps(payload)
+        node._swarm_command_callback(msg)
+
+    def _boot_to_active_wave(
+        self,
+        node: UnifiedHealingSwarmNode,
+        clock: List[float],
+        dt: float = 0.02,
+    ) -> None:
+        """Feed grounded odom -> airborne ideal tracking through TAKEOFF and ALIGN to WAVE."""
+        n = len(node.drone_namespaces)
+        if node.is_line_mode:
+            offsets = compute_line_slot_offsets(n, node.line_spacing, node.d_safe)
+            init_xy = [(offsets[i], 0.0) for i in range(n)]
+        else:
+            r = 0.80
+            init_xy = [
+                (
+                    r * math.cos((2.0 * math.pi * i) / float(n)),
+                    r * math.sin((2.0 * math.pi * i) / float(n)),
+                )
+                for i in range(n)
+            ]
+
+        for idx, ns in enumerate(node.drone_namespaces):
+            self._feed_odom(node, ns, init_xy[idx][0], init_xy[idx][1], 0.05)
+
+        if node.wait_for_start_cmd:
+            node._control_loop()
+            self.assertEqual(node.state, SwarmState.READY_TO_START)
+            self._send_cmd(node, {'cmd_id': 'boot-1', 'action': 'START_SWARM'})
+
+        for _ in range(700):  # up to 14 s
+            clock[0] = round(clock[0] + dt, 6)
+            for idx, ns in enumerate(node.active_drones):
+                p = node.last_commanded_poses.get(
+                    ns, (init_xy[idx][0], init_xy[idx][1], 0.05)
+                )
+                v = node.last_commanded_vels.get(ns, (0.0, 0.0, 0.0))
+                self._feed_odom(node, ns, p[0], p[1], p[2], v[0], v[1], v[2])
+            node._control_loop()
+            if node.state in (SwarmState.CIRCULAR_WAVE, SwarmState.LINE_WAVE):
+                # Warm up wave ramp completely (2.0 s)
+                for _ in range(110):
+                    clock[0] = round(clock[0] + dt, 6)
+                    for ns in node.active_drones:
+                        p = node.last_commanded_poses[ns]
+                        v = node.last_commanded_vels[ns]
+                        self._feed_odom(node, ns, p[0], p[1], p[2], v[0], v[1], v[2])
+                    node._control_loop()
+                return
+        self.fail(f'Failed to reach active wave; stuck in {node.state}')
+
+    # ------------------------------------------------------------------
+    # Group 1: Mid-Wave SET_SPEED Smooth Ramp, Clamping & Param Callback
+    # ------------------------------------------------------------------
+    def test_mid_wave_set_speed_ramp_clamping_and_fd_accuracy(self) -> None:
+        node, clock = self._make_node(task='circle_wave')
+        self._boot_to_active_wave(node, clock, dt=0.02)
+        self.assertEqual(node.state, SwarmState.CIRCULAR_WAVE)
+
+        # Clamping checks via SET_SPEED
+        self._send_cmd(node, {'cmd_id': 's-low', 'action': 'SET_SPEED', 'speed_scale': 0.05})
+        self.assertAlmostEqual(node.speed_scale_target, 0.25, places=6)
+        self.assertTrue(node.last_cmd_ack is not None and node.last_cmd_ack['ok'])
+
+        self._send_cmd(node, {'cmd_id': 's-high', 'action': 'SET_SPEED', 'speed_scale': 4.00})
+        self.assertAlmostEqual(node.speed_scale_target, 1.50, places=6)
+
+        # Reset cleanly back to 1.0x
+        node._begin_speed_ramp(1.0, 1.0, 1.0)
+        for _ in range(40):
+            clock[0] = round(clock[0] + 0.02, 6)
+            for ns in node.active_drones:
+                p = node.last_commanded_poses[ns]
+                self._feed_odom(node, ns, p[0], p[1], p[2])
+            node._control_loop()
+        self.assertAlmostEqual(node.speed_scale_current, 1.0, places=6)
+
+        # Parameter callback rejects invalid values & accepts valid update
+        bad_res = node._on_parameters_set([Parameter('speed_scale', Parameter.Type.DOUBLE, 0.10)])
+        self.assertFalse(bad_res.successful)
+        bad_tw = node._on_parameters_set([Parameter('t_wave', Parameter.Type.DOUBLE, 1.0)])
+        self.assertFalse(bad_tw.successful)
+        good_res = node._on_parameters_set([Parameter('t_wave', Parameter.Type.DOUBLE, 6.0)])
+        self.assertTrue(good_res.successful)
+
+        # Verify zero-jump smooth 1.0x -> 0.5x -> 1.25x and central FD < 1e-4 m/s
+        dt_fine = 0.002
+        self._send_cmd(node, {'cmd_id': 's-1', 'action': 'SET_SPEED', 'speed_scale': 0.50})
+        pos_hist: List[Tuple[float, float, float]] = []
+        vel_hist: List[Tuple[float, float, float]] = []
+        for k in range(700):  # 1.40 s fine sweep through 0.60 s ramp + settle
+            if k == 400:
+                self._send_cmd(node, {'cmd_id': 's-2', 'action': 'SET_SPEED', 'speed_scale': 1.25})
+            clock[0] = round(clock[0] + dt_fine, 6)
+            for ns in node.active_drones:
+                p = node.last_commanded_poses[ns]
+                v = node.last_commanded_vels[ns]
+                self._feed_odom(node, ns, p[0], p[1], p[2], v[0], v[1], v[2])
+            node._control_loop()
+            pos_hist.append(node.last_commanded_poses['X3_1'])
+            vel_hist.append(node.last_commanded_vels['X3_1'])
+
+        self.assertAlmostEqual(node.speed_scale_current, 1.25, places=3)
+        state_payload = node.build_swarm_state_dict(clock[0])
+        self.assertAlmostEqual(state_payload['formation']['speed_scale_current'], 1.25, places=3)
+        self.assertAlmostEqual(state_payload['formation']['effective_t_wave'], 4.8, places=2)
+
+        for idx in range(2, len(pos_hist) - 2):
+            step_jump = math.sqrt(
+                sum((pos_hist[idx][ax] - pos_hist[idx - 1][ax]) ** 2 for ax in range(3))
+            )
+            self.assertLess(step_jump, 0.01)
+            for ax in range(3):
+                fd = (pos_hist[idx + 1][ax] - pos_hist[idx - 1][ax]) / (2.0 * dt_fine)
+                self.assertLess(abs(vel_hist[idx][ax] - fd), 1e-4)
+
+    # ------------------------------------------------------------------
+    # Group 2: KILL_AND_CLEAR Branch A (Floor z Threshold & Persistence)
+    # ------------------------------------------------------------------
+    def test_kill_and_clear_branch_a_floor_threshold_and_reconfig(self) -> None:
+        node_hw, _ = self._make_node(localization_source='pluto')
+        self.assertAlmostEqual(node_hw.floor_z_threshold, 0.15, places=6)
+        self.assertAlmostEqual(node_hw.floor_vz_threshold, 0.10, places=6)
+        self.assertAlmostEqual(node_hw.floor_confirm_sec, 0.30, places=6)
+
+        node, clock = self._make_node(task='circle_wave', localization_source='sim')
+        self.assertAlmostEqual(node.floor_z_threshold, 0.12, places=6)
+        self.assertAlmostEqual(node.floor_confirm_sec, 0.25, places=6)
+        self._boot_to_active_wave(node, clock, dt=0.02)
+
+        self._send_cmd(node, {'cmd_id': 'k-a', 'action': 'KILL_DRONE', 'drone_id': 'X3_2'})
+        self.assertEqual(node.state, SwarmState.KILL_AND_CLEAR)
+        self.assertNotIn('X3_2', node.confirmed_grounded_drones)
+
+        # Hold X3_2 at z = 0.20 m (> 0.12 m) for 1.0 s -> MUST NOT clear!
+        for _ in range(50):
+            clock[0] = round(clock[0] + 0.02, 6)
+            for ns in node.active_drones:
+                p = node.last_commanded_poses[ns]
+                self._feed_odom(node, ns, p[0], p[1], p[2])
+            self._feed_odom(node, 'X3_2', 0.0, 0.80, 0.20, vz=0.0)
+            node._control_loop()
+            self.assertEqual(node.state, SwarmState.KILL_AND_CLEAR)
+
+        # Drop X3_2 to z = 0.10 m (<= 0.12 m, |vz| <= 0.08 m/s) for 0.30 s -> MUST clear 4 -> 3!
+        for _ in range(15):
+            clock[0] = round(clock[0] + 0.02, 6)
+            for ns in node.active_drones:
+                p = node.last_commanded_poses[ns]
+                self._feed_odom(node, ns, p[0], p[1], p[2])
+            self._feed_odom(node, 'X3_2', 0.0, 0.80, 0.10, vz=0.0)
+            node._control_loop()
+
+        self.assertIn('X3_2', node.confirmed_grounded_drones)
+        self.assertEqual(node.state, SwarmState.LEVEL_Z)
+        self.assertEqual(len(node.active_drones), 3)
+
+    # ------------------------------------------------------------------
+    # Group 3: KILL_AND_CLEAR Branch B (Tumble Kill + 1.5s Ballistic Wait)
+    # ------------------------------------------------------------------
+    def test_kill_and_clear_branch_b_tumble_kill_ballistic_wait(self) -> None:
+        node, clock = self._make_node(task='circle_wave', localization_source='sim')
+        self._boot_to_active_wave(node, clock, dt=0.02)
+
+        self._send_cmd(node, {'cmd_id': 'k-b', 'action': 'KILL_DRONE', 'drone_id': 'X3_3'})
+        self.assertEqual(node.state, SwarmState.KILL_AND_CLEAR)
+
+        # 3 downward pre-vanish samples (vz = -1.2 m/s) then odom disappears!
+        z_fall = 1.25
+        for _ in range(4):
+            clock[0] = round(clock[0] + 0.02, 6)
+            z_fall -= 0.04
+            for ns in node.active_drones:
+                p = node.last_commanded_poses[ns]
+                self._feed_odom(node, ns, p[0], p[1], p[2])
+            self._feed_odom(node, 'X3_3', -0.80, 0.0, z_fall, vz=-1.2)
+            node._control_loop()
+
+        # Vanish odom until 1.40 s after kill -> still in KILL_AND_CLEAR waiting ballistic time!
+        for _ in range(64):
+            clock[0] = round(clock[0] + 0.02, 6)
+            for ns in node.active_drones:
+                p = node.last_commanded_poses[ns]
+                self._feed_odom(node, ns, p[0], p[1], p[2])
+            node._control_loop()
+        self.assertEqual(node.state, SwarmState.KILL_AND_CLEAR)
+        self.assertNotIn('X3_3', node.confirmed_grounded_drones)
+
+        # Cross 1.50 s ballistic wait -> MUST confirm grounded & transition to LEVEL_Z (4->3)
+        for _ in range(10):
+            clock[0] = round(clock[0] + 0.02, 6)
+            for ns in node.active_drones:
+                p = node.last_commanded_poses[ns]
+                self._feed_odom(node, ns, p[0], p[1], p[2])
+            node._control_loop()
+        self.assertIn('X3_3', node.confirmed_grounded_drones)
+        self.assertEqual(node.state, SwarmState.LEVEL_Z)
+        self.assertEqual(len(node.active_drones), 3)
+
+    # ------------------------------------------------------------------
+    # Group 4: KILL_AND_CLEAR Branch C (OBSTACLE_HOLD + CONFIRM_FLOOR_CLEAR)
+    # ------------------------------------------------------------------
+    def test_kill_and_clear_branch_c_obstacle_hold_and_confirm_clear(self) -> None:
+        node, clock = self._make_node(task='circle_wave', localization_source='sim')
+        self._boot_to_active_wave(node, clock, dt=0.02)
+
+        # Position surviving X3_1 close in XY during check after OBSTACLE_HOLD
+        self._send_cmd(node, {'cmd_id': 'k-c', 'action': 'KILL_DRONE', 'drone_id': 'X3_2'})
+        self.assertEqual(node.state, SwarmState.KILL_AND_CLEAR)
+
+        # X3_2 ignores kill and keeps fresh odom hovering at z = 1.30 m past 2.00 s
+        for _ in range(105):  # 2.10 s
+            clock[0] = round(clock[0] + 0.02, 6)
+            for ns in node.active_drones:
+                p = node.last_commanded_poses[ns]
+                self._feed_odom(node, ns, p[0], p[1], p[2])
+            self._feed_odom(node, 'X3_2', 0.0, 0.80, 1.30, vz=0.0)
+            node._control_loop()
+
+        self.assertEqual(node.state, SwarmState.OBSTACLE_HOLD)
+        self.assertIn('X3_2', node.obstacle_hold_drones)
+        self.assertNotIn('X3_2', node.confirmed_grounded_drones)
+        self.assertAlmostEqual(node.current_radius, 0.80, places=2)  # ring NEVER shrunk
+
+        # Check X3_2 remains inside 2D XY proximity check while in OBSTACLE_HOLD
+        self._feed_odom(node, 'X3_1', 0.0, 0.80, 1.50, vz=0.0)
+        min_xy, pa, pb = node._min_airborne_separation_xy()
+        self.assertLess(min_xy, 0.10)
+        self.assertEqual({pa, pb}, {'X3_1', 'X3_2'})
+
+        # Operator sends CONFIRM_FLOOR_CLEAR -> clears OBSTACLE_HOLD and enters LEVEL_Z!
+        self._send_cmd(
+            node,
+            {
+                'cmd_id': 'clr-1',
+                'action': 'CONFIRM_FLOOR_CLEAR',
+                'drone_id': 'X3_2',
+                'reason': 'visual_confirm',
+            },
+        )
+        self.assertEqual(node.obstacle_hold_drones, [])
+        self.assertIn('X3_2', node.confirmed_grounded_drones)
+        self.assertEqual(node.state, SwarmState.LEVEL_Z)
+
+    # ------------------------------------------------------------------
+    # Group 5: SINGLE_LAND_HOLD (Circle Wave + Line Wave)
+    # ------------------------------------------------------------------
+    def test_single_land_hold_circle_and_line_wave(self) -> None:
+        for mode in ('circle_wave', 'line_wave'):
+            node, clock = self._make_node(task=mode, localization_source='sim')
+            self._boot_to_active_wave(node, clock, dt=0.02)
+            target = 'X3_2'
+            survivors = [ns for ns in node.active_drones if ns != target]
+
+            self._send_cmd(
+                node,
+                {
+                    'cmd_id': f'land-{mode}',
+                    'action': 'LAND_DRONE',
+                    'drone_id': target,
+                    'reason': 'operator_land',
+                },
+            )
+            self.assertEqual(node.state, SwarmState.SINGLE_LAND_HOLD)
+            self.assertEqual(node.landing_drone, target)
+
+            # Complete ~0.70 s brake phase
+            for _ in range(40):
+                clock[0] = round(clock[0] + 0.02, 6)
+                for ns in node.active_drones:
+                    p = node.last_commanded_poses[ns]
+                    v = node.last_commanded_vels[ns]
+                    self._feed_odom(node, ns, p[0], p[1], p[2], v[0], v[1], v[2])
+                node._control_loop()
+
+            self.assertEqual(node.state, SwarmState.SINGLE_LAND_HOLD)
+            frozen_poses = {ns: node.last_commanded_poses[ns] for ns in survivors}
+
+            # Step solo descent until target reaches touchdown z <= 0.12 m and confirms floor
+            landed_ok = False
+            for _ in range(350):  # up to 7.0 s
+                clock[0] = round(clock[0] + 0.02, 6)
+                for ns in survivors:
+                    p = node.last_commanded_poses[ns]
+                    # Verify survivors stay strictly frozen in (X,Y,Z) while descending
+                    for ax in range(3):
+                        self.assertAlmostEqual(p[ax], frozen_poses[ns][ax], places=6)
+                    self.assertEqual(node.last_commanded_vels[ns], (0.0, 0.0, 0.0))
+                    self._feed_odom(node, ns, p[0], p[1], p[2])
+                tp = node.last_commanded_poses[target]
+                tv = node.last_commanded_vels[target]
+                self._feed_odom(node, target, tp[0], tp[1], tp[2], tv[0], tv[1], tv[2])
+                node._control_loop()
+                if node.state == SwarmState.LEVEL_Z:
+                    landed_ok = True
+                    break
+
+            self.assertTrue(landed_ok, f'{mode} single land did not transition to LEVEL_Z')
+            self.assertIn(target, node.landed_drones)
+            self.assertIn(target, node.confirmed_grounded_drones)
+            self.assertIsNone(node.landing_drone)
+
+            # Advance through LEVEL_Z -> RECONFIG_XY -> N-1 active wave
+            reached_wave = False
+            for _ in range(350):
+                clock[0] = round(clock[0] + 0.02, 6)
+                for ns in node.active_drones:
+                    p = node.last_commanded_poses[ns]
+                    v = node.last_commanded_vels[ns]
+                    self._feed_odom(node, ns, p[0], p[1], p[2], v[0], v[1], v[2])
+                node._control_loop()
+                if node.state in (SwarmState.CIRCULAR_WAVE, SwarmState.LINE_WAVE):
+                    reached_wave = True
+                    break
+            self.assertTrue(reached_wave)
+            self.assertEqual(len(node.active_drones), 3)
+
+    # ------------------------------------------------------------------
+    # Group 6: READY_TO_START Gate & Missing-Odom Rejection
+    # ------------------------------------------------------------------
+    def test_ready_to_start_gate_and_missing_odom_rejection(self) -> None:
+        node, clock = self._make_node(task='circle_wave', wait_for_start_cmd=True)
+        # Only feed 2 of 4 odoms
+        self._feed_odom(node, 'X3_1', 0.80, 0.0, 0.05)
+        self._feed_odom(node, 'X3_2', 0.0, 0.80, 0.05)
+        node._control_loop()
+        self.assertEqual(node.state, SwarmState.WAITING_ODOM)
+        self.assertEqual(node.missing_odom_drones, ['X3_3', 'X3_4'])
+
+        # Rejects START_SWARM during WAITING_ODOM with missing drone list
+        self._send_cmd(node, {'cmd_id': 'st-1', 'action': 'START_SWARM'})
+        self.assertEqual(node.state, SwarmState.WAITING_ODOM)
+        assert node.last_cmd_ack is not None
+        self.assertFalse(node.last_cmd_ack['ok'])
+        self.assertIn('X3_3', node.last_cmd_ack['message'])
+        self.assertEqual(node.last_commanded_poses, {})
+
+        # Supply remaining 2 odoms -> transitions to READY_TO_START and stays grounded!
+        self._feed_odom(node, 'X3_3', -0.80, 0.0, 0.05)
+        self._feed_odom(node, 'X3_4', 0.0, -0.80, 0.05)
+        node._control_loop()
+        self.assertEqual(node.state, SwarmState.READY_TO_START)
+        for _ in range(20):
+            clock[0] = round(clock[0] + 0.02, 6)
+            for ns in node.active_drones:
+                rec = node.fault_monitor.records[ns]
+                self._feed_odom(node, ns, rec.x, rec.y, 0.05)
+            node._control_loop()
+            self.assertEqual(node.state, SwarmState.READY_TO_START)
+
+        # START_SWARM cleanly enters TAKEOFF
+        self._send_cmd(node, {'cmd_id': 'st-2', 'action': 'START_SWARM'})
+        self.assertEqual(node.state, SwarmState.TAKEOFF)
+        assert node.last_cmd_ack is not None
+        self.assertTrue(node.last_cmd_ack['ok'])
+
+    # ------------------------------------------------------------------
+    # Group 7: Circular-Only 2D XY Guard (3-Tick Debounce) vs Line 3D
+    # ------------------------------------------------------------------
+    def test_circular_2d_xy_debounce_vs_line_3d_euclidean(self) -> None:
+        # Circular Wave: identical (x, y) with delta_z = 0.60 m -> d_xy=0.0, d_3d=0.60
+        node_c, clock_c = self._make_node(task='circle_wave')
+        self._boot_to_active_wave(node_c, clock_c, dt=0.02)
+
+        p1 = node_c.last_commanded_poses['X3_1']
+        for tick in range(1, 5):
+            clock_c[0] = round(clock_c[0] + 0.02, 6)
+            for ns in node_c.active_drones:
+                if ns == 'X3_2':
+                    # Same XY as X3_1, separated vertically by 0.60 m (zero tracking fault by moving target off or setting odom)
+                    self._feed_odom(node_c, ns, p1[0], p1[1], p1[2] + 0.60)
+                else:
+                    p = node_c.last_commanded_poses[ns]
+                    self._feed_odom(node_c, ns, p[0], p[1], p[2])
+            node_c.fault_monitor.update_target_pose('X3_2', p1[0], p1[1], p1[2] + 0.60)
+            node_c._control_loop()
+            if tick < 3:
+                self.assertFalse(node_c._collision_frozen, f'Must debounce ticks 1-2 (tick={tick})')
+            else:
+                self.assertTrue(node_c._collision_frozen, 'MUST trigger 2D XY freeze at tick 3 (60 ms)')
+
+        # Validator 2D XY check catches XY violation (d_xy=1.131m < 1.20m) even when
+        # vertical amplitude (A=0.50m) makes 3D distance 1.334m > 1.20m.
+        import tempfile
+        val = UnifiedSwarmPreFlightValidator(
+            num_drones=4, radius=0.80, amplitude=0.50, d_safe=0.40, d_safe_xy=1.20
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaises(AssertionError) as ctx:
+                val.run_checks(Path(tmpdir) / 'val.png', task_filter='circle_wave')
+            self.assertIn('2D XY separation violation', str(ctx.exception))
+
+        # Nominal N=4 Circular + Line Wave validator passes cleanly
+        val_ok = UnifiedSwarmPreFlightValidator(num_drones=4, d_safe=0.40, d_safe_xy=0.40)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.assertTrue(val_ok.run_checks(Path(tmpdir) / 'ok.png', task_filter='both'))
+
+        # Line Wave: delta_xy = 0.30 m, delta_z = 0.50 m -> d_3d = 0.583 m >= 0.40 m -> MUST NOT freeze!
+        node_l, clock_l = self._make_node(task='line_wave')
+        self._boot_to_active_wave(node_l, clock_l, dt=0.02)
+        pa = node_l.last_commanded_poses['X3_1']
+        for _ in range(5):
+            clock_l[0] = round(clock_l[0] + 0.02, 6)
+            for ns in node_l.active_drones:
+                if ns == 'X3_2':
+                    self._feed_odom(node_l, ns, pa[0] + 0.30, pa[1], pa[2] + 0.50)
+                    node_l.fault_monitor.update_target_pose(ns, pa[0] + 0.30, pa[1], pa[2] + 0.50)
+                else:
+                    p = node_l.last_commanded_poses[ns]
+                    self._feed_odom(node_l, ns, p[0], p[1], p[2])
+            node_l._control_loop()
+            self.assertFalse(node_l._collision_frozen)
+
+    # ------------------------------------------------------------------
+    # Group 8: Grounded Pillar Off-Switch
+    # ------------------------------------------------------------------
+    def test_confirmed_grounded_pillar_off_switch(self) -> None:
+        node, clock = self._make_node(task='circle_wave')
+        self._boot_to_active_wave(node, clock, dt=0.02)
+
+        # Evict X3_2 and confirm Branch A grounded at (0.0, 0.80, 0.08)
+        self._send_cmd(node, {'cmd_id': 'k-off', 'action': 'KILL_DRONE', 'drone_id': 'X3_2'})
+        for _ in range(40):
+            clock[0] = round(clock[0] + 0.02, 6)
+            for ns in node.active_drones:
+                p = node.last_commanded_poses[ns]
+                self._feed_odom(node, ns, p[0], p[1], p[2])
+            self._feed_odom(node, 'X3_2', 0.0, 0.80, 0.08, vz=0.0)
+            node._control_loop()
+        self.assertIn('X3_2', node.confirmed_grounded_drones)
+
+        # Finish LEVEL_Z -> RECONFIG_XY -> 3-drone CIRCULAR_WAVE
+        for _ in range(300):
+            clock[0] = round(clock[0] + 0.02, 6)
+            for ns in node.active_drones:
+                p = node.last_commanded_poses[ns]
+                v = node.last_commanded_vels[ns]
+                self._feed_odom(node, ns, p[0], p[1], p[2], v[0], v[1], v[2])
+            self._feed_odom(node, 'X3_2', 0.0, 0.80, 0.08, vz=0.0)
+            node._control_loop()
+            if node.state == SwarmState.CIRCULAR_WAVE:
+                break
+        self.assertEqual(node.state, SwarmState.CIRCULAR_WAVE)
+
+        # Fly X3_1 directly overhead at (x_dead=0.0, y_dead=0.80, 1.30) -> MUST NOT freeze swarm!
+        for _ in range(6):
+            clock[0] = round(clock[0] + 0.02, 6)
+            for ns in node.active_drones:
+                if ns == 'X3_1':
+                    self._feed_odom(node, ns, 0.0, 0.80, 1.30)
+                    node.fault_monitor.update_target_pose(ns, 0.0, 0.80, 1.30)
+                else:
+                    p = node.last_commanded_poses[ns]
+                    self._feed_odom(node, ns, p[0], p[1], p[2])
+            self._feed_odom(node, 'X3_2', 0.0, 0.80, 0.08, vz=0.0)
+            node._control_loop()
+            self.assertFalse(node._collision_frozen)
 
 
 if __name__ == '__main__':
