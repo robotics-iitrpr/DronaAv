@@ -2178,6 +2178,9 @@ export class MockSwarmSimulator {
           msg: {
             data: Number(sim.batteryV.toFixed(3)),
             battery: Number(sim.batteryV.toFixed(3)),
+            current_ma: currentMa,
+            mah_drawn: Math.round(sim.mahDrawnTotal),
+            battery_warning: sim.batteryV < 3.55 ? 2 : sim.batteryV < 3.75 ? 1 : 0,
             roll: simRoll,
             pitch: simPitch,
             yaw: sim.yawDeg,

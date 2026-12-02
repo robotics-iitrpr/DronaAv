@@ -311,11 +311,23 @@ export class ConfigurableTopicAdapter {
       });
 
       const batteryTopic = resolveTopicTemplate(tpl.battery, slot, idx);
-      this.addRoute(batteryTopic, (msg) => {
+      this.addRoute(batteryTopic, (msg, nowMs) => {
         const voltage = extractNumberByPath(msg, fp.batteryVoltage);
         if (voltage !== undefined) {
           const normV = voltage > 15 ? voltage * 0.1 : voltage;
           telemetryBuffer.updateBattery(slot.id, normV);
+        }
+        const bWarn = extractNumberByPath(msg, 'battery_warning');
+        const cMa = extractNumberByPath(msg, 'current_ma');
+        const mDrawn = extractNumberByPath(msg, 'mah_drawn');
+        if (bWarn !== undefined || cMa !== undefined || mDrawn !== undefined) {
+          telemetryBuffer.updateFcBatteryTelemetry(
+            slot.id,
+            bWarn ?? null,
+            cMa ?? null,
+            mDrawn ?? null,
+            nowMs
+          );
         }
         const d = telemetryBuffer.drones.get(slot.id);
         if (!d) return;
