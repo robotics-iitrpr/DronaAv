@@ -16,6 +16,17 @@ MSP_EEPROM_WRITE = 250
 MSP_SET_POS= 216
 MSP_SET_COMMAND = 217
 
+# MagisV2 accelerometer scaling for MSP_RAW_IMU:
+#   src/main/drivers/accgyro_icm20948.cpp sets acc_1G = 512 * 8 counts/g.
+#   src/main/io/serial_msp.cpp divides accSmooth by 8 when acc_1G > 1024.
+# One MSP accelerometer count is therefore 512 counts/g, so a level axis
+# reading 512 in the raw payload corresponds to 1 g = 980.665 cm/s^2.
+ACC_1G_COUNTS = 512 * 8
+MSP_RAW_IMU_ACC_DIVISOR = 8
+MSP_ACC_COUNTS_PER_G = ACC_1G_COUNTS // MSP_RAW_IMU_ACC_DIVISOR
+STANDARD_GRAVITY_CM_S2 = 980.665
+MSP_ACC_TO_CM_S2 = STANDARD_GRAVITY_CM_S2 / MSP_ACC_COUNTS_PER_G
+
 IDLE = 0
 HEADER_START = 1
 HEADER_M = 2
@@ -138,9 +149,11 @@ class Protocol:
             FC_versionPatchLevel = self.read8()
 
         elif command == MSP_RAW_IMU:
-            acc_x = self.read_s16()
-            acc_y = self.read_s16()
-            acc_z = self.read_s16()
+            # MSP sends accSmooth / 8 (512 counts per g). Convert to cm/s^2
+            # so the accelerometer is exposed in physical units.
+            acc_x = self.read_s16() * MSP_ACC_TO_CM_S2
+            acc_y = self.read_s16() * MSP_ACC_TO_CM_S2
+            acc_z = self.read_s16() * MSP_ACC_TO_CM_S2
 
             gyro_x = self.read_s16()
             gyro_y = self.read_s16()
