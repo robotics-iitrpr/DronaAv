@@ -11,6 +11,7 @@
   <exec_depend>nav_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>pluto_msgs</exec_depend>
   <!-- Reuses the V4L2 save/restore helper from camera_calibration. -->
   <exec_depend>camera_calibration</exec_depend>
   <!-- OpenCV >= 4.7 with the aruco module is required (cv2.aruco.ArucoDetector).

@@ -108,6 +108,9 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('enable_failsafe', False)          # False: never auto-LAND/disarm; hold level on sensor loss, resume when data returns
         self.declare_parameter('failsafe_land_delay_sec', 1.00)   # (only if enable_failsafe) hold hover this long before LAND
         self.declare_parameter('failsafe_land_timeout_sec', 6.0)
+        self.declare_parameter('land_descent_speed', 0.25)        # m/s vertical descent speed using camera tracking
+        self.declare_parameter('land_touchdown_z', 0.035)         # m above floor at which motors disarm on touchdown
+        self.declare_parameter('land_timeout_sec', 8.0)           # max duration for precision landing before disarm
         # +1: rc_roll = 1500 + phi*rc_per_deg (standard RC: roll right = >1500). -1: original mapping.
         self.declare_parameter('roll_sign', 1.0)
         # Heading: keep the yaw the drone had when it was armed (ignores the yaw in the setpoint)
@@ -176,6 +179,9 @@ class PlutoTrajectoryController(Node):
         self.lost_throttle_offset = int(self.get_parameter('lost_throttle_offset').value)
         self.failsafe_land_delay = float(self.get_parameter('failsafe_land_delay_sec').value)
         self.failsafe_land_timeout = float(self.get_parameter('failsafe_land_timeout_sec').value)
+        self.land_descent_speed = max(0.05, float(self.get_parameter('land_descent_speed').value))
+        self.land_touchdown_z = float(self.get_parameter('land_touchdown_z').value)
+        self.land_timeout_sec = max(1.0, float(self.get_parameter('land_timeout_sec').value))
         self.roll_sign = 1.0 if float(self.get_parameter('roll_sign').value) >= 0.0 else -1.0
         self.yaw_rc_sign = 1.0 if float(self.get_parameter('yaw_rc_sign').value) >= 0.0 else -1.0
         self.yaw_sign = 1.0 if float(self.get_parameter('yaw_sign').value) >= 0.0 else -1.0
@@ -210,6 +216,11 @@ class PlutoTrajectoryController(Node):
         self.failsafe_landing = False
         self.failsafe_land_start = None
         self.last_land_cmd_sent = None
+        self.precision_landing = False
+        self.precision_land_start = None
+        self.land_x = 0.0
+        self.land_y = 0.0
+        self.land_z_start = 0.0
 
         # Enable mid-flight PID tuning via `ros2 param set`
         self.add_on_set_parameters_callback(self._on_parameters_set)
@@ -234,6 +245,9 @@ class PlutoTrajectoryController(Node):
         )
         self.sub_arm = self.create_subscription(
             Bool, self.arm_name, self._arm_topic_cb, 10
+        )
+        self.sub_land = self.create_subscription(
+            Bool, f'{prefix}_land', self._land_topic_cb, 10
         )
         self.srv_arm = self.create_service(
             SetBool, self.arm_name, self._arm_srv_cb
@@ -323,6 +337,8 @@ class PlutoTrajectoryController(Node):
             self.failsafe_landing = False
             self.failsafe_land_start = None
             self.last_land_cmd_sent = None
+            self.precision_landing = False
+            self.precision_land_start = None
             self.arm_start_time = self._now_sec()
             if self.last_odom_time is not None:
                 self.pos_d = self.pos_meas.copy()
@@ -344,6 +360,8 @@ class PlutoTrajectoryController(Node):
             self.failsafe_landing = False
             self.failsafe_land_start = None
             self.last_land_cmd_sent = None
+            self.precision_landing = False
+            self.precision_land_start = None
             self._reset_integrators(keep_vel_int=False)
             self.pub_armed.publish(Bool(data=False))
             self.get_logger().info(f'Drone {self.drone_id} DISARMED')
@@ -356,6 +374,26 @@ class PlutoTrajectoryController(Node):
         response.success = (self.is_armed == bool(request.data))
         response.message = f'Drone {self.drone_id} {"armed" if self.is_armed else "disarmed"}'
         return response
+
+    def _land_topic_cb(self, msg: Bool):
+        if msg.data and self.is_armed and not self.precision_landing and not self.failsafe_landing:
+            now = self._now_sec()
+            self.precision_landing = True
+            self.precision_land_start = now
+            # Lock current XY so the drone drops straight down from where SPACE was pressed
+            if self.last_odom_time is not None and (now - self.last_odom_time) <= self.odom_timeout:
+                self.land_x = float(self.pos_meas[0])
+                self.land_y = float(self.pos_meas[1])
+                self.land_z_start = float(self.pos_meas[2])
+            else:
+                self.land_x = float(self.pos_d[0])
+                self.land_y = float(self.pos_d[1])
+                self.land_z_start = float(self.pos_d[2])
+            self.get_logger().info(
+                f'Drone {self.drone_id}: precision LAND triggered at '
+                f'({self.land_x:.2f}, {self.land_y:.2f}, {self.land_z_start:.2f}) m '
+                f'at {self.land_descent_speed:.2f} m/s'
+            )
 
     def _odom_cb(self, msg: Odometry):
         p = msg.pose.pose.position
@@ -385,6 +423,8 @@ class PlutoTrajectoryController(Node):
         return int(np.clip(round(raw), self.rc_hover_min, self.rc_hover_max))
 
     def _setpoint_cb(self, msg: Odometry):
+        if self.precision_landing:
+            return
         p = msg.pose.pose.position
         v = msg.twist.twist.linear
         self.pos_d = np.array([p.x, p.y, p.z], dtype=np.float64)
@@ -553,6 +593,11 @@ class PlutoTrajectoryController(Node):
         imu_ok = self.last_imu_time is not None and (now - self.last_imu_time) <= self.imu_timeout
 
         if not (odom_ok and imu_ok):
+            if self.precision_landing:
+                self.precision_landing = False
+                self._reset_integrators(keep_vel_int=False)
+                self._run_failsafe_land(now)
+                return
             if self.sensor_loss_start is None:
                 self.sensor_loss_start = now
                 self.get_logger().warn(
@@ -587,13 +632,32 @@ class PlutoTrajectoryController(Node):
             self.get_logger().info(
                 f'Drone {self.drone_id}: holding heading {math.degrees(self.yaw_d) % 360.0:.0f} deg')
 
-        # If setpoints have timed out or not yet arrived, hold current position with zero velocity
-        setpoint_ok = (
-            self.last_setpoint_time is not None
-            and (now - self.last_setpoint_time) <= self.setpoint_timeout
-        )
-        if not setpoint_ok:
-            self.vel_d.fill(0.0)
+        if self.precision_landing:
+            land_elapsed = now - self.precision_land_start
+            z_target = self.land_z_start - self.land_descent_speed * land_elapsed
+            touched_down = (
+                (self.pos_meas[2] <= self.land_touchdown_z and (land_elapsed >= 0.25 or self.land_z_start <= self.land_touchdown_z))
+                or z_target <= -0.03
+                or land_elapsed >= self.land_timeout_sec
+            )
+            if touched_down:
+                self.get_logger().info(
+                    f'Drone {self.drone_id}: precision LAND touchdown at z={self.pos_meas[2]:.3f} m '
+                    f'({land_elapsed:.1f} s) -> DISARMING'
+                )
+                self._set_armed(False)
+                self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=False)
+                return
+            self.pos_d = np.array([self.land_x, self.land_y, z_target], dtype=np.float64)
+            self.vel_d = np.array([0.0, 0.0, -self.land_descent_speed], dtype=np.float64)
+        else:
+            # If setpoints have timed out or not yet arrived, hold current position with zero velocity
+            setpoint_ok = (
+                self.last_setpoint_time is not None
+                and (now - self.last_setpoint_time) <= self.setpoint_timeout
+            )
+            if not setpoint_ok:
+                self.vel_d.fill(0.0)
 
         phi_d, theta_d, thrust_d = self._compute_attitude_thrust()
         rc_r, rc_p, rc_t, rc_y = self._to_magis_rc(phi_d, theta_d, thrust_d)
