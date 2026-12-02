@@ -86,12 +86,12 @@ source ~/DronaAv/install/setup.bash
 
 Each drone has its own Wi-Fi/network identity. Record the values below for your fleet and keep real passwords out of public commits.
 
-| Drone ID | Drone AP SSID | Wi-Fi password | IP used by ROS 2 | Notes |
-|---|---|---|---|---|
-| `1` | `Pluto-<id>` | `<password>` | `<drone-1-ip>` | `192.168.4.1` in AP mode; router IP after STA |
-| `2` | `Pluto-<id>` | `<password>` | `<drone-2-ip>` | |
-| `3` | `Pluto-<id>` | `<password>` | `<drone-3-ip>` | |
-| `4` | `Pluto-<id>` | `<password>` | `<drone-4-ip>` | |
+| Drone ID | Drone AP SSID | Wi-Fi password |
+|---|---|---|
+| `1` | `Pluto_2026_2611` | `4637pluto` |
+| `2` | `Pluto_2026_2612` | `pluto4638` |
+| `3` | `Pluto_2026_2613` | `<password>` |
+| `4` | `Pluto_2026_2561` | `<password>` |
 
 To make a drone join your router/LAN:
 
