@@ -1,161 +1,137 @@
 # Multi-Drone Setup (ROS 2 Jazzy)
 
-This guide explains how to build, launch, and test multiple Pluto drones simultaneously using the `plutodrone` ROS 2 package.
+This guide covers running multiple Pluto drones from one ROS 2 computer. Each drone gets a unique `drone_id` and IP address; the ID namespaces every topic and service as `/dN_*`.
 
-## 1. Environment Setup
+Record each drone's network details in the table in the [root README](../README.md#3-drone-wi-fi-configuration).
 
-Open a terminal and source ROS 2 Jazzy and the DronaAv workspace:
-
-```bash
-source /opt/ros/jazzy/setup.bash
-cd ~/DronaAv
-source install/setup.bash
-```
-
-## 2. Build the Package
-
-Whenever the package is modified, rebuild it:
+## 1. Build
 
 ```bash
 cd ~/DronaAv
 source /opt/ros/jazzy/setup.bash
-colcon build --packages-select plutodrone
+colcon build --symlink-install --packages-up-to plutodrone plutoserver
 source install/setup.bash
 ```
 
-## 3. Launch Multiple Drones
+## 2. Launch the drone bridges
 
-Use the launch file to start multiple drones. Each drone is assigned a unique ID and IP address.
+The `plutodrone.launch.py` file accepts `num_drones` (`1..4`) and up to four IP arguments.
 
-### Launch two drones
-
-```bash
-ros2 launch plutodrone plutodrone.launch.py \
-    num_drones:=2 \
-    drone1_ip_address:=<DRONE_1_IP> \
-    drone2_ip_address:=<DRONE_2_IP>
-```
-
-Example:
+Two drones:
 
 ```bash
 ros2 launch plutodrone plutodrone.launch.py \
-    num_drones:=2 \
-    drone1_ip_address:=10.145.20.249 \
-    drone2_ip_address:=10.145.20.41
+  num_drones:=2 \
+  drone1_ip_address:=<drone-1-ip> \
+  drone2_ip_address:=<drone-2-ip>
 ```
 
-### Launch a single drone
+One drone:
 
 ```bash
 ros2 launch plutodrone plutodrone.launch.py \
-    num_drones:=1 \
-    drone1_ip_address:=<DRONE_IP>
+  num_drones:=1 \
+  drone1_ip_address:=<drone-1-ip>
 ```
 
-**Important:** Use `ros2 launch` for multi-drone execution. Running `plutonode` directly using `ros2 run` does not configure the multiple drone instances through the launch file.
-
-## 4. ROS 2 Multi-Drone Architecture
-
-Each drone receives its own ROS interfaces.
-
-| Interface | Drone 1 | Drone 2 |
-|---|---|---|
-| Node | `/pluto_node_d1` | `/pluto_node_d2` |
-| Command topic | `/d1_drone_command` | `/d2_drone_command` |
-| Autonomous command topic | `/d1_drone_ap_command` | `/d2_drone_ap_command` |
-| Input key topic | `/d1_input_key` | `/d2_input_key` |
-| Service client | `/d1_pluto_service` | `/d2_pluto_service` |
-
-Each drone instance maintains its own:
-- TCP socket connection
-- Protocol instance
-- Communication parser
-- Read and write threads
-- Command topic subscriptions
-- Service client
-
-This separates the ROS communication interfaces for individual drones.
-
-## 5. Verify the Running Nodes
-
-In another terminal, source the workspace:
+Four drones:
 
 ```bash
-source /opt/ros/jazzy/setup.bash
-cd ~/DronaAv
-source install/setup.bash
+ros2 launch plutodrone plutodrone.launch.py \
+  num_drones:=4 \
+  drone1_ip_address:=<drone-1-ip> \
+  drone2_ip_address:=<drone-2-ip> \
+  drone3_ip_address:=<drone-3-ip> \
+  drone4_ip_address:=<drone-4-ip>
 ```
 
-List the active nodes:
+The launch file starts nodes named `pluto_node_d1` … `pluto_node_dN`. All IP arguments default to `192.168.1.143`; always override them with the real addresses.
+
+**Use `ros2 launch` for multi-drone runs.** Starting several `ros2 run plutodrone plutonode` processes manually works, but you must set both `drone_id` and `ip_address` correctly for every instance.
+
+## 3. Launch the telemetry servers
+
+`plutoserver.launch.py` always starts four servers, `pluto_server_d1` … `pluto_server_d4`:
+
+```bash
+ros2 launch plutoserver plutoserver.launch.py
+```
+
+Each server provides `/dN_pluto_service` and publishes `/dN_sensor_data`. Servers for unused drone IDs are harmless.
+
+For a single server:
+
+```bash
+ros2 run plutoserver plutoserver --ros-args -p drone_id:=1
+```
+
+## 4. Per-drone ROS interfaces
+
+For drone ID `N`:
+
+| Interface | Name | Type | Direction |
+|---|---|---|---|
+| Node | `/pluto_node_dN` | — | `plutodrone` bridge |
+| Manual command | `/dN_drone_command` | `custom_msgs/msg/PlutoMsg` | Consumed by `plutodrone` |
+| Autopilot command | `/dN_drone_ap_command` | `custom_msgs/msg/PlutoMsgAP` | Consumed by `plutodrone` |
+| Telemetry service | `/dN_pluto_service` | `custom_msgs/srv/PlutoPilot` | `plutodrone` → `plutoserver` |
+| Sensor data | `/dN_sensor_data` | `custom_msgs/msg/SensorMsg` | Published by `plutoserver` |
+| Keyboard input | `/dN_input_key` | `std_msgs/msg/Int16` | `keyCommand` → `keyHandling` |
+| Arm/disarm | `/dN_arm` | `std_msgs/msg/Bool` topic; `std_srvs/srv/SetBool` service | Localization publishes the topic; the controller subscribes and serves the service |
+
+Each drone instance has its own TCP socket, protocol/parser state, read/write threads, and ROS interfaces.
+
+## 5. Keyboard control for one drone
+
+```bash
+ros2 launch plutoserver drone_comb.launch.py drone_id:=2
+```
+
+This starts `key_command_d2` and `key_handling_d2`, publishing to `/d2_drone_command`. Run one keyboard handler per drone, and never run it at the same time as the trajectory controller for the same drone.
+
+See the [plutoserver README](../src/pluto_ros2_package/plutoserver/README.md) for the key map.
+
+## 6. Verify
 
 ```bash
 ros2 node list
-```
+ros2 topic list
+ros2 service list
 
-Inspect individual drone nodes:
-
-```bash
 ros2 node info /pluto_node_d1
 ros2 node info /pluto_node_d2
-```
 
-Check command topic connections:
-
-```bash
 ros2 topic info /d1_drone_command -v
 ros2 topic info /d2_drone_command -v
+
+ros2 topic echo /d1_sensor_data --once
+ros2 topic echo /d2_sensor_data --once
 ```
 
-## 6. Test Flight Sequence
+Expected node names include `pluto_node_d1` … and `pluto_server_d1` …; service/topic names should follow the per-drone table.
 
-The package provides a test flight sequence executable to test the command interface for individual drones.
-
-### Test Drone 1
+## 7. Test flight sequence (propellers removed)
 
 ```bash
 ros2 run plutodrone test_flight_sequence --ros-args -p drone_id:=1
-```
-
-### Test Drone 2
-
-```bash
 ros2 run plutodrone test_flight_sequence --ros-args -p drone_id:=2
 ```
 
-The test sequence consists of:
+Sequence: `BOX_ARM` → `TAKEOFF` → `HOVER` → `YAW` → `YAW_NEUTRAL` → `LAND` → `END`. The test node waits for a subscriber on the selected drone's command topic before starting.
 
-1. BOX_ARM
-2. TAKEOFF
-3. HOVER
-4. YAW
-5. YAW_NEUTRAL
-6. LAND
-7. END
+## 8. Multi-drone cautions
 
-The `drone_id` parameter selects the ROS interface used by the test node.
+- Verify the physical drone-to-IP mapping before every flight. A successful TCP connection does not prove which drone is at the other end.
+- Use a router/DHCP reservation so each drone keeps a stable IP.
+- Do not run two command sources for the same drone. Check publishers with `ros2 topic info /dN_drone_command -v`.
+- Keep drone IDs consistent across bridge, server, localization, planner, and logger.
+- For localization/control split across PCs, use the same `ROS_DOMAIN_ID` and sync clocks.
+- Perform initial routing and arm/disarm tests with propellers removed.
+- Keep an emergency landing/disarm procedure ready.
 
-## 7. Monitor Drone Commands
+## Related documentation
 
-Monitor the command topics independently:
-
-```bash
-ros2 topic echo /d1_drone_command
-ros2 topic echo /d2_drone_command
-```
-
-Monitor autonomous command topics:
-
-```bash
-ros2 topic echo /d1_drone_ap_command
-ros2 topic echo /d2_drone_ap_command
-```
-
-## 8. Important Notes
-
-- Drone IP addresses are supplied as launch arguments and may change depending on the network.
-- The `drone_id` parameter selects the ROS interface, while the IP address determines the network endpoint.
-- Successful ROS topic communication and TCP connection do not, by themselves, establish the physical identity of the drone responding at an IP address.
-- Verify the physical drone-to-IP mapping before flight.
-- Perform initial command and routing tests with propellers removed.
-- Keep an emergency landing procedure ready before conducting flight tests.
+- [Root quick start](../README.md)
+- [plutodrone README](../src/pluto_ros2_package/plutodrone/README.md)
+- [plutoserver README](../src/pluto_ros2_package/plutoserver/README.md)
+- [System architecture](system_architecture.md)

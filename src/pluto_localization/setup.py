@@ -23,7 +23,6 @@ setup(
     entry_points={
         'console_scripts': [
             'aruco_localization = pluto_localization.aruco_localization_node:main',
-            'calibrate_camera = pluto_localization.calibrate_camera:main',
         ],
     },
 )

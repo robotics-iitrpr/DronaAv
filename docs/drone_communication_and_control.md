@@ -2,7 +2,7 @@
 
 ## 1. Network and MSP communication
 
-The ROS 2 computer communicates with Pluto over Wi-Fi using a TCP socket. The network address and port are configured in `plutodrone/Common.py`. The current setup uses TCP port `23`; the Pluto IP address must match the address assigned by the connected network.
+The ROS 2 computer communicates with Pluto over Wi-Fi using a TCP socket. The port is configured in `plutodrone/Common.py` (`23`); the drone IP is supplied through the `ip_address` parameter of `plutodrone` or through the `droneN_ip_address` launch arguments. The IP must match the address assigned by the connected network.
 
 The communication protocol used between the computer and the flight controller is MSP (MultiWii Serial Protocol). MSP messages contain a header, payload length, command identifier, optional payload, and checksum.
 
@@ -35,13 +35,15 @@ The protocol decoder reads multi-byte values in little-endian order. It includes
 | MSP command | Telemetry | Decoding used by the current code |
 |---|---|---|
 | `MSP_ATTITUDE` (108) | Roll, pitch, yaw | Roll and pitch are signed 16-bit values divided by 10 to obtain degrees. Yaw is read as an unsigned 16-bit value in degrees. |
-| `MSP_RAW_IMU` (102) | Accelerometer, gyroscope, magnetometer | Nine signed 16-bit values: three axes for each sensor. |
+| `MSP_RAW_IMU` (102) | Accelerometer, gyroscope, magnetometer | Nine signed 16-bit values: three axes for each sensor. Accelerometer counts are converted to cm/s^2 (512 counts = 1 g = 980.665 cm/s^2); gyroscope and magnetometer values remain raw firmware counts. |
 | `MSP_ALTITUDE` (109) | Altitude and vario | Signed 32-bit altitude in centimetres divided by 100 to obtain metres; signed 16-bit vario follows. |
 | `MSP_ANALOG` (110) | Battery information | Unsigned 16-bit battery voltage in millivolts divided by 1000 to obtain volts, followed by current, consumed mAh, remaining mAh, state-of-charge byte, and warning byte. |
 | `MSP_RC` (105) | RC input channels | Eight 16-bit channel values: roll, pitch, yaw, throttle, and AUX1–AUX4. |
 | `MSP_ACC_TRIM` (240) | Accelerometer trim | Pitch and roll trim values. |
 
-The raw IMU fields are passed through as decoded integer samples. Their physical-unit conversion and sensor calibration should not be assumed to have been performed by the ROS 2 decoder.
+The accelerometer fields are converted from firmware counts to cm/s^2 in `Protocol.py`. MagisV2 sets `acc_1G = 4096` counts per g in `accgyro_icm20948.cpp`, then sends `accSmooth / 8` in `MSP_RAW_IMU` (`serial_msp.cpp`), so one MSP accelerometer count is 512 counts/g and the conversion is `raw * 980.665 / 512`. A level axis reading about `512` in the raw payload therefore becomes about `980.665 cm/s^2`.
+
+The gyroscope and magnetometer fields are still passed through as decoded integer samples; their physical-unit conversion and sensor calibration are not performed by the ROS 2 decoder.
 
 ### Attitude: what ROS 2 receives and what firmware does
 
@@ -117,7 +119,7 @@ The current `MSP_ANALOG` decoder assigns `rssi = 0`; the service's RSSI field is
 
 `PlutoNode.py` subscribes to two command topics.
 
-**`/drone_command` – `custom_msgs/msg/PlutoMsg`**
+**`/dN_drone_command` – `custom_msgs/msg/PlutoMsg`**
 
 Contains:
 - `rc_roll`
@@ -132,7 +134,7 @@ Contains:
 
 The callback copies the RC and AUX channel values into the manual RC array. It also handles the trim command path, including sending the trim update and EEPROM-write requests when trim changes are processed.
 
-**`/drone_ap_command` – `custom_msgs/msg/PlutoMsgAP`**
+**`/dN_drone_ap_command` – `custom_msgs/msg/PlutoMsgAP`**
 
 Contains four RC channel values, a command type, and a Pluto index. The callback copies the four channels into the autopilot RC array.
 
@@ -179,13 +181,13 @@ The condition is evaluated when:
 Within that condition, the firmware triggers crash handling and disarms if either:
 - the absolute roll inclination exceeds `700` deci-degrees (70 degrees);
 - the absolute pitch inclination exceeds `700` deci-degrees (70 degrees); or
-- the absolute X- or Y-axis acceleration sample exceeds `12000`.
+- the absolute X- or Y-axis raw acceleration sample (`accSmooth`, 4096 counts/g) exceeds `12000` (≈ `2.9 g`).
 
 The firmware checks this condition in its main flight-control loop. This is a MagisV2 safety behaviour, not a ROS 2 threshold. ROS 2 receives attitude telemetry but does not implement or replace this crash-disarm logic.
 
 ## 6. Telemetry service
 
-`PlutoNode.py` creates a client for the `pluto_service` service. It fills a `PlutoPilot` request with the currently returned telemetry fields:
+`PlutoNode.py` creates a client for the `/dN_pluto_service` service. It fills a `PlutoPilot` request with the currently returned telemetry fields:
 
 - roll, pitch, yaw;
 - accelerometer, gyroscope, and magnetometer axes;
@@ -193,9 +195,9 @@ The firmware checks this condition in its main flight-control loop. This is a Ma
 - battery voltage; and
 - RSSI field.
 
-`PlutoServer.py` provides the matching service. Its current callback logs the received sensor, attitude, altitude, battery, and RSSI values. It sets `response.rc_aux1 = 1800` and returns the response. The other response channel fields are not actively populated in the server code provided.
+`PlutoServer.py` provides the matching service. Its current callback logs the received sensor, attitude, altitude, battery, and RSSI values, republishes them as `custom_msgs/msg/SensorMsg` on `/dN_sensor_data`, sets `response.rc_aux1 = 1800`, and returns the response. The other response channel fields are not actively populated in the server code provided.
 
-This service currently demonstrates telemetry transfer and a basic response path. It should not be described as a full autonomous controller or as a ROS telemetry publisher.
+This service currently demonstrates telemetry transfer and a basic response path. It is not a full autonomous controller; the sensor topic is the live telemetry output used by other nodes.
 
 ## 7. Operational safety
 

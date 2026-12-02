@@ -1,8 +1,10 @@
 # Camera calibration and real xyz error check
 
-This document describes the working ChArUco calibration flow for the
-ceiling-mounted `/dev/video1` camera and how to verify it with real drone
-trajectories.
+This document covers the calibration model, expected results, and real-world
+xyz error validation for the ceiling-mounted `/dev/video1` camera.
+
+For the quick command reference, launch arguments, and troubleshooting table,
+use the package README: [`src/camera_calibration/README.md`](../src/camera_calibration/README.md).
 
 ## Source of truth
 

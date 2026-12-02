@@ -1,218 +1,208 @@
-# DronaAv – Pluto ROS 2 Integration
+# DronaAv
 
-ROS 2 interface for the Drona Aviation Pluto quadrotor running MagisV2 firmware. The repository provides Wi-Fi configuration, MSP communication, telemetry decoding, ROS 2 command interfaces, and keyboard-control nodes.
+ROS 2 Jazzy workspace for **Drona Aviation Pluto** quadrotors running **MagisV2** firmware. The workspace provides the Wi-Fi/MSP bridge, drone command interfaces, overhead-camera localization, camera calibration, trajectory control, and a WebSocket ground-control bridge.
 
-The integration is split between the ROS 2 computer-side software and the flight controller:
+**Start here if you are new:** follow sections 1–5 in order, then use the package references in section 6 for details.
 
-- **ROS 2 side:** connects to the drone over Wi-Fi, exchanges MSP packets, exposes command and service interfaces, and provides keyboard-control nodes.
-- **MagisV2 side:** reads the incoming RC channels, estimates the drone's attitude, runs the flight-control and motor-mixing loops, and applies firmware safety logic.
+## System at a glance
 
-For the detailed data paths and control responsibilities, see:
-- [System architecture](docs/system_architecture.md)
-- [Drone communication and control](docs/drone_communication_and_control.md)
-- [Camera calibration and real xyz error check](docs/camera_calibration.md)
+```text
+Overhead camera ──> pluto_localization ──> /dN_odom ──┐
+                                                      ▼
+Trajectory planner ─────────────────────> pluto_trajectory_controller
+                                                      │
+                                                      ▼
+                                         /dN_drone_command
+                                                      │
+Keyboard / GCS ───────────────────────────────────────┤
+                                                      ▼
+                                      plutodrone (MSP over TCP)
+                                                      │
+                                                      ▼
+                                         MagisV2 flight controller
+                                                      │
+                                      /dN_pluto_service ──> plutoserver
+                                                      │
+                                                      ▼
+                                              /dN_sensor_data
+```
 
-## Repository structure
+The flight controller always owns the real-time stabilization, motor mixing, arming, and safety logic. ROS 2 supplies commands and consumes telemetry; it does not replace the firmware flight loop.
+
+## Repository layout
 
 ```text
 DronaAv/
-├── README.md
-├── docs/
-│   ├── system_architecture.md
-│   └── drone_communication_and_control.md
-└── src/
-    ├── drone_sim/
-    └── pluto_ros2_package/
-        ├── custom_msgs/
-        │   ├── msg/
-        │   │   ├── PlutoMsg.msg
-        │   │   └── PlutoMsgAP.msg
-        │   │
-        │   └── srv/
-        │       └── PlutoPilot.srv
-        ├── plutodrone/
-        │   └── plutodrone/
-        │       ├── Common.py
-        │       ├── Communication.py
-        │       ├── Protocol.py
-        │       ├── PlutoNode.py
-        │       └── pluto_config_wifi.py
-        └── plutoserver/
-            ├── launch/
-            │   └── drone_comb.launch.py
-            └── plutoserver/
-                ├── PlutoServer.py
-                ├── key_command.py
-                ├── key_handling.py
-                ├── readInput.py
-                └── RequestData.py
+├── README.md                         # quick start (this file)
+├── docs/                             # architecture, MSP, calibration, multi-drone
+├── src/
+│   ├── pluto_ros2_package/
+│   │   ├── custom_msgs/              # ROS messages and services
+│   │   ├── plutodrone/               # Pluto TCP/MSP bridge
+│   │   └── plutoserver/              # telemetry service + keyboard nodes
+│   ├── camera_calibration/           # ChArUco calibration + V4L2 + error logger
+│   ├── pluto_localization/           # overhead ArUco -> /dN_odom
+│   ├── pluto_trajectory_controller/  # offboard controller and test planners
+│   └── ground_control/               # WebSocket ROS topic bridge
+├── camera_calibration.npz            # local camera calibration (generated)
+├── camera_settings.yaml              # local V4L2 settings (generated)
+├── hover_logger.py                   # flight CSV logger
+└── analyze_hover.py                  # flight CSV analysis
 ```
 
-### ROS 2 packages
+## 1. Prerequisites
 
-| Package | Purpose |
-|---|---|
-| `custom_msgs` | Defines the Pluto command messages and `PlutoPilot` service. |
-| `plutodrone` | Implements the drone connection, MSP packet handling, telemetry decoding, and RC command transmission. |
-| `plutoserver` | Provides the `pluto_service` server and keyboard-control nodes. |
-| `drone_sim` | Contains the simulation package, models, worlds, and launch resources. |
+- Ubuntu with **ROS 2 Jazzy**
+- Python 3
+- OpenCV with ArUco/ChArUco support (`opencv-contrib-python >= 4.7`)
+- `numpy`, `pyyaml`
+- Optional camera tools: `qv4l2`, `v4l2-ctl` (`v4l-utils`)
+- The PC and drone on the same network, with **TCP port 23** reachable
 
-## 1. PC setup
-
-The current workspace targets **Ubuntu with ROS 2 Jazzy** and Python 3.
-
-Install ROS 2 Jazzy by following the official [ROS 2 Jazzy installation guide](https://docs.ros.org/en/jazzy/Installation.html).
-
-Source ROS 2:
+## 2. Build the workspace
 
 ```bash
-source /opt/ros/jazzy/setup.bash
-```
-
-Install the common build and dependency tools:
-
-```bash
-sudo apt update
-sudo apt install -y git python3-pip python3-colcon-common-extensions python3-rosdep
-```
-
-Initialize rosdep if it has not already been initialized:
-
-```bash
-sudo rosdep init
-rosdep update
-```
-
-If `rosdep init` reports that it has already been initialized, continue with `rosdep update`.
-
-## 2. Clone the repository
-
-Create a workspace and clone the hardware branch:
-
-```bash
-mkdir -p ~/DronaAv_ws/src
-cd ~/DronaAv_ws/src
-git clone -b pluto_hardware https://github.com/robotics-iitrpr/DronaAv.git
-```
-
-The resulting layout is:
-
-```text
-~/DronaAv_ws/
-└── src/
-    └── DronaAv/
-```
-
-## 3. Install dependencies and build
-
-Run these commands from the workspace root:
-
-```bash
-cd ~/DronaAv_ws
+cd ~/DronaAv
 source /opt/ros/jazzy/setup.bash
 rosdep install --from-paths src --ignore-src -r -y
 colcon build --symlink-install
 source install/setup.bash
 ```
 
-To source ROS 2 and this workspace automatically in new terminals, add the following lines to `~/.bashrc`:
+If the system OpenCV is too old for `cv2.aruco.ArucoDetector`:
+
+```bash
+pip install "opencv-contrib-python>=4.7"
+```
+
+Source both ROS 2 and this workspace in every new terminal:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-source ~/DronaAv_ws/install/setup.bash
+source ~/DronaAv/install/setup.bash
 ```
 
-Then reload the shell configuration:
+## 3. Drone Wi-Fi configuration
 
-```bash
-source ~/.bashrc
-```
+Each drone has its own Wi-Fi/network identity. Record the values below for your fleet and keep real passwords out of public commits.
 
-## 4. Configure the Pluto Wi-Fi connection
+| Drone ID | Drone AP SSID | Wi-Fi password | IP used by ROS 2 | Notes |
+|---|---|---|---|---|
+| `1` | `Pluto-<id>` | `<password>` | `<drone-1-ip>` | `192.168.4.1` in AP mode; router IP after STA |
+| `2` | `Pluto-<id>` | `<password>` | `<drone-2-ip>` | |
+| `3` | `Pluto-<id>` | `<password>` | `<drone-3-ip>` | |
+| `4` | `Pluto-<id>` | `<password>` | `<drone-4-ip>` | |
 
-The Pluto can be configured to join an external Wi-Fi network so that the computer and drone communicate over the same network.
+To make a drone join your router/LAN:
 
-1. Connect the computer to the Pluto's Wi-Fi access point.
-2. Run the Wi-Fi configuration utility:
+1. Connect the laptop to that drone's access point.
+2. Run:
 
    ```bash
    ros2 run plutodrone pluto_config_wifi
    ```
 
-3. Enter the external Wi-Fi network details when prompted.
-4. Connect the computer to that same external Wi-Fi network.
-5. Find the IP address assigned to the Pluto by the router. The address may change when DHCP assigns a new lease.
-6. Update the drone IP address in:
-
-   ```text
-   src/pluto_ros2_package/plutodrone/plutodrone/Common.py
-   ```
-
-7. Verify that the configured address is reachable:
+3. Enter the router **SSID** and **password** when prompted. The utility connects to `192.168.4.1:23`, sends the `+++AT STA` command, and switches the drone to station mode.
+4. Reconnect the laptop to the same router/LAN.
+5. Find the IP assigned to the drone and record it in the table above.
+6. Verify reachability:
 
    ```bash
-   ping <PLUTO_IP_ADDRESS>
+   ping <drone-ip>
    ```
 
-The current communication configuration uses TCP port `23`. Confirm the IP address and port in `Common.py` before running the nodes. Do not assume that a previously used IP address will remain valid on a different router or after reconnecting.
+The SSID must not contain spaces. If the router changes DHCP leases, reserve a fixed IP for each drone.
 
-## 5. Run the ROS 2 nodes
+## 4. Run one drone (recommended first test)
 
-Open terminals with the ROS 2 and workspace environments sourced.
+Use four terminals, all sourced as shown in section 2 and started from `~/DronaAv`.
 
-**Terminal 1 – drone interface:**
-
-```bash
-ros2 run plutodrone plutonode
-```
-
-This node opens the network connection to the Pluto, receives MSP telemetry, and sends RC channel commands.
-
-**Terminal 2 – Pluto service server:**
+**Terminal 1 — Pluto bridge**
 
 ```bash
-ros2 run plutoserver plutoserver
+ros2 run plutodrone plutonode --ros-args \
+  -p drone_id:=1 -p ip_address:=<drone-1-ip>
 ```
 
-This starts the `pluto_service` server. It receives telemetry requests from `plutonode` and logs the received values. The current server implementation returns a fixed `rc_aux1` value of `1800`; it is not currently a complete autonomous command-generation service.
-
-**Terminal 3 – keyboard control:**
+**Terminal 2 — telemetry service and sensor publisher**
 
 ```bash
-ros2 launch plutoserver drone_comb.launch.py
+ros2 run plutoserver plutoserver --ros-args -p drone_id:=1
 ```
 
-The launch file is intended to start the keyboard command and keyboard handling nodes. In the source currently documented, `generate_launch_description()` builds the launch description but does not return it; add `return ld` at the end of that function before relying on this launch command.
+**Terminal 3 — overhead localization**
 
-## 6. ROS 2 command interfaces
+```bash
+ros2 launch pluto_localization aruco_localization.launch.py \
+  drone_id:=1 marker_id:=0 camera_index:=2 camera_device:=/dev/video2
+```
 
-The main command topics are:
+**Terminal 4 — choose one command source**
 
-| Interface | Type | Role |
-|---|---|---|
-| `/drone_command` | `custom_msgs/msg/PlutoMsg` | Manual RC channels, auxiliary channels, command type, trim values, and autopilot flag. |
-| `/drone_ap_command` | `custom_msgs/msg/PlutoMsgAP` | Four-channel autopilot RC command input. |
-| `pluto_service` | `custom_msgs/srv/PlutoPilot` | Carries decoded telemetry to the service server and returns eight RC/auxiliary response fields. |
+```bash
+# Option A: keyboard control
+ros2 launch plutoserver drone_comb.launch.py drone_id:=1
 
-The exact message fields and data flow are described in [Drone communication and control](docs/drone_communication_and_control.md).
+# Option B: trajectory controller + hover test
+ros2 launch pluto_trajectory_controller hover.launch.py \
+  drone_id:=1 z_hover:=0.40
+```
 
-## 7. Troubleshooting checks
+Only one node may publish to `/d1_drone_command` at a time. Do not run keyboard control and the trajectory controller together.
 
-- **Package or executable not found:** source both ROS 2 Jazzy and the workspace, then rebuild if necessary.
-- **Drone connection fails:** check that the computer and Pluto are on the same network, confirm the Pluto IP in `Common.py`, and test reachability with `ping`.
-- **Connection works intermittently:** check whether the router has changed the Pluto's DHCP address. Consider a DHCP reservation on the router if a stable address is required.
-- **Build fails:** run `rosdep install` from the workspace root and inspect the first package-specific build error.
-- **No telemetry or commands:** confirm that the drone interface node is running and that the network connection is established.
+Before flying, calibrate the camera/floor and verify `/d1_odom`. See [pluto_localization/README.md](src/pluto_localization/README.md).
 
-## 8. Safety
+## 5. Quick health checks
 
-- Remove the propellers during initial connection checks, software tests, and bench debugging.
-- Verify the drone IP address and network before starting the interface.
-- Keep the drone disarmed while checking command and telemetry paths.
-- Test flight commands in a clear, controlled area and maintain a safe distance.
-- MagisV2 contains its own flight-control and safety logic. Do not assume that a ROS 2 command overrides firmware protections.
+```bash
+ros2 node list
+ros2 topic list
+ros2 topic hz /d1_odom
+ros2 topic echo /d1_sensor_data --once
+ros2 service list | grep d1
+```
 
-## References
+With propellers removed, you can exercise the command path with:
 
-- [ROS 2 Jazzy documentation](https://docs.ros.org/en/jazzy/)
-- [Drona Aviation ROS package / Pluto resources](https://github.com/DronaAviation)
+```bash
+ros2 run plutodrone test_flight_sequence --ros-args -p drone_id:=1
+```
+
+For multiple drones, use the launch file and the dedicated guide:
+
+```bash
+ros2 launch plutodrone plutodrone.launch.py \
+  num_drones:=2 \
+  drone1_ip_address:=<drone-1-ip> \
+  drone2_ip_address:=<drone-2-ip>
+```
+
+See [Multi-drone setup](docs/multi_drone_setup.md) for four-drone launches, interfaces, and checks.
+
+## 6. Package and documentation map
+
+**Status:** the primary completed packages are `pluto_ros2_package`, `camera_calibration`, and `pluto_localization`. `pluto_trajectory_controller` is under active development, and `ground_control` is a utility bridge.
+
+| Area | Read this |
+|---|---|
+| Documentation index | [docs/README.md](docs/README.md) |
+| System architecture and responsibility split | [docs/system_architecture.md](docs/system_architecture.md) |
+| MSP protocol, telemetry, command path | [docs/drone_communication_and_control.md](docs/drone_communication_and_control.md) |
+| Camera calibration deep dive and xyz error check | [docs/camera_calibration.md](docs/camera_calibration.md) |
+| Multi-drone setup | [docs/multi_drone_setup.md](docs/multi_drone_setup.md) |
+| `pluto_ros2_package` overview | [src/pluto_ros2_package/README.md](src/pluto_ros2_package/README.md) |
+| `custom_msgs` interfaces | [src/pluto_ros2_package/custom_msgs/README.md](src/pluto_ros2_package/custom_msgs/README.md) |
+| `plutodrone` bridge | [src/pluto_ros2_package/plutodrone/README.md](src/pluto_ros2_package/plutodrone/README.md) |
+| `plutoserver` service/keyboard | [src/pluto_ros2_package/plutoserver/README.md](src/pluto_ros2_package/plutoserver/README.md) |
+| `camera_calibration` | [src/camera_calibration/README.md](src/camera_calibration/README.md) |
+| `pluto_localization` | [src/pluto_localization/README.md](src/pluto_localization/README.md) |
+| `pluto_trajectory_controller` | [src/pluto_trajectory_controller/README.md](src/pluto_trajectory_controller/README.md) |
+| `ground_control` WebSocket bridge | [src/ground_control/README.md](src/ground_control/README.md) |
+
+## 7. Safety
+
+- Remove propellers for every bench, network, and command-path test.
+- Keep the drone disarmed until the IP mapping, topic mapping, and emergency stop are verified.
+- Verify the physical drone-to-IP mapping before every flight; a successful TCP connection does not prove which drone is on the other end.
+- Keep a clear flight area and a tested disarm/land procedure.
+- Do not bypass or replace MagisV2 arming, crash-detection, or landing protections.

@@ -38,7 +38,7 @@ This package contains the drone-side ROS 2 interface.
 
 This package contains:
 
-- `PlutoServer.py`: ROS 2 service server for `pluto_service`. It logs the telemetry fields received from `plutonode` and currently sets `rc_aux1` to `1800` in its response.
+- `PlutoServer.py`: ROS 2 service server for `/dN_pluto_service`. It logs the telemetry fields received from `plutonode`, publishes them as `SensorMsg` on `/dN_sensor_data`, and currently sets `rc_aux1` to `1800` in its response.
 - `key_command.py`, `key_handling.py`, and related input modules: keyboard command generation and handling.
 
 The service server's current implementation is a basic telemetry receiver/logging endpoint. It should not be described as a complete autonomous controller.
@@ -72,19 +72,20 @@ PlutoNode.py
   - fills PlutoPilot service request
         |
         v
-pluto_service
+/dN_pluto_service
         |
         v
 PlutoServer.py
   - receives request
   - logs telemetry
+  - publishes /dN_sensor_data
   - returns current response fields
 ```
 
 The telemetry values decoded by `Protocol.py` include:
 
 - Roll, pitch, and yaw from `MSP_ATTITUDE`.
-- Accelerometer, gyroscope, and magnetometer samples from `MSP_RAW_IMU`.
+- Accelerometer samples (converted to cm/s^2) and raw gyroscope and magnetometer samples from `MSP_RAW_IMU`.
 - Altitude and vertical speed (vario) from `MSP_ALTITUDE`.
 - Battery voltage, current, consumed capacity, remaining capacity, state of charge, and warning from `MSP_ANALOG`.
 - RC channel values from `MSP_RC`.
@@ -98,9 +99,9 @@ The current analog decoder sets RSSI to `0`; therefore the RSSI field in the ser
 ```text
 Keyboard / ROS 2 command source
         |
-        +---- /drone_command  (PlutoMsg)
+        +---- /dN_drone_command  (PlutoMsg)
         |
-        +---- /drone_ap_command (PlutoMsgAP)
+        +---- /dN_drone_ap_command (PlutoMsgAP)
                        |
                        v
                  PlutoNode.py
@@ -135,7 +136,7 @@ The autopilot blending code is present in `PlutoNode.py`, but the command callba
 | Network connection | Opens and manages the socket connection. | Responds to MSP communication. |
 | RC command source | Receives manual/autopilot channel messages and sends RC values. | Interprets the received RC channels. |
 | Attitude telemetry | Requests and decodes the reported attitude values. | Estimates and reports the attitude. |
-| IMU telemetry | Decodes the raw accelerometer, gyroscope, and magnetometer fields. | Samples and prepares sensor data for MSP responses. |
+| IMU telemetry | Decodes accelerometer values to cm/s^2; forwards gyroscope and magnetometer fields in raw firmware counts. | Samples and prepares sensor data for MSP responses. |
 | Stabilization | Does not implement the flight controller's inner stabilization loop. | Runs the flight-control and stabilization logic. |
 | Motor mixing/output | Does not directly perform the flight controller's motor-output loop. | Mixes control outputs and drives the motors. |
 | Crash/safety handling | Does not replace firmware safety checks. | Applies arming, flight-mode, crash-detection, and disarm logic. |
@@ -146,4 +147,15 @@ The autopilot blending code is present in `PlutoNode.py`, but the command callba
 - The roll/pitch/yaw values in ROS 2 are telemetry reported by MagisV2, not an independent ROS-side attitude estimate.
 - The service server currently logs telemetry and returns a fixed auxiliary-channel value. It is not currently implementing a closed-loop autonomy algorithm.
 - Extra battery and vertical-speed fields decoded internally by `Protocol.py` are not yet exposed through the current service interface.
-- The keyboard launch file should return its `LaunchDescription` object (`return ld`) for the launch system to use it.
+- The keyboard nodes publish raw RC commands; they do not run the trajectory controller or firmware stabilization loop.
+
+## 6. Package documentation
+
+- [`pluto_ros2_package`](../src/pluto_ros2_package/README.md)
+- [`custom_msgs`](../src/pluto_ros2_package/custom_msgs/README.md)
+- [`plutodrone`](../src/pluto_ros2_package/plutodrone/README.md)
+- [`plutoserver`](../src/pluto_ros2_package/plutoserver/README.md)
+- [`camera_calibration`](../src/camera_calibration/README.md)
+- [`pluto_localization`](../src/pluto_localization/README.md)
+- [`pluto_trajectory_controller`](../src/pluto_trajectory_controller/README.md)
+- [`ground_control`](../src/ground_control/README.md)

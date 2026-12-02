@@ -1,5 +1,7 @@
 # `pluto_trajectory_controller`
 
+> **Status:** active development. Treat this package as evolving; verify parameter defaults against `trajectory_controller_node.py` before flight.
+
 Offboard cascaded position–velocity trajectory controller ROS 2 package for **Pluto 1.2** quadcopters running **MagisV2** firmware (`ANGLE` mode with `BARO_MODE` **OFF** and `HEADFREE_MODE` **OFF**).
 
 This node takes external localization (`Odometry`), raw onboard IMU yaw (`SensorMsg`), and trajectory setpoints (`Odometry`), computes 3D thrust-vectoring attitude and thrust commands, compensates MagisV2's `lookupPitchRollRC` RC expo curve into `1000–2000 µs` PWM, and publishes `custom_msgs/msg/PlutoMsg` to `plutodrone`.
