@@ -54,10 +54,10 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('mass_kg', 0.058)
 
         # --- Cascaded PID gains (drone-agnostic: inner XY integral absorbs per-drone tilt bias) ---
-        self.declare_parameter('kp_pos', [1.0, 1.0, 2.2])
-        self.declare_parameter('ki_pos', [0.08, 0.08, 0.12])
-        self.declare_parameter('kp_vel', [2.0, 2.0, 5.0])
-        self.declare_parameter('ki_vel', [0.25, 0.25, 0.40])
+        self.declare_parameter('kp_pos', [1.6, 1.6, 2.0])
+        self.declare_parameter('ki_pos', [0.12, 0.12, 0.12])
+        self.declare_parameter('kp_vel', [2.3, 2.3, 5.0])
+        self.declare_parameter('ki_vel', [0.30, 0.30, 0.60])
         self.declare_parameter('kd_vel', [0.0, 0.0, 0.0])
 
         # --- MagisV2 ANGLE mode (BARO_MODE OFF) RC scaling ---

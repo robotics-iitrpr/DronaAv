@@ -22,11 +22,11 @@ controls:
   exposure_time_absolute:
     flags: ''
     type: int
-    value: 303
+    value: 120
   gain:
     flags: ''
     type: int
-    value: 0
+    value: 64
   power_line_frequency:
     flags: ''
     type: menu
@@ -34,11 +34,11 @@ controls:
   saturation:
     flags: ''
     type: int
-    value: 134
+    value: 32
   sharpness:
     flags: ''
     type: int
-    value: 255
+    value: 60
   white_balance_automatic:
     flags: ''
     type: bool
