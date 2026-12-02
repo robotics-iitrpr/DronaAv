@@ -68,9 +68,9 @@ class Px4TrajectoryController(Node):
 
         self.declare_parameter("vehicle_name", "x500_0")
         self.declare_parameter("control_rate_hz", 50.0)
-        self.declare_parameter("kp_pos", [1.0, 1.0, 1.0])
+        self.declare_parameter("kp_pos", [0.6, 0.6, 0.8])
         self.declare_parameter("ki_pos", [0.08, 0.08, 0.03])
-        self.declare_parameter("kp_vel", [2.0, 2.0, 2.5])
+        self.declare_parameter("kp_vel", [1.2, 1.2, 1.5])
         self.declare_parameter("ki_vel", [0.25, 0.25, 0.15])
         self.declare_parameter("kd_vel", [0.0, 0.0, 0.0])
         self.declare_parameter("max_vel_xy", 0.5)
@@ -227,6 +227,8 @@ class Px4TrajectoryController(Node):
         self.disarm_command_sent = False
         self.sensor_loss_reported = False
         self.setpoint_loss_reported = False
+
+        self._prev_t = None
 
         self.add_on_set_parameters_callback(self._on_parameters_set)
 
@@ -414,41 +416,23 @@ class Px4TrajectoryController(Node):
     def _finite_vector(vector: Vector3) -> bool:
         return all(math.isfinite(value) for value in vector)
 
-    def _odom_callback(self, message: Odometry):
-        if message.header.frame_id and message.header.frame_id != "world":
-            self.get_logger().warning(
-                f"Ignoring odometry frame {message.header.frame_id!r}; expected 'world'"
-            )
-            return
-        point = message.pose.pose.position
-        position = (float(point.x), float(point.y), float(point.z))
-        if not self._finite_vector(position):
-            self.get_logger().warning("Ignoring non-finite localization odometry")
-            return
-
-        now = self._now()
-        if self._previous_position is not None and self._previous_odom_time is not None:
-            sample_dt = now - self._previous_odom_time
-            if 1e-3 <= sample_dt <= 0.5:
-                measured = _vector_scale(
-                    _vector_sub(position, self._previous_position),
-                    1.0 / sample_dt,
-                )
-                measured = tuple(_clip(value, -5.0, 5.0) for value in measured)
-                alpha = self.odom_velocity_alpha
-                self.velocity = tuple(
-                    alpha * sample + (1.0 - alpha) * previous
-                    for sample, previous in zip(measured, self.velocity)
-                )
-            else:
-                self.velocity = (0.0, 0.0, 0.0)
+    def _odom_callback(self, msg):
+        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        p = (msg.pose.pose.position.x, msg.pose.pose.position.y, msg.pose.pose.position.z)
+        if self._prev_t is not None:
+            dt = t - self._prev_t
+            if dt < 1e-3:          # duplicate / out-of-order, ignore
+                return
+            # alpha-beta filter (tune a, b); predict then correct
+            a, b = 0.5, 0.15
+            pred = tuple(x + v * dt for x, v in zip(self.position, self.velocity))
+            res = tuple(m - q for m, q in zip(p, pred))
+            self.position = tuple(q + a * r for q, r in zip(pred, res))
+            self.velocity = tuple(v + (b / dt) * r for v, r in zip(self.velocity, res))
         else:
-            self.velocity = (0.0, 0.0, 0.0)
-
-        self.position = position
-        self._previous_position = position
-        self._previous_odom_time = now
-        self.last_odom_time = now
+            self.position, self.velocity = p, (0.0, 0.0, 0.0)
+        self._prev_t = t
+        self.last_odom_time = self._now()
 
     def _trajectory_callback(self, message: Odometry):
         if message.header.frame_id and message.header.frame_id != "world":

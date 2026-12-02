@@ -35,6 +35,15 @@ The launch starts Gazebo once, then starts four PX4 instances (`-i 0` through
 IDs 1-4, and the PX4 DDS clients use the `drone_<id>` namespaces shown above.
 No controllers are started.
 
+To launch only drone 0, use the single-drone world:
+
+```bash
+ros2 launch px4_camera_world sim_single.launch.py
+```
+
+This starts one PX4 instance attached to `x500_0`; the camera and other
+simulation nodes remain enabled.
+
 Start the shared Micro XRCE-DDS Agent and QGroundControl separately from the
 repository root:
 
