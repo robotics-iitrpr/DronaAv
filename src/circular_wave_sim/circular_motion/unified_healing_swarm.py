@@ -1451,8 +1451,18 @@ class UnifiedHealingSwarmNode(Node):
         """Observe controller-reported armed state feedback (used by Branch B kill verification)."""
         desired = bool(msg.data)
         self.latest_armed[drone_ns] = desired
-        if self.state not in (SwarmState.WAITING_ODOM, SwarmState.READY_TO_START):
-            self.fault_monitor.update_armed(drone_ns, desired)
+        if self.state in (SwarmState.WAITING_ODOM, SwarmState.READY_TO_START):
+            return
+        now_sec = self._now_sec()
+        # Ignore buffered idle-on-pad armed=False messages during the initial TAKEOFF controller handoff
+        if (
+            not desired
+            and self.state == SwarmState.TAKEOFF
+            and self.state_start_time is not None
+            and (now_sec - self.state_start_time) < 0.75
+        ):
+            return
+        self.fault_monitor.update_armed(drone_ns, desired)
 
     def _set_task_callback(self, msg: String) -> None:
         req = msg.data.strip().lower()

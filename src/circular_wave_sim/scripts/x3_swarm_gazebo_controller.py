@@ -137,9 +137,12 @@ class SwarmGazeboController(Node):
         self.evicted_drones: Set[str] = set()
         self.descending_killed: Set[str] = set()
         self.estop_latched: bool = False
+        self.has_swarm_state: bool = False
         self.swarm_fsm_state: str = 'WAITING_ODOM'
         self.landing_active: bool = False
+        self.landing_drone: Optional[str] = None
         self.landed_drones: Set[str] = set()
+        self.swarm_landed_drones: Set[str] = set()
         self.touchdown_accum_sec: Dict[str, float] = {
             ns: 0.0 for ns in self.namespaces
         }
@@ -162,6 +165,7 @@ class SwarmGazeboController(Node):
         self.gz_pubs: Dict[str, Any] = {}
         self.gz_enable_pubs: Dict[str, Any] = {}
         self.arm_state_pubs: Dict[str, Any] = {}
+        self.d_armed_pubs: Dict[str, Any] = {}
 
         for idx, ns in enumerate(self.namespaces):
             drone_id = idx + 1
@@ -224,6 +228,11 @@ class SwarmGazeboController(Node):
                 f'/{ns}/arm',
                 10,
             )
+            self.d_armed_pubs[ns] = self.create_publisher(
+                Bool,
+                f'/d{drone_id}_armed',
+                10,
+            )
 
         self.timer = self.create_timer(self.dt, self._control_step)
         self.get_logger().info(
@@ -243,6 +252,8 @@ class SwarmGazeboController(Node):
             self.ff_twist.pop(ns, None)
             self.integrals[ns] = np.zeros(3)
             self.prev_pos_err[ns] = None
+        if prev != bool(enabled) or publish_arm_topic:
+            self.d_armed_pubs[ns].publish(enable_msg)
         if publish_arm_topic and prev != bool(enabled):
             self.arm_state_pubs[ns].publish(enable_msg)
 
@@ -301,20 +312,22 @@ class SwarmGazeboController(Node):
         raw = msg.data.strip()
         if not raw:
             return
+        self.has_swarm_state = True
+        prev_fsm = self.swarm_fsm_state
         if not raw.startswith('{'):
             fsm_upper = raw.upper()
             self.swarm_fsm_state = fsm_upper
             if fsm_upper == 'LAND':
                 self.landing_active = True
-            elif fsm_upper in (
-                'WAITING_ODOM',
-                'TAKEOFF',
-                'ALIGN_CIRCLE',
-                'ALIGN_LINE',
-                'CIRCULAR_WAVE',
-                'LINE_WAVE',
-            ):
+            elif fsm_upper in ('WAITING_ODOM', 'READY_TO_START'):
+                self.landing_active = False
+                self.landing_drone = None
+                self.swarm_landed_drones.clear()
+                self._clear_landed_latch(reenable_motors=False)
+            elif fsm_upper == 'TAKEOFF':
                 self._clear_landed_latch(reenable_motors=True)
+            else:
+                self.landing_active = False
             return
         try:
             payload = json.loads(raw)
@@ -329,6 +342,22 @@ class SwarmGazeboController(Node):
                 self._estop_cb(Empty())
             return
 
+        raw_landing_drone = payload.get('landing_drone')
+        self.landing_drone = (
+            str(raw_landing_drone).strip()
+            if isinstance(raw_landing_drone, str) and raw_landing_drone.strip()
+            else None
+        )
+        raw_landed = payload.get('landed_drones', [])
+        if isinstance(raw_landed, list):
+            self.swarm_landed_drones = {
+                str(x).strip() for x in raw_landed if str(x).strip()
+            }
+            for ld in self.swarm_landed_drones:
+                if ld not in self.landed_drones and ld in self.namespaces:
+                    self.landed_drones.add(ld)
+                    self._set_drone_motor_enabled(ld, False, publish_arm_topic=False)
+
         if fsm_str:
             self.swarm_fsm_state = fsm_str
             if fsm_str == 'LAND':
@@ -338,18 +367,29 @@ class SwarmGazeboController(Node):
                             0.0, float(self.integrals[ns][2])
                         )
                 self.landing_active = True
-            elif fsm_str in (
-                'WAITING_ODOM',
-                'TAKEOFF',
-                'ALIGN_CIRCLE',
-                'ALIGN_LINE',
-                'CIRCULAR_WAVE',
-                'LINE_WAVE',
-            ):
+            elif fsm_str in ('WAITING_ODOM', 'READY_TO_START'):
+                self.landing_active = False
+                self.landing_drone = None
+                self.swarm_landed_drones.clear()
                 if fsm_str == 'WAITING_ODOM' and payload.get('estop_active') is False:
                     self.estop_latched = False
                 if not self.estop_latched:
-                    self._clear_landed_latch(reenable_motors=True)
+                    self._clear_landed_latch(reenable_motors=False)
+            elif fsm_str in ('TAKEOFF', 'ALIGN_CIRCLE', 'ALIGN_LINE', 'CIRCULAR_WAVE', 'LINE_WAVE', 'DEGRADED_HOVER'):
+                self.landing_active = False
+                if not self.estop_latched:
+                    if fsm_str == 'TAKEOFF':
+                        self._clear_landed_latch(reenable_motors=True)
+                    else:
+                        for ns in list(self.landed_drones):
+                            if ns not in self.swarm_landed_drones and ns not in self.evicted_drones:
+                                self.landed_drones.discard(ns)
+                                self.touchdown_accum_sec[ns] = 0.0
+                                self._set_drone_motor_enabled(ns, True, publish_arm_topic=False)
+                    if prev_fsm in ('WAITING_ODOM', 'READY_TO_START') or fsm_str == 'TAKEOFF':
+                        for ns in self.namespaces:
+                            if ns not in self.evicted_drones and ns not in self.landed_drones and ns not in self.swarm_landed_drones:
+                                self._set_drone_motor_enabled(ns, True, publish_arm_topic=False)
 
         evicted_list = payload.get('evicted_drones', [])
         if isinstance(evicted_list, list):
@@ -384,6 +424,12 @@ class SwarmGazeboController(Node):
             reason = str(payload.get('reason', 'manual_kill'))
             if did:
                 self._kill_or_drop_drone(did, reason)
+        elif action == 'LAND_DRONE':
+            did = str(payload.get('drone_id', '')).strip()
+            if did and not self.estop_latched:
+                self.landing_drone = did
+                if did in self.integrals:
+                    self.integrals[did][2] = min(0.0, float(self.integrals[did][2]))
         elif action == 'LAND_ALL':
             if not self.estop_latched:
                 self.landing_active = True
@@ -635,7 +681,11 @@ class SwarmGazeboController(Node):
             if 1e-4 < dist < self.repulsion_radius:
                 gain = self.repulsion_gain * (self.repulsion_radius - dist) / dist
                 rep += gain * diff
-        if self.landing_active or self.swarm_fsm_state in ('LAND', 'COMPLETED'):
+        if (
+            self.landing_active
+            or self.swarm_fsm_state in ('LAND', 'COMPLETED')
+            or (self.swarm_fsm_state == 'SINGLE_LAND_HOLD' and ns == self.landing_drone)
+        ):
             rep[2] = 0.0
         return rep
 
@@ -645,6 +695,21 @@ class SwarmGazeboController(Node):
             zero = Twist()
             for pub in self.gz_pubs.values():
                 pub.publish(zero)
+            return
+
+        if (
+            self.has_swarm_state
+            and not self.estop_latched
+            and self.swarm_fsm_state in ('WAITING_ODOM', 'READY_TO_START')
+        ):
+            zero = Twist()
+            for ns in self.namespaces:
+                self.drone_enabled[ns] = False
+                self.integrals[ns] = np.zeros(3)
+                self.prev_pos_err[ns] = None
+                self.gz_pubs[ns].publish(zero)
+                self.gz_enable_pubs[ns].publish(Bool(data=False))
+                self.d_armed_pubs[ns].publish(Bool(data=False))
             return
 
         for ns in self.namespaces:
@@ -670,9 +735,10 @@ class SwarmGazeboController(Node):
                     self.gz_pubs[ns].publish(Twist())
                     self.descending_killed.discard(ns)
                     self.drone_enabled[ns] = False
+                    self.d_armed_pubs[ns].publish(Bool(data=False))
                 continue
 
-            if ns in self.landed_drones:
+            if ns in self.landed_drones or ns in self.swarm_landed_drones:
                 # Latched LANDED state: zero PID integrators and keep motors cleanly disabled
                 self.integrals[ns] = np.zeros(3)
                 self.prev_pos_err[ns] = None
@@ -726,9 +792,10 @@ class SwarmGazeboController(Node):
             target = self.target_pose[ns]
             v_ff = self.ff_twist[ns]['lin'] if has_vel_cmd else np.zeros(3)
 
-            is_landing_phase = self.landing_active or self.swarm_fsm_state in (
-                'LAND',
-                'COMPLETED',
+            is_landing_phase = (
+                self.landing_active
+                or self.swarm_fsm_state in ('LAND', 'COMPLETED')
+                or (self.swarm_fsm_state == 'SINGLE_LAND_HOLD' and ns == self.landing_drone)
             )
             if is_landing_phase:
                 z_meas = float(odom['pos'][2])
@@ -759,10 +826,11 @@ class SwarmGazeboController(Node):
                     self.landed_drones.add(ns)
                     self.integrals[ns] = np.zeros(3)
                     self.prev_pos_err[ns] = None
+                    self.drone_enabled[ns] = False
                     self.gz_pubs[ns].publish(Twist())
                     if self.gz_enable_pubs[ns].get_subscription_count() > 0:
-                        self.drone_enabled[ns] = False
                         self.gz_enable_pubs[ns].publish(Bool(data=False))
+                    self.d_armed_pubs[ns].publish(Bool(data=False))
                     self.get_logger().info(
                         f'[Touchdown Latch] {ns} LANDED cleanly at z={z_meas:.3f}m '
                         f'(vz={vz_meas:.3f}m/s); integrators zeroed & motor thrust disabled.'
@@ -825,6 +893,7 @@ class SwarmGazeboController(Node):
             out.linear.z = float(vz_body)
             out.angular.z = wz
             self.gz_pubs[ns].publish(out)
+            self.d_armed_pubs[ns].publish(Bool(data=True))
 
     def stop_all(self) -> None:
         zero = Twist()

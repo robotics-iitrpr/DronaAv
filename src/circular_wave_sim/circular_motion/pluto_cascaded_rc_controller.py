@@ -134,6 +134,7 @@ class PlutoCascadedRCController(Node):
         self.declare_parameter('command_timeout_sec', 0.50)
         self.declare_parameter('fuse_onboard_yaw', False)
         self.declare_parameter('imu_yaw_blend', 0.30)
+        self.declare_parameter('floor_z_threshold', -1.0)
 
         self.num_drones: int = int(self.get_parameter('num_drones').value)
         self.drone_prefix: str = str(self.get_parameter('drone_prefix').value)
@@ -167,6 +168,9 @@ class PlutoCascadedRCController(Node):
         self.cmd_timeout: float = float(self.get_parameter('command_timeout_sec').value)
         self.fuse_onboard_yaw: bool = bool(self.get_parameter('fuse_onboard_yaw').value)
         self.imu_yaw_blend: float = float(self.get_parameter('imu_yaw_blend').value)
+        raw_fz = float(self.get_parameter('floor_z_threshold').value)
+        default_fz = 0.15 if self.localization_source in ('pluto', 'hardware') else 0.12
+        self.floor_z_threshold: float = max(0.02, raw_fz if raw_fz > 0.0 else default_fz)
 
         self.namespaces = [f'{self.drone_prefix}{i + 1}' for i in range(self.num_drones)]
         self.controllers: Dict[str, CascadedDroneState] = {
@@ -176,8 +180,11 @@ class PlutoCascadedRCController(Node):
         self.evicted_drones: Set[str] = set()
         self.estop_latched: bool = False
         self.landing_active: bool = False
+        self.has_swarm_state: bool = False
+        self.landing_drone: Optional[str] = None
         self.swarm_fsm_state: str = 'WAITING_ODOM'
         self.landed_drones: Set[str] = set()
+        self.swarm_landed_drones: Set[str] = set()
         self.touchdown_accum: Dict[str, float] = {ns: 0.0 for ns in self.namespaces}
 
         self.odom_cache: Dict[str, dict] = {}
@@ -367,6 +374,10 @@ class PlutoCascadedRCController(Node):
             did = str(payload.get('drone_id', '')).strip()
             if did:
                 self._evict_hardware_drone(did)
+        elif action == 'LAND_DRONE':
+            did = str(payload.get('drone_id', '')).strip()
+            if did and not self.estop_latched:
+                self.landing_drone = did
         elif action == 'LAND_ALL':
             self._land_cb(Empty())
         elif action == 'RESET_SESSION':
@@ -376,6 +387,8 @@ class PlutoCascadedRCController(Node):
         raw = msg.data.strip()
         if not raw:
             return
+        self.has_swarm_state = True
+        prev_fsm = self.swarm_fsm_state
         if not raw.startswith('{'):
             self.swarm_fsm_state = raw.upper()
             self.landing_active = self.swarm_fsm_state == 'LAND'
@@ -392,22 +405,54 @@ class PlutoCascadedRCController(Node):
                 self._estop_cb(Empty())
             return
 
+        raw_landing = payload.get('landing_drone')
+        self.landing_drone = (
+            str(raw_landing).strip()
+            if isinstance(raw_landing, str) and raw_landing.strip()
+            else None
+        )
+        raw_landed = payload.get('landed_drones', [])
+        if isinstance(raw_landed, list):
+            self.swarm_landed_drones = {
+                str(x).strip() for x in raw_landed if str(x).strip()
+            }
+            for ld in self.swarm_landed_drones:
+                if ld in self.namespaces and ld not in self.landed_drones:
+                    self.landed_drones.add(ld)
+                    self._set_drone_armed(ld, False)
+
         fsm_str = str(payload.get('fsm_state', '')).strip().upper()
         if fsm_str:
             self.swarm_fsm_state = fsm_str
             if fsm_str == 'LAND':
                 self.landing_active = True
+            elif fsm_str in ('WAITING_ODOM', 'READY_TO_START'):
+                self.landing_active = False
+                self.landing_drone = None
+                self.swarm_landed_drones.clear()
+                self.landed_drones.clear()
+                if fsm_str == 'WAITING_ODOM' and payload.get('estop_active') is False:
+                    self.estop_latched = False
             elif fsm_str in (
-                'WAITING_ODOM',
                 'TAKEOFF',
                 'ALIGN_CIRCLE',
                 'ALIGN_LINE',
                 'CIRCULAR_WAVE',
                 'LINE_WAVE',
+                'DEGRADED_HOVER',
             ):
                 self.landing_active = False
-                if fsm_str == 'WAITING_ODOM' and payload.get('estop_active') is False:
-                    self.estop_latched = False
+                if (
+                    (prev_fsm in ('WAITING_ODOM', 'READY_TO_START') or fsm_str == 'TAKEOFF')
+                    and not self.estop_latched
+                ):
+                    for ns in self.namespaces:
+                        if (
+                            ns not in self.evicted_drones
+                            and ns not in self.landed_drones
+                            and ns not in self.swarm_landed_drones
+                        ):
+                            self._set_drone_armed(ns, True)
 
         evicted_list = payload.get('evicted_drones', [])
         if isinstance(evicted_list, list):
@@ -421,6 +466,8 @@ class PlutoCascadedRCController(Node):
         self.estop_latched = False
         self.evicted_drones.clear()
         self.landing_active = False
+        self.landing_drone = None
+        self.swarm_landed_drones.clear()
         self.odom_cache.clear()
         self.target_cache.clear()
         self.ff_vel_cache.clear()
@@ -543,7 +590,11 @@ class PlutoCascadedRCController(Node):
             dist = float(np.linalg.norm(diff))
             if 1e-4 < dist < self.repulsion_radius:
                 rep += (self.repulsion_gain * (self.repulsion_radius - dist) / dist) * diff
-        if self.landing_active or self.swarm_fsm_state in ('LAND', 'COMPLETED'):
+        if (
+            self.landing_active
+            or self.swarm_fsm_state in ('LAND', 'COMPLETED')
+            or (self.swarm_fsm_state == 'SINGLE_LAND_HOLD' and ns == self.landing_drone)
+        ):
             rep[2] = 0.0
         return rep
 
@@ -555,6 +606,7 @@ class PlutoCascadedRCController(Node):
         pos_d: np.ndarray,
         vel_d: np.ndarray,
         v_rep: np.ndarray,
+        is_landing: bool = False,
     ) -> Tuple[float, float, float]:
         """Run cascaded PI-PID + W->C->B nonlinear 3D thrust-vectoring inversion."""
         ctrl = self.controllers[ns]
@@ -564,7 +616,6 @@ class PlutoCascadedRCController(Node):
         # Stage 1: Outer Position PI + Velocity Feedforward + APF Repulsion
         err_pos = pos_d - pos_meas
         ctrl.int_pos = np.clip(ctrl.int_pos + err_pos * self.dt, -0.60, 0.60)
-        is_landing = self.landing_active or self.swarm_fsm_state in ('LAND', 'COMPLETED')
         if is_landing:
             ctrl.int_pos[2] = min(0.0, float(ctrl.int_pos[2]))
         v_cmd = np.clip(
@@ -704,8 +755,26 @@ class PlutoCascadedRCController(Node):
                 self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, disarm_rc)
             return
 
+        if (
+            self.has_swarm_state
+            and not self.estop_latched
+            and self.swarm_fsm_state in ('WAITING_ODOM', 'READY_TO_START')
+        ):
+            for idx, ns in enumerate(self.namespaces):
+                self.drone_armed[ns] = False
+                self.controllers[ns].reset()
+                self.armed_pubs[ns].publish(Bool(data=False))
+                self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, disarm_rc)
+            return
+
         for idx, ns in enumerate(self.namespaces):
             if not self.drone_armed.get(ns, True):
+                self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, disarm_rc)
+                continue
+
+            if ns in self.landed_drones or ns in self.swarm_landed_drones:
+                self.controllers[ns].reset()
+                self.armed_pubs[ns].publish(Bool(data=False))
                 self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, disarm_rc)
                 continue
 
@@ -743,27 +812,23 @@ class PlutoCascadedRCController(Node):
             vel_d = self.ff_vel_cache[ns]['vel'] if has_ff else np.zeros(3, dtype=np.float64)
             v_rep = self._compute_apf_repulsion(ns, now)
 
-            # Latched touchdown disarm once settled on floor (clears on re-arm or target_z > 0.20 m)
-            if ns in self.landed_drones:
-                if float(targ['pos'][2]) > 0.20:
-                    self.landed_drones.discard(ns)
-                    self.touchdown_accum[ns] = 0.0
-                    ctrl.reset()
-                else:
-                    ctrl.reset()
-                    self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, disarm_rc)
-                    continue
-
+            is_this_landing = (
+                self.landing_active
+                or self.swarm_fsm_state in ('LAND', 'COMPLETED')
+                or (self.swarm_fsm_state == 'SINGLE_LAND_HOLD' and ns == self.landing_drone)
+            )
             vz_est = float(ctrl.vel_filt[2])
             if (
-                float(targ['pos'][2]) <= 0.12
-                and float(odom['pos'][2]) <= 0.12
+                is_this_landing
+                and float(targ['pos'][2]) <= self.floor_z_threshold
+                and float(odom['pos'][2]) <= self.floor_z_threshold
                 and abs(vz_est) < 0.08
                 and abs(float(vel_d[2])) < 0.08
             ):
                 self.touchdown_accum[ns] = self.touchdown_accum.get(ns, 0.0) + self.dt
                 if self.touchdown_accum[ns] >= 0.25 - 1e-9:
                     self.landed_drones.add(ns)
+                    self._set_drone_armed(ns, False)
                     ctrl.reset()
                     self._publish_outputs(idx, ns, stamp_msg, 0.0, 0.0, 0.0, disarm_rc)
                     continue
@@ -777,6 +842,7 @@ class PlutoCascadedRCController(Node):
                 pos_d=targ['pos'],
                 vel_d=vel_d,
                 v_rep=v_rep,
+                is_landing=is_this_landing,
             )
             rc = self._to_magis_rc(
                 phi_d=phi_d,
@@ -786,6 +852,7 @@ class PlutoCascadedRCController(Node):
                 yaw_d=targ['yaw'],
                 armed=True,
             )
+            self.armed_pubs[ns].publish(Bool(data=True))
             self._publish_outputs(idx, ns, stamp_msg, phi_d, theta_d, thrust_d, rc)
 
 

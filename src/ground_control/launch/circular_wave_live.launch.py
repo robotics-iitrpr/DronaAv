@@ -7,6 +7,7 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def _resolve_sim_package() -> Tuple[str, str]:
@@ -64,6 +65,21 @@ def generate_launch_description() -> LaunchDescription:
         default_value='0.70',
         description='Inter-drone spacing d (m) for Task 1 Line Wave',
     )
+    wait_for_start_cmd_arg = DeclareLaunchArgument(
+        'wait_for_start_cmd',
+        default_value='true',
+        description='Hold drones grounded in READY_TO_START until Web Portal START_SWARM',
+    )
+    floor_z_threshold_arg = DeclareLaunchArgument(
+        'floor_z_threshold',
+        default_value='0.12',
+        description='Floor clearance Z threshold (m) for Branch A / touchdown latch',
+    )
+    d_safe_xy_arg = DeclareLaunchArgument(
+        'd_safe_xy',
+        default_value='0.40',
+        description='Circular-Wave-only 2D XY planar separation guard (m)',
+    )
     ws_port_arg = DeclareLaunchArgument(
         'port',
         default_value='8765',
@@ -99,6 +115,9 @@ def generate_launch_description() -> LaunchDescription:
             'task_mode': LaunchConfiguration('task_mode'),
             'enable_line_wave': LaunchConfiguration('enable_line_wave'),
             'line_spacing': LaunchConfiguration('line_spacing'),
+            'wait_for_start_cmd': ParameterValue(LaunchConfiguration('wait_for_start_cmd'), value_type=bool),
+            'floor_z_threshold': ParameterValue(LaunchConfiguration('floor_z_threshold'), value_type=float),
+            'd_safe_xy': ParameterValue(LaunchConfiguration('d_safe_xy'), value_type=float),
         }],
     )
 
@@ -123,6 +142,9 @@ def generate_launch_description() -> LaunchDescription:
         task_mode_arg,
         enable_line_wave_arg,
         line_spacing_arg,
+        wait_for_start_cmd_arg,
+        floor_z_threshold_arg,
+        d_safe_xy_arg,
         ws_port_arg,
         video_port_arg,
         sim_launch,

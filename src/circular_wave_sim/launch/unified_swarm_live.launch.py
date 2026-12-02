@@ -6,6 +6,7 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -77,6 +78,21 @@ def generate_launch_description() -> LaunchDescription:
         default_value='0',
         description='Wave cycles before auto Safe Land (0 = continuous)',
     )
+    wait_for_start_cmd_arg = DeclareLaunchArgument(
+        'wait_for_start_cmd',
+        default_value='true',
+        description='Hold drones grounded in READY_TO_START until Web Portal START_SWARM (or /swarm/takeoff)',
+    )
+    floor_z_threshold_arg = DeclareLaunchArgument(
+        'floor_z_threshold',
+        default_value='0.12',
+        description='Floor clearance Z threshold (m) for KILL_AND_CLEAR Branch A / single-drone touchdown (-1.0 = localization auto)',
+    )
+    d_safe_xy_arg = DeclareLaunchArgument(
+        'd_safe_xy',
+        default_value='0.40',
+        description='Circular-Wave-only 2D XY planar minimum separation guard (m, >= 0.35)',
+    )
     ws_port_arg = DeclareLaunchArgument(
         'port',
         default_value='8765',
@@ -117,6 +133,9 @@ def generate_launch_description() -> LaunchDescription:
             'z_base': LaunchConfiguration('z_base'),
             'amplitude': LaunchConfiguration('amplitude'),
             'wave_cycles': LaunchConfiguration('wave_cycles'),
+            'wait_for_start_cmd': ParameterValue(LaunchConfiguration('wait_for_start_cmd'), value_type=bool),
+            'floor_z_threshold': ParameterValue(LaunchConfiguration('floor_z_threshold'), value_type=float),
+            'd_safe_xy': ParameterValue(LaunchConfiguration('d_safe_xy'), value_type=float),
         }],
     )
 
@@ -144,6 +163,9 @@ def generate_launch_description() -> LaunchDescription:
         z_base_arg,
         amplitude_arg,
         wave_cycles_arg,
+        wait_for_start_cmd_arg,
+        floor_z_threshold_arg,
+        d_safe_xy_arg,
         ws_port_arg,
         video_port_arg,
         sim_launch,

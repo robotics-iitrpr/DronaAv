@@ -188,6 +188,10 @@ class ArucoOdometryBridge(Node):
         self.spawn_radius: float = spawn_radius
         self.mock_states: Dict[str, Dict[str, np.ndarray]] = {}
         self.mock_fault_modes: Dict[str, str] = {}
+        self.mock_tumble_vanished: Set[str] = set()
+        self.mock_ignore_kill_drones: Set[str] = set()
+        self.mock_landed_drones: Set[str] = set()
+        self.mock_confirmed_grounded: Set[str] = set()
         self.evicted_drones: Set[str] = set()
         self.target_setpoints: Dict[str, np.ndarray] = {}
         self.gt_poses: Dict[str, np.ndarray] = {}
@@ -457,6 +461,16 @@ class ArucoOdometryBridge(Node):
                             for item in evicted
                             if isinstance(item, dict) and item.get('drone_id')
                         }
+                    raw_landed = payload.get('landed_drones', [])
+                    if isinstance(raw_landed, list):
+                        self.mock_landed_drones = {
+                            str(x).strip() for x in raw_landed if str(x).strip()
+                        }
+                    raw_grounded = payload.get('confirmed_grounded_drones', [])
+                    if isinstance(raw_grounded, list):
+                        self.mock_confirmed_grounded = {
+                            str(x).strip() for x in raw_grounded if str(x).strip()
+                        }
                     return
             except (TypeError, ValueError):
                 pass
@@ -483,12 +497,17 @@ class ArucoOdometryBridge(Node):
             did = str(payload.get('drone_id', '')).strip()
             if did in self.mock_states:
                 self.evicted_drones.add(did)
-                self.target_setpoints.pop(did, None)
+                if did not in self.mock_ignore_kill_drones:
+                    self.target_setpoints.pop(did, None)
+        elif action == 'CONFIRM_FLOOR_CLEAR':
+            did = str(payload.get('drone_id', '')).strip()
+            if did in self.mock_states:
+                self.mock_confirmed_grounded.add(did)
         elif action == 'RESET_SESSION':
             self._reset_sub_callback(Empty())
 
     def _mock_fault_callback(self, msg: String) -> None:
-        """Inject or clear offline mock faults: drop_odom | freeze_pose | recover."""
+        """Inject or clear offline mock faults: drop_odom | freeze_pose | tumble_kill | ignore_kill | recover."""
         try:
             payload = json.loads(msg.data)
         except (TypeError, ValueError) as exc:
@@ -505,11 +524,21 @@ class ArucoOdometryBridge(Node):
             return
         if mode == 'recover':
             self.mock_fault_modes.pop(drone_id, None)
+            self.mock_tumble_vanished.discard(drone_id)
+            self.mock_ignore_kill_drones.discard(drone_id)
+            self.evicted_drones.discard(drone_id)
             self.get_logger().info(
                 f'[Mock Fault] Cleared fault on {drone_id} -> resumed tracking.'
             )
-        elif mode in ('drop_odom', 'freeze_pose'):
+        elif mode in ('drop_odom', 'freeze_pose', 'tumble_kill', 'ignore_kill'):
             self.mock_fault_modes[drone_id] = mode
+            self.mock_tumble_vanished.discard(drone_id)
+            if mode == 'ignore_kill':
+                self.mock_ignore_kill_drones.add(drone_id)
+                if float(self.mock_states[drone_id]['pos'][2]) < 0.50:
+                    self.mock_states[drone_id]['pos'][2] = 1.30
+            else:
+                self.mock_ignore_kill_drones.discard(drone_id)
             if mode == 'freeze_pose':
                 offset_xyz = payload.get('offset_xyz')
                 if isinstance(offset_xyz, (list, tuple)) and len(offset_xyz) == 3:
@@ -527,7 +556,7 @@ class ArucoOdometryBridge(Node):
             )
         else:
             self.get_logger().warn(
-                f'Unsupported /swarm/mock_fault mode="{mode}" (expected drop_odom|freeze_pose|recover).'
+                f'Unsupported /swarm/mock_fault mode="{mode}" (expected drop_odom|freeze_pose|tumble_kill|ignore_kill|recover).'
             )
 
     def _update_marker_size(self, new_size_m: float) -> None:
@@ -798,6 +827,10 @@ class ArucoOdometryBridge(Node):
         """Reset mock fault states and restore initial floor ring positions."""
         self.estop_active = False
         self.mock_fault_modes.clear()
+        self.mock_tumble_vanished.clear()
+        self.mock_ignore_kill_drones.clear()
+        self.mock_landed_drones.clear()
+        self.mock_confirmed_grounded.clear()
         self.evicted_drones.clear()
         self.target_setpoints.clear()
         for marker_id, ns in self.drone_map.items():
@@ -1596,15 +1629,40 @@ class ArucoOdometryBridge(Node):
 
         for ns, state in self.mock_states.items():
             fault_mode = self.mock_fault_modes.get(ns)
-            if fault_mode == 'drop_odom':
+            if fault_mode == 'drop_odom' or ns in self.mock_tumble_vanished:
                 continue
 
             prev_pos = state['pos'].copy()
-            if self.estop_active or ns in self.evicted_drones:
+            if self.estop_active:
                 new_z = max(0.05, float(prev_pos[2]) - 1.5 * self.dt)
                 vz = (new_z - float(prev_pos[2])) / self.dt
                 state['pos'][2] = new_z
                 state['vel'] = np.array([0.0, 0.0, vz], dtype=float)
+            elif fault_mode == 'ignore_kill' or ns in self.mock_ignore_kill_drones:
+                if ns in self.mock_confirmed_grounded:
+                    new_z = max(0.05, float(prev_pos[2]) - 1.5 * self.dt)
+                    vz = (new_z - float(prev_pos[2])) / self.dt
+                    state['pos'][2] = new_z
+                    state['vel'] = np.array([0.0, 0.0, vz], dtype=float)
+                else:
+                    # Ignore kill/target updates; hold mid-air so Branch C -> OBSTACLE_HOLD triggers
+                    if float(prev_pos[2]) < 0.50:
+                        state['pos'][2] = 1.30
+                    state['vel'] = np.zeros(3, dtype=float)
+            elif ns in self.evicted_drones and fault_mode == 'tumble_kill':
+                # Tumble kill: fall at vz=-1.2 m/s until z <= 0.90 m, then lose overhead ArUco lock
+                new_z = float(prev_pos[2]) - 1.2 * self.dt
+                state['pos'][2] = max(0.05, new_z)
+                state['vel'] = np.array([0.0, 0.0, -1.2], dtype=float)
+                if new_z <= 0.90:
+                    self.mock_tumble_vanished.add(ns)
+            elif ns in self.evicted_drones:
+                new_z = max(0.05, float(prev_pos[2]) - 1.5 * self.dt)
+                vz = (new_z - float(prev_pos[2])) / self.dt
+                state['pos'][2] = new_z
+                state['vel'] = np.array([0.0, 0.0, vz], dtype=float)
+            elif ns in self.mock_landed_drones:
+                state['vel'] = np.zeros(3, dtype=float)
             elif fault_mode == 'freeze_pose':
                 state['vel'] = np.zeros(3, dtype=float)
             elif self.simulate_motion and ns in self.target_setpoints:

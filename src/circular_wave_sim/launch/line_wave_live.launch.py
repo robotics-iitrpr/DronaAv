@@ -61,6 +61,21 @@ def generate_launch_description() -> LaunchDescription:
             description='Wave cycles before auto Safe Land (0 = continuous)',
         ),
         DeclareLaunchArgument(
+            'wait_for_start_cmd',
+            default_value='true',
+            description='Hold drones grounded in READY_TO_START until Web Portal START_SWARM',
+        ),
+        DeclareLaunchArgument(
+            'floor_z_threshold',
+            default_value='0.12',
+            description='Floor clearance Z threshold (m) for Branch A / touchdown latch',
+        ),
+        DeclareLaunchArgument(
+            'd_safe_xy',
+            default_value='0.40',
+            description='Circular-Wave-only 2D XY planar separation guard (m)',
+        ),
+        DeclareLaunchArgument(
             'port',
             default_value='8765',
             description='Localhost port for the JSON WebSocket telemetry/command bridge',
@@ -85,6 +100,9 @@ def generate_launch_description() -> LaunchDescription:
                 'z_base': LaunchConfiguration('z_base'),
                 'amplitude': LaunchConfiguration('amplitude'),
                 'wave_cycles': LaunchConfiguration('wave_cycles'),
+                'wait_for_start_cmd': LaunchConfiguration('wait_for_start_cmd'),
+                'floor_z_threshold': LaunchConfiguration('floor_z_threshold'),
+                'd_safe_xy': LaunchConfiguration('d_safe_xy'),
                 'port': LaunchConfiguration('port'),
                 'video_port': LaunchConfiguration('video_port'),
             }.items(),
