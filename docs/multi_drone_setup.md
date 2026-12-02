@@ -81,7 +81,28 @@ For drone ID `N`:
 
 Each drone instance has its own TCP socket, protocol/parser state, read/write threads, and ROS interfaces.
 
-## 5. Keyboard control for one drone
+## 5. One overhead camera for multiple drones
+
+Run a single localization process so the camera is opened once. Pair each drone ID with the ArUco marker attached to that drone. Example for drone 1/marker 0 and drone 2/marker 1:
+
+```bash
+ros2 launch pluto_localization aruco_localization.launch.py \
+  drone_id:=1 drone_ids:=1,2 marker_ids:=0,1 \
+  camera_index:=2 camera_device:=/dev/video2 north_angle_deg:=<measured-angle>
+```
+
+Calibrate the floor with marker 0 at six or more spread-out points. Both markers must remain visible to publish both `/d1_odom` and `/d2_odom`. The camera window shows the status of each stream; press `1` or `2` to select a drone, then `A` to arm or `K`/Space to disarm that drone.
+
+Start one hover launch per drone in separate terminals:
+
+```bash
+ros2 launch pluto_trajectory_controller hover.launch.py drone_id:=1 z_hover:=0.40
+ros2 launch pluto_trajectory_controller hover.launch.py drone_id:=2 z_hover:=0.40
+```
+
+Keep the drones disarmed until both odometry and telemetry topics are fresh and stable. Use the camera window to arm each selected drone. Keep adequate physical separation and be ready to disarm each through its selected ID.
+
+## 6. Keyboard control for one drone
 
 ```bash
 ros2 launch plutoserver drone_comb.launch.py drone_id:=2
@@ -91,7 +112,7 @@ This starts `key_command_d2` and `key_handling_d2`, publishing to `/d2_drone_com
 
 See the [plutoserver README](../src/pluto_ros2_package/plutoserver/README.md) for the key map.
 
-## 6. Verify
+## 7. Verify
 
 ```bash
 ros2 node list
@@ -110,7 +131,7 @@ ros2 topic echo /d2_sensor_data --once
 
 Expected node names include `pluto_node_d1` … and `pluto_server_d1` …; service/topic names should follow the per-drone table.
 
-## 7. Test flight sequence (propellers removed)
+## 8. Test flight sequence (propellers removed)
 
 ```bash
 ros2 run plutodrone test_flight_sequence --ros-args -p drone_id:=1
@@ -119,7 +140,7 @@ ros2 run plutodrone test_flight_sequence --ros-args -p drone_id:=2
 
 Sequence: `BOX_ARM` → `TAKEOFF` → `HOVER` → `YAW` → `YAW_NEUTRAL` → `LAND` → `END`. The test node waits for a subscriber on the selected drone's command topic before starting.
 
-## 8. Multi-drone cautions
+## 9. Multi-drone cautions
 
 - Verify the physical drone-to-IP mapping before every flight. A successful TCP connection does not prove which drone is at the other end.
 - Use a router/DHCP reservation so each drone keeps a stable IP.

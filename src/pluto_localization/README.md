@@ -59,6 +59,18 @@ Before trusting `/d1_odom`:
 3. Move the drone to 4–6 spread-out floor positions and press `P` at each.
 4. Wait for `Floor OK` and confirm `/d1_odom` publishes steadily.
 
+### One camera, multiple drones
+
+Run one localization process for the shared camera, with each drone ID paired with its ArUco marker ID. For drones 1 and 2 carrying marker IDs 0 and 1:
+
+```bash
+ros2 launch pluto_localization aruco_localization.launch.py \
+  drone_id:=1 drone_ids:=1,2 marker_ids:=0,1 \
+  camera_index:=2 camera_device:=/dev/video2 north_angle_deg:=170
+```
+
+This single process publishes `/d1_odom` and `/d2_odom` from one camera capture. Calibrate the floor using drone 1's marker: place it at the origin and at 5 or more spread-out floor points, pressing `P` at each. Keep both tags visible during flight and confirm both odometry topics are fresh before arming either controller. Press `1` or `2` in the camera window to select the drone for `A` (arm) and `K`/Space (disarm).
+
 ## Interfaces
 
 For drone `N` (`drone_id = N`, default `1`):
@@ -81,6 +93,8 @@ These are exposed by `aruco_localization.launch.py`:
 |---|---|---|
 | `drone_id` | `1` | Namespaces `/dN_*` topics |
 | `marker_id` | `-1` | ArUco ID on the drone; `-1` accepts a single marker in view |
+| `drone_ids` | empty | Optional comma-separated drone IDs for one-camera multi-drone tracking |
+| `marker_ids` | empty | Corresponding comma-separated ArUco IDs; must match `drone_ids` one-to-one |
 | `marker_size_cm` | `8.5` | Outer black square side (cm) |
 | `camera_index` | `2` | OpenCV camera index |
 | `frame_width`, `frame_height` | `1280`, `720` | Fallback capture resolution |
@@ -120,8 +134,9 @@ Always measure the actual printed marker. `marker_size_cm` directly scales the r
 | `U` / `X` | Undo last floor point / clear floor calibration |
 | `R` | Reset marker Kalman filters |
 | `F` | Toggle fullscreen |
-| `A` | Arm (`/dN_arm = true`) when floor and odometry are valid |
-| `K` / `Space` | Disarm (`/dN_arm = false`) |
+| `1`–`4` | Select the drone ID for arm/disarm controls in multi-drone mode |
+| `A` | Arm the selected drone when floor and its odometry are valid |
+| `K` / `Space` | Disarm the selected drone |
 | `Q` | Quit camera window; does not disarm, but stopping `/dN_odom` triggers the controller sensor-loss guard |
 
 ## Testing and debugging

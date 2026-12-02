@@ -299,6 +299,8 @@ class ArucoLocalization(Node):
 
         self.declare_parameter('drone_id', 1)
         self.declare_parameter('marker_id', -1)             # -1 = the only marker in view
+        self.declare_parameter('drone_ids', '')              # comma-separated multi-drone IDs
+        self.declare_parameter('marker_ids', '')             # corresponding comma-separated ArUco IDs
         self.declare_parameter('marker_size_cm', 7.8)       # outer black square (85 mm tag)
         self.declare_parameter('camera_index', 2)
         self.declare_parameter('frame_width', 1280)         # MUST match the calibration resolution
@@ -318,6 +320,20 @@ class ArucoLocalization(Node):
 
         self.drone_id = int(self.get_parameter('drone_id').value)
         self.marker_id = int(self.get_parameter('marker_id').value)
+        self.drone_ids, self.marker_ids = self._parse_drone_marker_map(
+            str(self.get_parameter('drone_ids').value),
+            str(self.get_parameter('marker_ids').value),
+        )
+        self.marker_to_drone = dict(zip(self.marker_ids, self.drone_ids))
+        self.drone_to_marker = dict(zip(self.drone_ids, self.marker_ids))
+        self.drone_ids = list(self.drone_ids)
+        self.marker_ids = list(self.marker_ids)
+        self.multi_marker_mode = bool(
+            str(self.get_parameter('drone_ids').value).strip()
+            or str(self.get_parameter('marker_ids').value).strip())
+        self.drone_id = self.drone_ids[0]
+        self.marker_id = self.marker_ids[0] if self.marker_ids else self.marker_id
+        self.selected_drone_id = self.drone_id
         self.camera_index = int(self.get_parameter('camera_index').value)
         self.frame_w = int(self.get_parameter('frame_width').value)
         self.frame_h = int(self.get_parameter('frame_height').value)
@@ -381,38 +397,74 @@ class ArucoLocalization(Node):
         self.cal_points = []       # marker positions (camera frame, cm) with the drone resting on the floor
         self.sampling = False
         self.sample_buf = []
-        self.cal_id = self.marker_id if self.marker_id >= 0 else None
+        self.cal_id = self.marker_ids[0] if self.marker_ids else (
+            self.marker_id if self.marker_id >= 0 else None)
         self.sp_pos_cm = None      # latest planner setpoint (world frame, cm)
         self.sp_wall = 0.0
         self.sp_trail = deque(maxlen=600)
         self.actual_trail = deque(maxlen=600)
         self.planned_path_cm = None
-        self.armed_status = False
+        self.armed_status = {drone_id: False for drone_id in self.drone_ids}
         self.fullscreen = False
-        self.last_pub_wall = 0.0
-        self.pub_count = 0
-        self.pub_hz = 0.0
+        self.last_pub_wall = {drone_id: 0.0 for drone_id in self.drone_ids}
+        self.pub_count = {drone_id: 0 for drone_id in self.drone_ids}
+        self.pub_hz = {drone_id: 0.0 for drone_id in self.drone_ids}
         self.cam = None
         self._last_warn = {}
         self.diag = self._new_diag()
         self.diag_t = time.time()
 
         # --- ROS interfaces ---
-        prefix = f'/d{self.drone_id}'
-        self.pub_odom = self.create_publisher(Odometry, f'{prefix}_odom', 10)
-        self.pub_arm = self.create_publisher(Bool, f'{prefix}_arm', 10)
-        self.create_subscription(Odometry, f'{prefix}_trajectory_setpoint', self._setpoint_cb, 10)
-        self.create_subscription(Path, f'{prefix}_trajectory_path', self._path_cb, 10)
-        self.create_subscription(Bool, f'{prefix}_armed', self._armed_cb, 10)
+        self.pub_odom = {}
+        self.pub_arm = {}
+        self.arm_subscriptions = []
+        for drone_id in self.drone_ids:
+            prefix = f'/d{drone_id}'
+            self.pub_odom[drone_id] = self.create_publisher(Odometry, f'{prefix}_odom', 10)
+            self.pub_arm[drone_id] = self.create_publisher(Bool, f'{prefix}_arm', 10)
+            self.arm_subscriptions.append(self.create_subscription(
+                Bool, f'{prefix}_armed',
+                lambda msg, did=drone_id: self._armed_cb(did, msg), 10))
+        primary_prefix = f'/d{self.drone_id}'
+        self.create_subscription(Odometry, f'{primary_prefix}_trajectory_setpoint', self._setpoint_cb, 10)
+        self.create_subscription(Path, f'{primary_prefix}_trajectory_path', self._path_cb, 10)
 
         # Apply the tuned V4L2 settings once, before run() opens the stream.
         self._restore_camera_settings()
 
         self.get_logger().info(
-            f'ArUco localization for drone {self.drone_id} -> {prefix}_odom | '
-            f'marker_id={"any (single marker)" if self.marker_id < 0 else self.marker_id}, '
+            f'ArUco localization -> {", ".join(f"/d{did}_odom" for did in self.drone_ids)} | '
+            f'marker map={self.drone_to_marker if self.marker_ids else "single marker"}, '
             f'north_angle={math.degrees(phi):.1f} deg. '
             'Calibrate the floor first: rest the drone on the floor and press P at 6+ spread-out spots.')
+
+    def _parse_drone_marker_map(self, drone_ids_csv, marker_ids_csv):
+        """Return configured drone/marker IDs, retaining legacy single-drone parameters."""
+        if not drone_ids_csv.strip() and not marker_ids_csv.strip():
+            ids = [self.drone_id]
+            markers = [self.marker_id] if self.marker_id >= 0 else []
+            return ids, markers
+        if not drone_ids_csv.strip() or not marker_ids_csv.strip():
+            raise RuntimeError('Set both drone_ids and marker_ids for multi-drone localization.')
+        try:
+            ids = [int(value.strip()) for value in drone_ids_csv.split(',') if value.strip()]
+            markers = [int(value.strip()) for value in marker_ids_csv.split(',') if value.strip()]
+        except ValueError as exc:
+            raise RuntimeError('drone_ids and marker_ids must be comma-separated integers.') from exc
+        if not ids or len(ids) != len(markers):
+            raise RuntimeError('drone_ids and marker_ids must contain the same nonzero number of IDs.')
+        if len(set(ids)) != len(ids) or len(set(markers)) != len(markers):
+            raise RuntimeError('Each drone ID and marker ID must be unique.')
+        if any(drone_id < 1 or drone_id > 4 for drone_id in ids):
+            raise RuntimeError('drone_ids must be in the range 1..4.')
+        if any(marker_id < 0 for marker_id in markers):
+            raise RuntimeError('marker_ids must be nonnegative ArUco IDs.')
+        return ids, markers
+
+    def _marker_allowed(self, marker_id):
+        if self.multi_marker_mode:
+            return marker_id in self.marker_to_drone
+        return self.marker_id < 0 or marker_id == self.marker_id
 
     def _restore_camera_settings(self):
         """Apply saved real V4L2 controls once; never while streaming."""
@@ -460,12 +512,12 @@ class ArucoLocalization(Node):
             dtype=np.float64,
         ) * 100.0
 
-    def _armed_cb(self, msg: Bool):
+    def _armed_cb(self, drone_id: int, msg: Bool):
         armed_now = bool(msg.data)
-        if armed_now and not self.armed_status:
+        if armed_now and not self.armed_status[drone_id]:
             self.sp_trail.clear()
             self.actual_trail.clear()
-        self.armed_status = armed_now
+        self.armed_status[drone_id] = armed_now
 
     @staticmethod
     def _new_diag():
@@ -535,7 +587,7 @@ class ArucoLocalization(Node):
         return speed, float(np.hypot(vw[0], vw[1])), float(vw[2]), vw
 
     # ------------------------------------------------------------------ publishing
-    def _publish_odom(self, track, t_frame):
+    def _publish_odom(self, drone_id, track, t_frame):
         p_cm = self._to_world(track.t)
         v_cms = self._vel_to_world(track.v) if track.v is not None else np.zeros(3)
         v_cms = np.clip(v_cms, -MAX_PUB_SPEED_MS * 100.0, MAX_PUB_SPEED_MS * 100.0)
@@ -547,7 +599,7 @@ class ArucoLocalization(Node):
         msg = Odometry()
         msg.header.stamp = (self.get_clock().now() - Duration(seconds=latency)).to_msg()
         msg.header.frame_id = 'world'
-        msg.child_frame_id = f'd{self.drone_id}_marker'
+        msg.child_frame_id = f'd{drone_id}_marker'
         msg.pose.pose.position.x = float(p_cm[0]) / 100.0
         msg.pose.pose.position.y = float(p_cm[1]) / 100.0
         msg.pose.pose.position.z = float(p_cm[2]) / 100.0
@@ -555,22 +607,23 @@ class ArucoLocalization(Node):
         msg.twist.twist.linear.x = float(v_cms[0]) / 100.0
         msg.twist.twist.linear.y = float(v_cms[1]) / 100.0
         msg.twist.twist.linear.z = float(v_cms[2]) / 100.0
-        self.pub_odom.publish(msg)
-        self.last_pub_wall = time.time()
-        self.pub_count += 1
+        self.pub_odom[drone_id].publish(msg)
+        self.last_pub_wall[drone_id] = time.time()
+        self.pub_count[drone_id] += 1
         if not self.actual_trail or np.linalg.norm(p_cm - self.actual_trail[-1]) >= 1.5:
             self.actual_trail.append(p_cm.copy())
 
     def _set_arm(self, arm):
+        drone_id = self.selected_drone_id
         if arm:
             if self.plane is None:
                 self.get_logger().warn('Refusing to arm: floor is not calibrated.')
                 return
-            if time.time() - self.last_pub_wall > ARM_ODOM_MAX_AGE_S:
+            if time.time() - self.last_pub_wall[drone_id] > ARM_ODOM_MAX_AGE_S:
                 self.get_logger().warn('Refusing to arm: marker is not being tracked (no fresh /odom).')
                 return
-        self.pub_arm.publish(Bool(data=bool(arm)))
-        self.get_logger().info(f'Sent {"ARM" if arm else "DISARM"} on /d{self.drone_id}_arm')
+        self.pub_arm[drone_id].publish(Bool(data=bool(arm)))
+        self.get_logger().info(f'Sent {"ARM" if arm else "DISARM"} on /d{drone_id}_arm')
 
     def _make_detector(self, min_perim_rate):
         params = cv2.aruco.DetectorParameters()
@@ -589,6 +642,8 @@ class ArucoLocalization(Node):
 
     def _roi_box(self, t_frame, fw, fh):
         """Return Kalman-predicted ROI (x0, y0, x1, y1) around the tracked tag, or None for full-frame."""
+        if self.multi_marker_mode and len(self.marker_ids) > 1:
+            return None
         if self.roi_detector is None or self.roi_size_px <= 0:
             return None
         tr = self.tracks.get(self.marker_id) if self.marker_id >= 0 else (
@@ -630,7 +685,7 @@ class ArucoLocalization(Node):
             if ids is not None:
                 want = [
                     i for i, mid in enumerate(ids.flatten())
-                    if self.marker_id < 0 or int(mid) == self.marker_id
+                    if self._marker_allowed(int(mid))
                 ]
                 if want:
                     scaled = []
@@ -666,7 +721,7 @@ class ArucoLocalization(Node):
         if ids is not None:
             for i, marker_id in enumerate(ids.flatten()):
                 mid = int(marker_id)
-                if self.marker_id >= 0 and mid != self.marker_id:
+                if not self._marker_allowed(mid):
                     continue
                 track = self.tracks.setdefault(mid, Track())
 
@@ -722,14 +777,19 @@ class ArucoLocalization(Node):
 
                 self._annotate_marker(frame, mid, track, img_pts, rvec, tvec)
 
-        # --- publish /dN_odom (only with a floor calibration and an unambiguous marker) ---
+        # --- publish every configured drone marker from this single camera frame ---
         if self.plane is not None and fresh:
-            if len(fresh) > 1:
+            if self.multi_marker_mode:
+                for mid, track in fresh.items():
+                    self._publish_odom(self.marker_to_drone[mid], track, t_frame)
+            elif len(fresh) > 1:
                 self._warn_throttled(
                     'multi', 'Several markers in view and marker_id is not set -> not publishing. '
                              'Set the marker_id parameter to the drone\'s marker.')
             else:
-                self._publish_odom(next(iter(fresh.values())), t_frame)
+                track = next(iter(fresh.values()))
+                drone_id = self.marker_to_drone.get(next(iter(fresh)), self.drone_id)
+                self._publish_odom(drone_id, track, t_frame)
 
         if not fresh and not rejected:
             self.diag['no_marker'] += 1
@@ -756,19 +816,22 @@ class ArucoLocalization(Node):
 
         sx = w + 16
         y = 32
-        cv2.putText(canvas, f'DRONE {self.drone_id} TELEMETRY', (sx, y),
+        cv2.putText(canvas, f'DRONES {", ".join(map(str, self.drone_ids))} TELEMETRY', (sx, y),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.72, (255, 255, 255), 2)
         y += 28
         cv2.putText(canvas, f'Process: {fps:.1f} FPS | Cam: {cam_fps:.1f} FPS', (sx, y),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.52, (160, 200, 255), 1)
         y += 24
 
-        publishing = (time.time() - self.last_pub_wall) < ARM_ODOM_MAX_AGE_S
-        pub_txt = f'/d{self.drone_id}_odom: ' + (f'PUB {self.pub_hz:.0f} Hz' if publishing else 'IDLE')
-        arm_txt = 'ARMED' if self.armed_status else 'DISARMED'
-        cv2.putText(canvas, f'{pub_txt} | {arm_txt}', (sx, y),
+        states = [
+            f'd{did}: {self.pub_hz[did]:.0f}Hz' if time.time() - self.last_pub_wall[did] < ARM_ODOM_MAX_AGE_S
+            else f'd{did}: LOST'
+            for did in self.drone_ids
+        ]
+        cv2.putText(canvas, ' | '.join(states), (sx, y),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.56,
-                    (0, 230, 0) if publishing else (0, 80, 255), 2)
+                    (0, 230, 0) if all(time.time() - self.last_pub_wall[d] < ARM_ODOM_MAX_AGE_S
+                                       for d in self.drone_ids) else (0, 80, 255), 2)
         y += 26
 
         if self.sampling:
@@ -1020,12 +1083,15 @@ class ArucoLocalization(Node):
             col = (0, 255, 0)
         cv2.putText(frame, msg, (20, h - 70), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col, 2)
 
-        publishing = (time.time() - self.last_pub_wall) < ARM_ODOM_MAX_AGE_S
-        pub_txt = f'/d{self.drone_id}_odom: ' + (f'PUBLISHING {self.pub_hz:.0f} Hz' if publishing else 'not publishing')
-        arm_txt = 'ARMED' if self.armed_status else 'disarmed'
-        cv2.putText(frame, f'{pub_txt} | controller {arm_txt} | A arm  K/SPACE disarm  Q quit',
+        states = ' | '.join(
+            f'd{did} {self.pub_hz[did]:.0f}Hz {"ARMED" if self.armed_status[did] else "disarmed"}'
+            if time.time() - self.last_pub_wall[did] < ARM_ODOM_MAX_AGE_S
+            else f'd{did} LOST {"ARMED" if self.armed_status[did] else "disarmed"}'
+            for did in self.drone_ids)
+        cv2.putText(frame, f'{states} | selected d{self.selected_drone_id}: 1-4 select, A arm, K/SPACE disarm, Q quit',
                     (20, h - 30), cv2.FONT_HERSHEY_SIMPLEX, 0.9,
-                    (0, 255, 0) if publishing else (0, 0, 255), 2)
+                    (0, 255, 0) if all(time.time() - self.last_pub_wall[d] < ARM_ODOM_MAX_AGE_S
+                                       for d in self.drone_ids) else (0, 0, 255), 2)
 
     # ------------------------------------------------------------------ keys
     def _handle_key(self, key):
@@ -1051,6 +1117,9 @@ class ArucoLocalization(Node):
             self._set_arm(True)
         elif key in (ord('k'), 32):
             self._set_arm(False)
+        elif ord('1') <= key <= ord('4') and key - ord('0') in self.drone_ids:
+            self.selected_drone_id = key - ord('0')
+            self.get_logger().info(f'Selected drone {self.selected_drone_id} for A/K controls.')
         elif key == ord('f'):
             self.fullscreen = not self.fullscreen
             prop = cv2.WINDOW_FULLSCREEN if self.fullscreen else cv2.WINDOW_NORMAL
@@ -1107,9 +1176,10 @@ class ArucoLocalization(Node):
                 dt = time.time() - fps_t
                 fps = fps_count / dt
                 cam_fps = self.cam.cap_count / dt
-                self.pub_hz = self.pub_count / dt
+                for drone_id in self.drone_ids:
+                    self.pub_hz[drone_id] = self.pub_count[drone_id] / dt
                 self.cam.cap_count = 0
-                self.pub_count = 0
+                self.pub_count = {drone_id: 0 for drone_id in self.drone_ids}
                 fps_count = 0
                 fps_t = time.time()
 
