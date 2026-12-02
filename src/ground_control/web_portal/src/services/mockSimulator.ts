@@ -555,6 +555,13 @@ export class MockSwarmSimulator {
     );
   }
 
+  private activeWaveStateForMode(): SelfHealingFsmState {
+    if (this.mode === 'hover') return 'HOVER';
+    if (this.mode === 'move_x') return 'MOVE_X';
+    if (this.mode === 'line_wave') return 'LINE_WAVE';
+    return 'CIRCULAR_WAVE';
+  }
+
   private rebuildFleet(airborneReady: boolean): void {
     const n = this.config.drones.length;
     const spacing = computeLineSpacingSim(
@@ -822,8 +829,7 @@ export class MockSwarmSimulator {
         this.shState === 'FAULT_FLY_GRACE' ||
         this.shState === 'FAULT_HOVER_WAIT'
       ) {
-        const nextWave: SelfHealingFsmState =
-          this.mode === 'line_wave' ? 'LINE_WAVE' : 'CIRCULAR_WAVE';
+        const nextWave = this.activeWaveStateForMode();
         this.suspectDrone = null;
         this.earlyProximityTriggered = false;
         this.waveAmpGain = 1;
@@ -1379,8 +1385,7 @@ export class MockSwarmSimulator {
       this.params.tRot > 0.1 ? (2 * Math.PI) / this.params.tRot : 0.52;
 
     const active = this.activeDronesList();
-    const activeWaveState: SelfHealingFsmState =
-      this.mode === 'line_wave' ? 'LINE_WAVE' : 'CIRCULAR_WAVE';
+    const activeWaveState: SelfHealingFsmState = this.activeWaveStateForMode();
 
     // 1. Evaluate per-drone fault detection identically across BOTH Line Wave and Circular Wave
     // (exempting WAITING_ODOM, LAND, COMPLETED, and GLOBAL_FAILSAFE so safe landing never false-trips)
@@ -1462,6 +1467,18 @@ export class MockSwarmSimulator {
         }
       }
     } else if (this.shState === 'HOVER' || this.shState === 'MOVE_X') {
+      if (suspects.length > 0) {
+        for (const sus of suspects) {
+          const fElapsed =
+            sus.faultStartSec !== null
+              ? this.simClockSec - sus.faultStartSec
+              : 0;
+          if (fElapsed >= this.flyGraceSec + this.hoverWaitSec) {
+            this.evictDroneNow(sus, `${sus.faultReason ?? 'timeout'}_6s`);
+            break;
+          }
+        }
+      }
       const dur = Math.max(0.5, this.ptDurationSec);
       const tau = Math.max(0, Math.min(1, stageElapsed / dur));
       this.reconfigProgress = tau;
@@ -1774,7 +1791,18 @@ export class MockSwarmSimulator {
         d.cmdVel = { x: 0, y: 0, z: dz * dsDt };
       });
       if (stageElapsed >= this.levelZDuration) {
-        if (this.mode === 'line_wave') {
+        if (this.mode === 'hover' || this.mode === 'move_x') {
+          this.waveAmpGain = 0;
+          this.orbitGain = 0;
+          this.waveVelGain = 0;
+          this.reconfigProgress = 1;
+          this.seedPointToPoint(0, 0, 0.8);
+          const nextState = this.activeWaveStateForMode();
+          this.setShState(
+            nextState,
+            `LEVEL_Z -> ${nextState} (N=${active.length}, held in place)`
+          );
+        } else if (this.mode === 'line_wave') {
           this.seedLineReconfig();
           this.setShState(
             'RECONFIG_XY',

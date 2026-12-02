@@ -2527,7 +2527,7 @@ class UnifiedHealingSwarmNode(Node):
             pos, vel = sp.evaluate(elapsed)
             yaw_tan = (
                 wrap_angle_pi(self.drone_psi.get(ns, 0.0) + 0.5 * math.pi)
-                if (not self.is_line_mode and self.tangent_yaw)
+                if (self.task_mode == 'circle_wave' and self.tangent_yaw)
                 else 0.0
             )
             self._publish_drone_command(ns, pos, vel, yaw_rad=yaw_tan)
@@ -2540,6 +2540,19 @@ class UnifiedHealingSwarmNode(Node):
             self.wave_amp_gain = 0.0
             self.orbit_gain = 0.0
             self.wave_vel_gain = 0.0
+
+            if self.task_mode in ('hover', 'move_x'):
+                self.current_radius = 0.0
+                self.current_line_length = 0.0
+                self.reconfig_progress = 1.0
+                self._seed_point_to_point_splines(now_sec, 0.5, dx=0.0, dy=0.0)
+                target_st = self._active_wave_state()
+                self._transition_to(
+                    target_st,
+                    now_sec,
+                    f'LEVEL_Z -> {target_st.value} (N={len(self.active_drones)}, held in place)',
+                )
+                return
 
             if len(self.active_drones) == 1:
                 only = self.active_drones[0]
@@ -2557,10 +2570,6 @@ class UnifiedHealingSwarmNode(Node):
                             'LEVEL_Z -> DEGRADED_HOVER (single survivor at centroid)',
                         )
                     return
-
-            if self.task_mode in ('hover', 'move_x'):
-                self._dispatch_active_task_transition(now_sec, initial=False)
-                return
 
             self._seed_reconfig_splines_for_active_task(
                 now_sec, self.reconfig_xy_duration
