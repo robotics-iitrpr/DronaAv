@@ -14,7 +14,7 @@ setup(
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='malay',
-    maintainer_email='malayp003@gmail.com',
+    maintainer_email='nobody@example.com',
     description='Ground control ROS 2 package',
     license='TODO: License declaration',
     tests_require=['pytest'],

@@ -16,7 +16,7 @@ setup(
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='DronaAv',
-    maintainer_email='dronaav@users.noreply.github.com',
+    maintainer_email='nobody@example.com',
     description='Overhead-camera ArUco localization for Pluto drones (publishes /dN_odom).',
     license='GPL-3.0-or-later',
     tests_require=['pytest'],

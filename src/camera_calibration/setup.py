@@ -16,7 +16,7 @@ setup(
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='DronaAv',
-    maintainer_email='dronaav@users.noreply.github.com',
+    maintainer_email='nobody@example.com',
     description='ChArUco camera calibration for overhead ArUco localization camera.',
     license='GPL-3.0-or-later',
     tests_require=['pytest'],
