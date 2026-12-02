@@ -108,10 +108,10 @@ To make a drone join your router/LAN:
 6. Verify reachability:
 
    ```bash
-   ping <drone-ip>
+   ping -c 5 <drone-ip>
    ```
 
-The SSID must not contain spaces. If the router changes DHCP leases, reserve a fixed IP for each drone.
+The SSID must not contain spaces. If the router changes DHCP leases, reserve a fixed IP for each drone. For now IP addresses in our setup are not fixed but updated each time a drone is connected to a network.
 
 ## 4. Run one drone (recommended first test)
 
