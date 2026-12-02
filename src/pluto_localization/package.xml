@@ -4,7 +4,7 @@
   <name>pluto_localization</name>
   <version>0.1.0</version>
   <description>Overhead-camera ArUco localization for Pluto drones (publishes /dN_odom).</description>
-  <maintainer email="robotics@iitrpr.ac.in">robotics-iitrpr</maintainer>
+  <maintainer email="nobody@example.com">DronaAv</maintainer>
   <license>GPL-3.0-or-later</license>
 
   <exec_depend>rclpy</exec_depend>

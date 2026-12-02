@@ -1,19 +1,18 @@
 # `pluto_localization`
 
-Overhead-camera ArUco localization for Pluto drones. It tracks the marker on the drone (`DICT_4X4_50`), runs a 6-state Constant-Velocity Kalman Filter (`[x, y, z, vx, vy, vz]`) with Kalman-predicted ROI cropping (`360×360` fallback to full frame), converts the pose into a floor-aligned world frame (`+Z` up, `+X` aligned to Magnetic North via `north_angle_deg`), and publishes `/dN_odom` for [`pluto_trajectory_controller`](../pluto_trajectory_controller/README.md).
+Overhead-camera ArUco localization for Pluto drones. It detects the marker on the drone (`DICT_4X4_50`), runs a 6-state constant-velocity Kalman filter (`[x, y, z, vx, vy, vz]`), converts the pose into a floor-aligned world frame (`+Z` up, `+X` aligned to Magnetic North), and publishes `/dN_odom` for the trajectory controller.
 
 ```text
- overhead camera ──> [pluto_localization] ──> /dN_odom ─────────┐
-                          ▲   │                                  ▼
- /dN_trajectory_setpoint ─┤   └──> /dN_arm            [pluto_trajectory_controller]
- /dN_trajectory_path ─────┤                                      │
- /dN_armed ───────────────┘                                      ▼
- (HUD / trajectory overlay)                           /dN_drone_command ──> plutonode ──> drone
+overhead camera ──> pluto_localization ──> /dN_odom ─────────────┐
+                         ▲   │                                   ▼
+/dN_trajectory_setpoint ─┤   └──> /dN_arm            pluto_trajectory_controller
+/dN_trajectory_path ─────┤                                       │
+/dN_armed ───────────────┘                                       ▼
+                                                      /dN_drone_command
+                                                        └──> plutodrone ──> drone
 ```
 
----
-
-## Package Structure
+## Package structure
 
 ```text
 src/pluto_localization/
@@ -21,143 +20,168 @@ src/pluto_localization/
 │   └── aruco_localization.launch.py
 ├── pluto_localization/
 │   ├── __init__.py
-│   ├── aruco_localization_node.py   # Main ArUco + KF + ROI tracker & OpenCV HUD
-│   └── calibrate_camera.py          # Legacy checkerboard helper (prefer camera_calibration pkg)
+│   └── aruco_localization_node.py   # ArUco + Kalman filter + ROI tracker + HUD
+├── resource/pluto_localization
 ├── package.xml
 ├── setup.py
 └── README.md
 ```
 
----
+Camera calibration is handled by the separate [`camera_calibration`](../camera_calibration/README.md) package. Its `config/camera_calibration.npz` and `config/camera_settings.yaml` are consumed directly by this package.
 
-## Interfaces (`drone_id = N`, default `1`)
+## Dependencies
 
-| Topic | Type | Direction | Notes |
-|---|---|---|---|
-| `/dN_odom` | `nav_msgs/msg/Odometry` | publishes | World position in **m**, KF linear velocity in **m/s** (`frame_id: world`). Published only on real detections once the floor is calibrated and a single matching marker is seen. Orientation is identity. |
-| `/dN_arm` | `std_msgs/msg/Bool` | publishes | Key commands from camera window: `A` = arm, `K` / `Space` = disarm. |
-| `/dN_trajectory_setpoint` | `nav_msgs/msg/Odometry` | subscribes | Drawn as green target trail on the camera view. |
-| `/dN_trajectory_path` | `nav_msgs/msg/Path` | subscribes | Drawn as amber planned-path preview on the camera view. |
-| `/dN_armed` | `std_msgs/msg/Bool` | subscribes | Clears trails on fresh arm and updates the HUD armed indicator. |
+- ROS 2 Jazzy (`rclpy`, `nav_msgs`, `std_msgs`)
+- `numpy`, `pyyaml`
+- `camera_calibration` (V4L2 control restore helper)
+- OpenCV with ArUco (`opencv-contrib-python >= 4.7` recommended; the Ubuntu 24.04 `python3-opencv` may be too old)
 
----
-
-## Parameters
-
-| Parameter | Default | Notes |
-|---|---|---|
-| `drone_id` | `1` | Namespaces `/d<ID>_*` topics. |
-| `marker_id` | `-1` | ArUco ID on the drone (`-1` = accept only if a single marker is in view). |
-| `marker_size_cm` | `8.5` | Outer black square side length in **cm**. |
-| `camera_index` | `2` | OpenCV camera index (`/dev/video<N>`). |
-| `frame_width`, `frame_height` | `1280`, `720` | Fallback resolution if the calibration `.npz` has no `image_size`. |
-| `fps`, `image_format` | `30`, `MJPG` | `MJPG` is configured before `width`/`height` so Linux V4L2 keeps 30 FPS. |
-| `use_calibration_resolution` | `true` | Override `frame_width`/`frame_height` with `image_size` stored in the NPZ. |
-| `calibration_file` | `camera_calibration.npz` | Calibration NPZ (`camera_matrix`, `dist_coeffs`, optional `image_size`). Relative paths resolve from the working directory (`cd ~/DronaAv`). |
-| `camera_device` | `/dev/video1` | V4L2 device node whose saved hardware controls are restored. |
-| `camera_settings_file` | `camera_settings.yaml` | Tuned V4L2 controls (exposure, gain, focus, etc.) from `camera_calibration`. |
-| `restore_camera_settings` | `true` | Applies `camera_settings_file` once at startup (`false` leaves V4L2 as-is). |
-| `north_angle_deg` | `0.0` | Angle of Magnetic North measured **CCW from floor `+X`** (deg, viewed from above). Align `+X` to Magnetic North or set this offset. |
-| `roi_size_px` | `360` | Crops detection to a `360×360` px box around the Kalman-predicted marker (`<= 0` disables ROI; automatically falls back to full frame on a miss). |
-| `detect_scale` | `1.0` | Optional downsample factor for detection (`0.75`/`0.5` only if needed). |
-| `display_scale` | `0.5` | Preview window scale when not fullscreen (`F` toggles fullscreen). |
-| `corner_refine` | `'apriltag'` | `'apriltag'` (line-fit, best Z stability; active when `detect_scale == 1.0`) or `'subpix'`. |
-
----
-
-## Tracking, Filtering & HUD
-
-- **Constant-Velocity Kalman Filter (`Track`):** 6 states `[px, py, pz, vx, vy, vz]` in camera frame (`KF_ACCEL_STD_CMS = 450.0`, `KF_MEAS_XY_CM = 0.5`, `KF_MEAS_Z_CM = 2.0`). Avoids trailing regression lag while smoothing Z depth jitter. Resets after `> LOST_TIMEOUT_S` (`0.5 s`) or step jumps `> JUMP_RESET_CM` (`30.0 cm`); single-frame outliers `> MAX_JUMP_CM` (`45.0 cm`) or `reproj > 3.0 px` are skipped.
-- **No blind coasting:** `/dN_odom` publishes **only** when the tag is actually detected, keeping `odom_age` honest for the controller's sensor-loss failsafe.
-- **Window hotkeys:**
-  - `P`: add floor calibration point (`30` stationary samples). Origin `(0, 0, 0)` is the **first** point (`z = 0`).
-  - `U` / `X`: undo last floor point / clear floor calibration.
-  - `R`: reset marker Kalman filters.
-  - `F`: toggle fullscreen.
-  - `A`: arm (`/dN_arm = True`, refused unless floor is calibrated and `/dN_odom` is fresh within `0.15 s`).
-  - `K` or `Space`: disarm (`/dN_arm = False`).
-  - `Q`: quit camera window (does **not** disarm; stopping `/dN_odom` triggers controller sensor-loss guard).
-
----
-
-## Full Procedure to Set Up & Run Tests on Another PC
-
-### 1. Clone, checkout, and install dependencies
-```bash
-git clone https://github.com/robotics-iitrpr/DronaAv.git ~/DronaAv
-cd ~/DronaAv
-git checkout controller_node
-
-# OpenCV >= 4.7 with aruco is required (Ubuntu 24.04 apt python3-opencv is too old)
-pip install "opencv-contrib-python>=4.7" numpy pyyaml
-```
-
-*(If running your own local camera calibration and you don't want Git to overwrite or commit your `camera_calibration.npz`: `git update-index --skip-worktree camera_calibration.npz`.)*
-
-### 2. Build the workspace
 ```bash
 cd ~/DronaAv
-source /opt/ros/<ros_distro>/setup.bash
-colcon build --packages-up-to plutodrone plutoserver pluto_localization pluto_trajectory_controller
+source /opt/ros/jazzy/setup.bash
+colcon build --symlink-install --packages-up-to pluto_localization
 source install/setup.bash
 ```
 
-### 3. Camera calibration & V4L2 device check (once per camera / rig)
-1. Find the right camera index and device path (`ls /dev/video*` or `v4l2-ctl --list-devices`).
-2. Verify `camera_calibration.npz` and `camera_settings.yaml` match this PC's camera resolution/mount (see [`docs/camera_calibration.md`](../../docs/camera_calibration.md) or run `ros2 launch camera_calibration camera_calibration.launch.py` if recalibrating).
-3. Minimize exposure / verify good lighting so `Reproj` in the telemetry sidebar stays well under `3.0 px` and `Process` / `PUB` stay near `25–30 Hz`.
+## Quick start
 
-### 4. Multi-PC networking (only if localization & controller run on separate PCs)
-Running localization, bridge, and controller on the **same PC** is recommended (zero Wi-Fi DDS latency). If split across two laptops:
-- Put both laptops on the same LAN/Wi-Fi and set the **same** `ROS_DOMAIN_ID` in every terminal before launching:
-  ```bash
-  export ROS_DOMAIN_ID=42
-  ```
-- Sync clocks (`chrony` / NTP) so `odom_age` timestamps match across machines.
+Run from `~/DronaAv` so relative calibration paths resolve:
 
-### 5. Pre-flight hardware & frame checklist
-1. Connect the drone battery (`~4.15–4.20 V` full 1S charge; avoid flying below `3.75 V`) and connect the PC to the drone's Wi-Fi (`192.168.4.1` in AP mode, or its router IP).
-2. Always run commands from `~/DronaAv` after `source install/setup.bash` so relative `camera_calibration.npz` and `camera_settings.yaml` paths resolve cleanly.
-3. Make sure `keyHandling` is **not** running simultaneously with `pluto_trajectory_controller`.
+```bash
+ros2 launch pluto_localization aruco_localization.launch.py \
+  drone_id:=1 marker_id:=0 camera_index:=2 camera_device:=/dev/video2
+```
 
-### 6. Run a flight test (5 terminals, all in `cd ~/DronaAv && source install/setup.bash`)
+Before trusting `/d1_odom`:
 
-- **Terminal 1 — Pluto hardware bridge:**
-  ```bash
-  ros2 run plutodrone plutonode --ros-args -p drone_id:=1 -p ip_address:=192.168.4.1
-  ```
-- **Terminal 2 — Pluto telemetry server (publishes `/d1_sensor_data`):**
-  ```bash
-  ros2 run plutoserver plutoserver --ros-args -p drone_id:=1
-  ```
-- **Terminal 3 — Overhead ArUco localization:**
-  ```bash
-  ros2 launch pluto_localization aruco_localization.launch.py \
-    drone_id:=1 marker_id:=0 camera_index:=2 camera_device:=/dev/video2 north_angle_deg:=0.0
-  ```
-  - Calibrate the floor: place the drone flat at your home origin and press `P`, then move it to 4–6 points spanning the flight area and press `P` at each spot. Verify `Floor OK (fit RMS < 0.5 cm)`, `/d1_odom: PUB ~20-30 Hz`, and `Reproj < 2.0 px`.
-  - Confirm axes: point the drone nose toward Magnetic North (`yaw ≈ 0°` in `ros2 topic echo /d1_sensor_data --field yaw`) and verify on the tag overlay that **red (`+X`)** points North and moving forward/left/up makes `/d1_odom` `x`/`y`/`z` increase.
-- **Terminal 4 — Controller + test planner** (pick one):
-  ```bash
-  # Hover test (climbs to z_hover and holds)
-  ros2 launch pluto_trajectory_controller hover.launch.py drone_id:=1 z_hover:=0.40
+1. Calibrate the camera with [`camera_calibration`](../camera_calibration/README.md).
+2. Place the drone flat at your chosen origin and press `P` in the localization window.
+3. Move the drone to 4–6 spread-out floor positions and press `P` at each.
+4. Wait for `Floor OK` and confirm `/d1_odom` publishes steadily.
 
-  # Step test along +X
-  # ros2 launch pluto_trajectory_controller move_x.launch.py drone_id:=1 delta_x:=0.40 z_hover:=0.40
+### One camera, multiple drones
 
-  # Circular 3D wave trajectory
-  # ros2 launch pluto_trajectory_controller circular_wave.launch.py drone_id:=1 radius:=0.45 z_center:=0.80 wave_amp:=0.10
-  ```
-- **Terminal 5 — Flight CSV logger (recommended on every test):**
-  ```bash
-  python3 hover_logger.py --drone 1 --out test_flight.csv
-  ```
+Run one localization process for the shared camera, with each drone ID paired with its ArUco marker ID. For drones 1 and 2 carrying marker IDs 0 and 1:
 
-### 7. Arm, fly, disarm, and analyze
-1. Press `A` in the `ArUco localization` window (or run `ros2 service call /d1_arm std_srvs/srv/SetBool "{data: true}"`) to arm and start the planner.
-2. Press `K` or `Space` (or `ros2 service call /d1_arm std_srvs/srv/SetBool "{data: false}"`) to disarm / emergency cut.
-3. Stop `hover_logger.py` with `Ctrl+C`, then inspect the flight log:
-   ```bash
-   python3 analyze_hover.py test_flight.csv --skip-after-arm 2.0
-   ```
-   *(Pass `--no-plot` on headless terminals, or `--start T0 --end T1` to isolate a single run.)*
+```bash
+ros2 launch pluto_localization aruco_localization.launch.py \
+  drone_id:=1 drone_ids:=1,2 marker_ids:=0,1 \
+  camera_index:=2 camera_device:=/dev/video2 north_angle_deg:=170
+```
+
+This single process publishes `/d1_odom` and `/d2_odom` from one camera capture. Calibrate the floor using drone 1's marker: place it at the origin and at 5 or more spread-out floor points, pressing `P` at each. Keep both tags visible during flight and confirm both odometry topics are fresh before arming either controller. Press `1` or `2` in the camera window to select the drone for `A` (arm) and `K`/Space (disarm).
+
+## Interfaces
+
+For drone `N` (`drone_id = N`, default `1`):
+
+| Topic | Type | Direction | Notes |
+|---|---|---|---|
+| `/dN_odom` | `nav_msgs/msg/Odometry` | publishes | World position **m**, KF velocity **m/s**, `frame_id: world`; orientation identity; published only on real detections |
+| `/dN_arm` | `std_msgs/msg/Bool` | publishes | `A` = arm, `K`/`Space` = disarm |
+| `/dN_trajectory_setpoint` | `nav_msgs/msg/Odometry` | subscribes | Green target trail on HUD |
+| `/dN_trajectory_path` | `nav_msgs/msg/Path` | subscribes | Amber planned-path preview |
+| `/dN_armed` | `std_msgs/msg/Bool` | subscribes | Clears trails and updates HUD armed state |
+
+Arming is refused unless the floor is calibrated and `/dN_odom` is fresh within `0.15 s`.
+
+## Launch arguments
+
+These are exposed by `aruco_localization.launch.py`:
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `drone_id` | `1` | Namespaces `/dN_*` topics |
+| `marker_id` | `-1` | ArUco ID on the drone; `-1` accepts a single marker in view |
+| `drone_ids` | empty | Optional comma-separated drone IDs for one-camera multi-drone tracking |
+| `marker_ids` | empty | Corresponding comma-separated ArUco IDs; must match `drone_ids` one-to-one |
+| `marker_size_cm` | `8.5` | Outer black square side (cm) |
+| `camera_index` | `2` | OpenCV camera index |
+| `frame_width`, `frame_height` | `1280`, `720` | Fallback capture resolution |
+| `fps` | `30` | Capture frame rate |
+| `image_format` | `MJPG` | Pixel format; MJPG is set before resolution for Linux V4L2 |
+| `use_calibration_resolution` | `true` | Use `image_size` stored in the NPZ |
+| `calibration_file` | `config/camera_calibration.npz` | Camera intrinsics/distortion |
+| `camera_device` | `/dev/video1` | V4L2 device whose saved controls are restored |
+| `camera_settings_file` | `config/camera_settings.yaml` | Saved V4L2 controls |
+| `restore_camera_settings` | `true` | Apply saved controls once at startup |
+| `north_angle_deg` | `0.0` | Magnetic North angle measured CCW from floor `+X`, viewed from above |
+| `roi_size_px` | `360` | Kalman-predicted ROI crop; `<= 0` disables ROI |
+
+Additional node parameters (not exposed by the launch file; pass with `--ros-args -p` if running the node directly):
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `detect_scale` | `1.0` | Downsample factor for detection (`0.75`/`0.5` only if needed) |
+| `display_scale` | `0.5` | Preview window scale (`F` toggles fullscreen) |
+| `corner_refine` | `apriltag` | `apriltag` (best Z stability when `detect_scale == 1.0`) or `subpix` |
+| `marker_size_cm` | `7.8` | Node default when launched without the launch file; the launch file sets `8.5` |
+
+Always measure the actual printed marker. `marker_size_cm` directly scales the reported position.
+
+## Tracking behavior
+
+- 6-state constant-velocity Kalman filter with `KF_ACCEL_STD_CMS = 450.0`, `KF_MEAS_XY_CM = 0.5`, `KF_MEAS_Z_CM = 2.0`.
+- Resets after `> 0.5 s` without a detection or a step jump `> 30 cm`.
+- Single-frame outliers `> 45 cm` or `reproj > 3 px` are skipped.
+- No blind coasting: `/dN_odom` is published only when the tag is actually detected, so `odom_age` remains honest for the controller failsafe.
+
+## HUD hotkeys
+
+| Key | Action |
+|---|---|
+| `P` | Add floor calibration point (30 stationary samples); first point sets `z = 0` |
+| `U` / `X` | Undo last floor point / clear floor calibration |
+| `R` | Reset marker Kalman filters |
+| `F` | Toggle fullscreen |
+| `1`–`4` | Select the drone ID for arm/disarm controls in multi-drone mode |
+| `A` | Arm the selected drone when floor and its odometry are valid |
+| `K` / `Space` | Disarm the selected drone |
+| `Q` | Quit camera window; does not disarm, but stopping `/dN_odom` triggers the controller sensor-loss guard |
+
+## Testing and debugging
+
+```bash
+# Confirm the localizer is running and publishing
+ros2 node list | grep aruco
+ros2 topic hz /d1_odom
+ros2 topic echo /d1_odom --once
+ros2 topic echo /d1_sensor_data --field yaw
+
+# Service/topic checks
+ros2 topic info /d1_odom -v
+ros2 topic info /d1_arm -v
+```
+
+Frame checks:
+
+- Point the drone nose toward Magnetic North; `SensorMsg.yaw` should be near `0°`.
+- On the HUD, red (`+X`) should point North.
+- Moving the drone forward/left/up should increase `/d1_odom` `x`/`y`/`z`.
+
+Useful metrics on the HUD: `Floor OK (fit RMS < 0.5 cm)`, `Reproj < 2.0 px`, `PUB ~20–30 Hz`.
+
+## Multi-PC notes
+
+Running localization, the bridge, and the controller on one PC is recommended. If split across PCs:
+
+- Put both machines on the same LAN and export the same `ROS_DOMAIN_ID` in every terminal.
+- Sync clocks (`chrony`/NTP) so odometry timestamps are comparable.
+- Ensure both machines can see the same DDS topics (`ros2 topic list`).
+
+## Troubleshooting
+
+- **No camera window:** check `camera_index` and permissions for `/dev/videoN`; close other processes using the camera.
+- **Wrong scale in Z:** verify `marker_size_cm` and the calibration board square size; redo calibration and floor points.
+- **No `/dN_odom`:** the node publishes only on real detections. Check marker visibility, `marker_id`, ROI losses, and that the floor is calibrated.
+- **Arming refused:** `/dN_odom` must be fresh and the floor must be calibrated; check the HUD status line.
+- **Yaw offset:** set `north_angle_deg` or re-align the floor `+X` axis to Magnetic North.
+- **Low frame rate:** use `image_format:=MJPG`, keep resolution at the calibrated size, and only then try `detect_scale:=0.75`.
+- **Localization and controller on separate PCs see nothing:** check `ROS_DOMAIN_ID`, network/firewall, and DDS discovery.
+
+## Related documentation
+
+- [Camera calibration package](../camera_calibration/README.md)
+- [Camera calibration deep dive](../../docs/camera_calibration.md)
+- [Trajectory controller](../pluto_trajectory_controller/README.md)
+- [Root quick start](../../README.md)

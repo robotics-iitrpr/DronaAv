@@ -172,7 +172,7 @@ def generate_launch_description():
         DeclareLaunchArgument('marker_size_cm', default_value='8.5'),
         DeclareLaunchArgument('camera_index', default_value='2'),
         DeclareLaunchArgument('camera_topic', default_value=''),
-        DeclareLaunchArgument('calibration_file', default_value='camera_calibration.npz'),
+        DeclareLaunchArgument('calibration_file', default_value='config/camera_calibration.npz'),
         DeclareLaunchArgument('floor_calibration_file', default_value='floor_calibration.json'),
         DeclareLaunchArgument('north_angle_deg', default_value='0.0'),
         DeclareLaunchArgument('marker_nose_deg', default_value='90.0'),

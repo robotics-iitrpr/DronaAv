@@ -1,13 +1,15 @@
 # Camera calibration and real xyz error check
 
-This document describes the working ChArUco calibration flow for the
-ceiling-mounted `/dev/video1` camera and how to verify it with real drone
-trajectories.
+This document covers the calibration model, expected results, and real-world
+xyz error validation for the ceiling-mounted `/dev/video1` camera.
+
+For the quick command reference, launch arguments, and troubleshooting table,
+use the package README: [`src/camera_calibration/README.md`](../src/camera_calibration/README.md).
 
 ## Source of truth
 
-The ROS2 calibration node uses the algorithm from the tested standalone script
-`calibrate_charuco(1).py`, which achieved `RMS = 0.222 px` on the real camera.
+The ROS2 calibration node uses the algorithm from the tested standalone
+calibration flow, which achieved `RMS = 0.222 px` on the real camera.
 The node does not invent a new calibration algorithm.
 
 Key properties preserved:
@@ -30,7 +32,7 @@ Key properties preserved:
 | Stream | MJPG, 1280×720, 30 fps |
 | Board | 5×7 squares, `DICT_4X4_50`, legacy pattern |
 | Printed sizes | 40 mm checker squares, 30 mm ArUco markers |
-| Output | `camera_calibration.npz` |
+| Output | `config/camera_calibration.npz` |
 
 The NPZ contains:
 
@@ -43,6 +45,60 @@ rms             # overall reprojection error
 
 `pluto_localization` reads this file directly and uses `image_size` when
 present, so the intrinsics always match the frames being processed.
+
+
+## Detect Available Camera Ports
+
+Before launching camera calibration, identify the connected camera and its available video device ports.
+
+**1. Install V4L2 utilities (if not already installed):**
+
+```bash
+sudo apt update
+sudo apt install v4l-utils
+```
+
+**2. List all connected video devices:**
+
+```bash
+v4l2-ctl --list-devices
+```
+
+Example output:
+
+```text
+USB Camera:
+    /dev/video0
+    /dev/video1
+
+Logitech Webcam:
+    /dev/video2
+    /dev/video3
+```
+
+**3. Inspect the available camera controls and formats:**
+
+```bash
+v4l2-ctl -d /dev/video1 --all
+```
+
+To check supported resolutions and pixel formats:
+
+```bash
+v4l2-ctl -d /dev/video1 --list-formats-ext
+```
+
+**4. Select the appropriate camera device.**
+
+Update `camera_index` and `camera_device` in the launch command according to the detected camera.
+
+For example, if the overhead camera is available at `/dev/video1`:
+
+```bash
+camera_index:=1 camera_device:=/dev/video1
+```
+
+**Note:** A single physical USB camera may expose multiple `/dev/videoX` devices. Verify the correct capture device before proceeding with calibration.
 
 ## Launch calibration
 
@@ -83,8 +139,8 @@ ros2 launch camera_calibration camera_calibration.launch.py \
   camera_index:=1 camera_device:=/dev/video1 backend:=v4l2 \
   width:=1280 height:=720 fps:=30 image_format:=MJPG \
   squares_x:=5 squares_y:=7 square_len:=0.040 marker_len:=0.030 \
-  min_views:=25 output:=camera_calibration.npz \
-  camera_settings_file:=camera_settings.yaml
+  min_views:=25 output:=config/camera_calibration.npz \
+  camera_settings_file:=config/camera_settings.yaml
 ```
 
 Measure the printed board with a ruler. If printer scaling makes the squares
@@ -96,7 +152,7 @@ The calibration code never invents hardware values. It reads/writes the actual
 V4L2 controls with `v4l2-ctl`.
 
 While calibration is running, tune brightness, contrast, sharpness, exposure,
-gain, etc. in qv4l2, then run in the launch directory:
+gain, etc. in qv4l2, then run in the launch directory (`~/DronaAv`):
 
 ```bash
 touch calib_save_camera_settings_now
@@ -105,7 +161,7 @@ touch calib_save_camera_settings_now
 The node reads the current camera controls and writes them to:
 
 ```text
-camera_settings.yaml
+config/camera_settings.yaml
 ```
 
 On every later launch, those values are applied **once** before streaming. They
@@ -124,11 +180,11 @@ Standalone utility:
 ```bash
 # Save current real camera controls
 ros2 run camera_calibration v4l2_camera_settings --save \
-  --device /dev/video1 --output camera_settings.yaml
+  --device /dev/video1 --output config/camera_settings.yaml
 
 # Restore them once
 ros2 run camera_calibration v4l2_camera_settings --restore \
-  --device /dev/video1 --output camera_settings.yaml
+  --device /dev/video1 --output config/camera_settings.yaml
 
 # Show current values
 ros2 run camera_calibration v4l2_camera_settings --show --device /dev/video1
@@ -191,18 +247,18 @@ tilt.
 After `q` you get:
 
 ```text
-camera_calibration.npz
-camera_calibration_log.csv
-camera_calibration_log.csv.summary.txt
+config/camera_calibration.npz
+config/camera_calibration_log.csv
+config/camera_calibration_log.csv.summary.txt
 ```
 
-`camera_calibration_log.csv` contains one row per view with reprojection error
+`config/camera_calibration_log.csv` contains one row per view with reprojection error
 and recovered board pose. The summary includes RMS, axis errors and tilt.
 
 Preserve a known-good file before experimenting:
 
 ```bash
-cp camera_calibration.npz camera_calibration_good_$(date +%s).npz
+cp config/camera_calibration.npz config/camera_calibration_good_$(date +%s).npz
 ```
 
 ## Localization

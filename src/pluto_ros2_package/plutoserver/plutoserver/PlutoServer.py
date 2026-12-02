@@ -24,7 +24,19 @@ class PlutoServer(Node):
         self.get_logger().info('Mx=%f, My=%f, Mz=%f' % (request.mag_x, request.mag_y, request.mag_z))
         self.get_logger().info('Roll=%i, Pitch=%i, Yaw=%i' % (request.roll, request.pitch, request.yaw))
         self.get_logger().info('Altitude=%f' % request.alt)
-        self.get_logger().info('Battery=%f RSSI=%i' % (request.battery, request.rssi))
+        self.get_logger().info(
+            'Battery=%f V Current=%i mA Drawn=%i mAh Remaining=%i mAh '
+            'SOC=%i%% Warning=%i RSSI=%i'
+            % (
+                request.battery,
+                request.current,
+                request.mah_drawn,
+                request.mah_remaining,
+                request.battery_soc,
+                request.battery_warning,
+                request.rssi,
+            )
+        )
 
         sensor_msg = SensorMsg()
         sensor_msg.acc_x = request.acc_x
@@ -42,6 +54,11 @@ class PlutoServer(Node):
         sensor_msg.alt = request.alt
         sensor_msg.battery = request.battery
         sensor_msg.rssi = request.rssi
+        sensor_msg.current = request.current
+        sensor_msg.mah_drawn = request.mah_drawn
+        sensor_msg.mah_remaining = request.mah_remaining
+        sensor_msg.battery_soc = request.battery_soc
+        sensor_msg.battery_warning = request.battery_warning
 
         self.sensor_data_pub.publish(sensor_msg)
 

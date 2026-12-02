@@ -497,6 +497,7 @@ class PlutoNode(Node):
                         _rc_throttle, _rc_pitch, _rc_yaw, _rc_roll,
                     ) = self.pro.returnData()
 
+                    ext = self.pro.returnExtendedStatus()
                     request = PlutoPilot.Request()
                     request.acc_x = float(acc_x)
                     request.acc_y = float(acc_y)
@@ -513,6 +514,11 @@ class PlutoNode(Node):
                     request.alt = float(alt)
                     request.battery = float(battery)
                     request.rssi = int(rssi)
+                    request.current = int(ext.get('current_ma', 0))
+                    request.mah_drawn = int(ext.get('mah_drawn', 0))
+                    request.mah_remaining = int(ext.get('mah_remaining', 0))
+                    request.battery_soc = int(ext.get('battery_soc', 0))
+                    request.battery_warning = int(ext.get('battery_warning', 0))
                     self.service_client.call_async(request)
             except Exception as exc:
                 self.get_logger().error(

@@ -13,7 +13,7 @@ v4 updates (merged from origin/controller_node + swarm-gcs safety hooks):
 - Preserves learned velocity-integrator (int_vel) tilt/thrust compensation across
   brief odometry dropouts (< int_vel_hold_timeout_sec) so brief tag glitches do
   not reset trim to 1500/1500 and drift out of camera view.
-- Sets drone-agnostic trims (0.0 deg) and default kp_vel[2] = 5.0, rc_hover = 1730.
+- Sets drone-agnostic trims (0.0 deg), default kp_pos=[1.6, 1.6, 2.0], kp_vel=[2.3, 2.3, 5.0], rc_hover=1730.
 """
 
 import math
@@ -21,8 +21,8 @@ import numpy as np
 
 import rclpy
 from rclpy.node import Node
-from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import SetParametersResult
+from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool, Empty
 from std_srvs.srv import SetBool
 from custom_msgs.msg import PlutoMsg, SensorMsg
@@ -55,10 +55,10 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('mass_kg', 0.058)
 
         # --- Cascaded PID gains (drone-agnostic: inner XY integral absorbs per-drone tilt bias) ---
-        self.declare_parameter('kp_pos', [1.0, 1.0, 2.2])
-        self.declare_parameter('ki_pos', [0.08, 0.08, 0.12])
-        self.declare_parameter('kp_vel', [2.0, 2.0, 5.0])
-        self.declare_parameter('ki_vel', [0.25, 0.25, 0.40])
+        self.declare_parameter('kp_pos', [1.6, 1.6, 2.0])
+        self.declare_parameter('ki_pos', [0.12, 0.12, 0.12])
+        self.declare_parameter('kp_vel', [2.3, 2.3, 5.0])
+        self.declare_parameter('ki_vel', [0.30, 0.30, 0.60])
         self.declare_parameter('kd_vel', [0.0, 0.0, 0.0])
 
         # --- MagisV2 ANGLE mode (BARO_MODE OFF) RC scaling ---
@@ -145,7 +145,6 @@ class PlutoTrajectoryController(Node):
         self.kp_vel = np.array(self.get_parameter('kp_vel').value, dtype=np.float64)
         self.ki_vel = np.array(self.get_parameter('ki_vel').value, dtype=np.float64)
         self.kd_vel = np.array(self.get_parameter('kd_vel').value, dtype=np.float64)
-        self.add_on_set_parameters_callback(self._on_parameters_set)
 
         self.rc_per_deg = float(self.get_parameter('rc_per_deg').value)
         self.magis_rc_rate = int(self.get_parameter('magis_rc_rate').value)
@@ -235,6 +234,9 @@ class PlutoTrajectoryController(Node):
         self.failsafe_land_start = None
         self.last_land_cmd_sent = None
 
+        # Enable mid-flight PID tuning via `ros2 param set`
+        self.add_on_set_parameters_callback(self._on_parameters_set)
+
         # --- Topic & service names ---
         prefix = f'/d{self.drone_id}'
         self.odom_topic = f'{prefix}_odom'
@@ -294,6 +296,52 @@ class PlutoTrajectoryController(Node):
             f'setpoint={self.setpoint_topic} -> cmd={self.cmd_topic} '
             f'(DISARMED, call {self.arm_name} to arm)'
         )
+
+    def _on_parameters_set(self, params):
+        """Apply live parameter changes mid-flight."""
+        array_attrs = {
+            'kp_pos': 'kp_pos',
+            'ki_pos': 'ki_pos',
+            'kp_vel': 'kp_vel',
+            'ki_vel': 'ki_vel',
+            'kd_vel': 'kd_vel',
+        }
+        for p in params:
+            if p.name in array_attrs:
+                try:
+                    arr = np.array(p.value, dtype=np.float64)
+                except (TypeError, ValueError):
+                    return SetParametersResult(
+                        successful=False, reason=f'{p.name} must be a 3-element numeric array'
+                    )
+                if arr.shape != (3,) or not np.all(np.isfinite(arr)):
+                    return SetParametersResult(
+                        successful=False, reason=f'{p.name} must have 3 finite elements'
+                    )
+                setattr(self, array_attrs[p.name], arr)
+                if p.name == 'ki_pos':
+                    self.int_pos = np.where(arr == 0.0, 0.0, self.int_pos)
+                elif p.name == 'ki_vel':
+                    self.int_vel = np.where(arr == 0.0, 0.0, self.int_vel)
+                self.get_logger().info(f'Updated {p.name} -> {arr.tolist()}')
+            elif p.name == 'kp_yaw':
+                try:
+                    val = float(p.value)
+                except (TypeError, ValueError):
+                    return SetParametersResult(successful=False, reason='kp_yaw must be numeric')
+                if not math.isfinite(val):
+                    return SetParametersResult(successful=False, reason='kp_yaw must be finite')
+                self.kp_yaw = val
+                self.get_logger().info(f'Updated kp_yaw -> {val}')
+            elif p.name == 'int_vel_hold_timeout_sec':
+                self.int_vel_hold_timeout = float(p.value)
+            elif p.name == 'lost_throttle_offset':
+                self.lost_throttle_offset = int(p.value)
+            elif p.name == 'max_vel_xy':
+                self.max_vel_xy = float(p.value)
+            elif p.name == 'max_vel_z':
+                self.max_vel_z = float(p.value)
+        return SetParametersResult(successful=True)
 
     def _now_sec(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
@@ -387,7 +435,6 @@ class PlutoTrajectoryController(Node):
                 f'Drone {self.drone_id}: bypass_odom_to_arm set to {enabled} '
                 f'({"No-Cam in-place arm allowed (IMU required)" if enabled else "Full odom + IMU required to arm"})'
             )
-
     def _reset_integrators(self, keep_vel_int: bool = False):
         self.int_pos.fill(0.0)
         self.prev_err_vel.fill(0.0)
@@ -421,7 +468,7 @@ class PlutoTrajectoryController(Node):
                         f'Enable Bypass Localization in GCS for no-cam bench arm, or check ros2 topic hz.')
                     self.pub_armed.publish(Bool(data=False))
                     return
-            self._reset_integrators()
+            self._reset_integrators(keep_vel_int=False)
             self.sensor_loss_start = None
             self.failsafe_landing = False
             self.failsafe_land_start = None
@@ -463,7 +510,7 @@ class PlutoTrajectoryController(Node):
             self.operator_landing = False
             self.operator_land_start = None
             self.touchdown_since = None
-            self._reset_integrators()
+            self._reset_integrators(keep_vel_int=False)
             self.pub_armed.publish(Bool(data=False))
             self.get_logger().info(f'Drone {self.drone_id} DISARMED')
 
@@ -703,12 +750,12 @@ class PlutoTrajectoryController(Node):
         now = self._now_sec()
         # MagisV2 requires rc_throttle <= mincheck (~1000 us) while rc_aux4 = 1500 to arm
         if self.arm_start_time is not None and (now - self.arm_start_time) < self.arm_warmup_sec:
-            self._reset_integrators()
+            self._reset_integrators(keep_vel_int=False)
             self._publish_pluto_msg(1500, 1500, 1000, 1500, armed=True)
             return
 
         if self.failsafe_landing:
-            self._reset_integrators()
+            self._reset_integrators(keep_vel_int=False)
             self._run_failsafe_land(now)
             return
 
