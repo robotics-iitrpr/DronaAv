@@ -27,7 +27,7 @@ src/pluto_localization/
 └── README.md
 ```
 
-Camera calibration is handled by the separate [`camera_calibration`](../camera_calibration/README.md) package. Its `camera_calibration.npz` and `camera_settings.yaml` are consumed directly by this package.
+Camera calibration is handled by the separate [`camera_calibration`](../camera_calibration/README.md) package. Its `config/camera_calibration.npz` and `config/camera_settings.yaml` are consumed directly by this package.
 
 ## Dependencies
 
@@ -101,9 +101,9 @@ These are exposed by `aruco_localization.launch.py`:
 | `fps` | `30` | Capture frame rate |
 | `image_format` | `MJPG` | Pixel format; MJPG is set before resolution for Linux V4L2 |
 | `use_calibration_resolution` | `true` | Use `image_size` stored in the NPZ |
-| `calibration_file` | `camera_calibration.npz` | Camera intrinsics/distortion |
+| `calibration_file` | `config/camera_calibration.npz` | Camera intrinsics/distortion |
 | `camera_device` | `/dev/video1` | V4L2 device whose saved controls are restored |
-| `camera_settings_file` | `camera_settings.yaml` | Saved V4L2 controls |
+| `camera_settings_file` | `config/camera_settings.yaml` | Saved V4L2 controls |
 | `restore_camera_settings` | `true` | Apply saved controls once at startup |
 | `north_angle_deg` | `0.0` | Magnetic North angle measured CCW from floor `+X`, viewed from above |
 | `roi_size_px` | `360` | Kalman-predicted ROI crop; `<= 0` disables ROI |

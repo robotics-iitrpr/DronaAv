@@ -16,13 +16,16 @@ src/pluto_trajectory_controller/
 │   ├── controller.launch.py              # Launches trajectory_controller for a given drone_id
 │   ├── hover.launch.py                   # Launches trajectory_controller + hover_planner
 │   ├── move_x.launch.py                  # Launches trajectory_controller + move_x_planner
-│   └── circular_wave.launch.py           # Launches trajectory_controller + circular_wave_planner
+│   ├── circular_wave.launch.py           # Launches trajectory_controller + circular_wave_planner
+│   └── test_logger.launch.py             # CSV logger + PID tuner GUI (included by test launches)
 ├── pluto_trajectory_controller/
 │   ├── __init__.py
 │   ├── trajectory_controller_node.py     # Main 50 Hz offboard cascaded controller node
 │   ├── hover_planner.py                  # Vertical climb & hover setpoint publisher
 │   ├── move_x_planner.py                 # Climb, hold, step +delta_x, and hold planner
-│   └── circular_wave_planner.py          # 3D circular sine-wave setpoint publisher
+│   ├── circular_wave_planner.py          # 3D circular sine-wave setpoint publisher
+│   ├── test_logger.py                    # 50 Hz flight CSV logger
+│   └── pid_tuner_gui.py                  # Live PID tuner window
 ├── resource/
 │   └── pluto_trajectory_controller
 ├── package.xml
@@ -161,7 +164,7 @@ source install/setup.bash
 - **Recommended:** run all nodes on a **single PC** connected to the overhead camera and the drone's Wi-Fi (`192.168.4.1` in AP mode or its LAN IP).
 - **If splitting localization and control across 2 PCs:**
   - Connect both PCs to the same network, export the exact same `ROS_DOMAIN_ID` (e.g. `export ROS_DOMAIN_ID=42`) in every terminal, and sync system clocks (`chrony`/NTP).
-- Ensure [`camera_calibration.npz`](../../camera_calibration.npz) and [`camera_settings.yaml`](../../camera_settings.yaml) are calibrated for the attached camera (keep your local NPZ untouched by Git with `git update-index --skip-worktree camera_calibration.npz`).
+- Ensure [`config/camera_calibration.npz`](../../config/camera_calibration.npz) and [`config/camera_settings.yaml`](../../config/camera_settings.yaml) are calibrated for the attached camera (keep your local NPZ untouched by Git with `git update-index --skip-worktree config/camera_calibration.npz`).
 - Do **not** run `keyHandling` concurrently with `pluto_trajectory_controller` (only one node may publish to `/dN_drone_command`).
 
 ### 3. Pre-flight check
@@ -169,7 +172,7 @@ source install/setup.bash
 2. Connect the laptop to Pluto Wi-Fi and verify ping to the drone IP.
 3. Verify Magnetic North alignment (`north_angle_deg` in `aruco_localization.launch.py`) so world `+X` matches `SensorMsg.yaw = 0°`.
 
-### 4. Launch sequence (5 terminals, each inside `cd ~/DronaAv && source install/setup.bash`)
+### 4. Launch sequence (4 terminals, each inside `cd ~/DronaAv && source install/setup.bash`)
 1. **Terminal 1 — Bridge:**
    ```bash
    ros2 run plutodrone plutonode --ros-args -p drone_id:=1 -p ip_address:=192.168.4.1
@@ -188,19 +191,14 @@ source install/setup.bash
    ```bash
    ros2 launch pluto_trajectory_controller hover.launch.py drone_id:=1 z_hover:=0.40
    ```
-5. **Terminal 5 — Flight Logger:**
-   ```bash
-   python3 hover_logger.py --drone 1 --out test_run.csv
-   ```
+   - This launch also starts `test_logger` and the PID tuner GUI.
+   - Each run is saved automatically as `logger/test_logger_<N>.csv`, with `N` incrementing on every launch.
 
 ### 5. Arm, fly, disarm & analyze
 - **Arm:** press `A` in the `ArUco localization` window (or run `ros2 service call /d1_arm std_srvs/srv/SetBool "{data: true}"`).
 - **Disarm / Emergency Stop:** press `K` or `Space` in the camera window (or `ros2 service call /d1_arm std_srvs/srv/SetBool "{data: false}"`).
-- **Analyze CSV:** press `Ctrl+C` in Terminal 5, then run:
-  ```bash
-  python3 analyze_hover.py test_run.csv --skip-after-arm 2.0
-  ```
-  *(Useful flags: `--no-plot` without GUI, `--start <t0> --end <t1>` for multi-run files.)*
+- **Stop logging:** press `Ctrl+C` in Terminal 4 after landing. The CSV is already written; no export step is needed.
+- **Analyze:** open the newest `logger/test_logger_<N>.csv` in your preferred tool (pandas, Excel, etc.). The CSV has one row every 50 ms with setpoint, odometry, RC command, IMU and battery columns.
 
 ---
 

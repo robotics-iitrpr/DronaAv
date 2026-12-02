@@ -8,10 +8,10 @@ node startup), never continuously, so controls can be changed live in qv4l2.
 CLI examples::
 
     ros2 run camera_calibration v4l2_camera_settings --save \
-        --device /dev/video1 --output camera_settings.yaml
+        --device /dev/video1 --output config/camera_settings.yaml
 
     ros2 run camera_calibration v4l2_camera_settings --restore \
-        --device /dev/video1 --output camera_settings.yaml
+        --device /dev/video1 --output config/camera_settings.yaml
 """
 
 import argparse
@@ -141,7 +141,7 @@ def main(argv=None):
     group.add_argument('--show', action='store_true',
                        help='print the real camera controls')
     parser.add_argument('--device', default='/dev/video1')
-    parser.add_argument('--output', default='camera_settings.yaml')
+    parser.add_argument('--output', default='config/camera_settings.yaml')
     args = parser.parse_args(argv)
 
     try:

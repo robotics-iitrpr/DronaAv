@@ -2,23 +2,30 @@
 
 ChArUco calibration, real V4L2 camera-control save/restore, and real-world trajectory error logging for the ceiling-mounted localization camera.
 
-The calibration algorithm is the tested standalone `calibrate_charuco(1).py` flow (RMS ≈ 0.22 px on the real camera), packaged as a ROS 2 node. It is not a new calibration implementation.
+The calibration algorithm is the tested standalone calibration flow (RMS ≈ 0.22 px on the real camera), packaged as a ROS 2 node. It is not a new calibration implementation.
 
 ## Package structure
 
 ```text
-src/camera_calibration/
-├── launch/camera_calibration.launch.py
-├── calibrate_charuco.py                 # standalone wrapper
-├── camera_calibration/
-│   ├── calibrate_charuco.py             # ROS 2 calibration node + algorithm
-│   ├── trajectory_error_logger.py       # commanded vs measured xyz logger
-│   ├── v4l2_settings.py                 # save/restore real camera controls
-│   └── __init__.py
-├── package.xml
-├── setup.py
-└── README.md
+DronaAv/
+├── config/
+│   ├── camera_calibration.npz           # generated calibration (read by localization)
+│   ├── camera_settings.yaml             # saved V4L2 controls
+│   └── camera_calibration_log.csv       # generated per-view log
+└── src/camera_calibration/
+    ├── launch/camera_calibration.launch.py
+    ├── calibrate_charuco.py             # standalone wrapper
+    ├── camera_calibration/
+    │   ├── calibrate_charuco.py         # ROS 2 calibration node + algorithm
+    │   ├── trajectory_error_logger.py   # commanded vs measured xyz logger
+    │   ├── v4l2_settings.py             # save/restore real camera controls
+    │   └── __init__.py
+    ├── package.xml
+    ├── setup.py
+    └── README.md
 ```
+
+All calibration files live in the workspace-level `config/` folder. Run the commands below from `~/DronaAv` so the relative paths resolve.
 
 ## Dependencies
 
@@ -36,9 +43,10 @@ source install/setup.bash
 
 ## Quick start
 
-Run from the workspace root so generated files land beside the localization data:
-
 ```bash
+cd ~/DronaAv
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
 ros2 launch camera_calibration camera_calibration.launch.py
 ```
 
@@ -76,9 +84,9 @@ ros2 run camera_calibration calibrate_charuco --ros-args -p camera_index:=1
 | `square_len` | `0.040` | Printed checker square side, metres |
 | `marker_len` | `0.030` | Printed ArUco marker side, metres |
 | `min_views` | `25` | Recommended capture count |
-| `output` | `camera_calibration.npz` | Calibration output |
-| `log_file` | `camera_calibration_log.csv` | Per-view log |
-| `camera_settings_file` | `camera_settings.yaml` | Saved V4L2 controls |
+| `output` | `config/camera_calibration.npz` | Calibration output |
+| `log_file` | `config/camera_calibration_log.csv` | Per-view log |
+| `camera_settings_file` | `config/camera_settings.yaml` | Saved V4L2 controls |
 | `restore_camera_settings` | `true` | Apply saved controls once at startup |
 | `save_camera_settings_on_finish` | `false` | Save controls on `q`/Ctrl+C |
 | `detect_scale` | `1.0` | Optional detection downsample factor |
@@ -93,11 +101,11 @@ ros2 launch camera_calibration camera_calibration.launch.py \
   camera_index:=1 camera_device:=/dev/video1 \
   width:=1280 height:=720 fps:=30 image_format:=MJPG \
   squares_x:=5 squares_y:=7 square_len:=0.040 marker_len:=0.030 \
-  min_views:=25 output:=camera_calibration.npz \
-  camera_settings_file:=camera_settings.yaml
+  min_views:=25 output:=config/camera_calibration.npz \
+  camera_settings_file:=config/camera_settings.yaml
 ```
 
-## Calibration procedure
+## Calibration walkthrough
 
 1. Keep the printed board rigid and flat.
 2. Hold it with the printed side facing the ceiling camera.
@@ -105,38 +113,53 @@ ros2 launch camera_calibration camera_calibration.launch.py \
 4. Use gentle ±30–45° tilts; avoid extreme foreshortening.
 5. Press `q` to prune outliers, recalibrate, and save.
 
-Keyboard fallback if the OpenCV window has no focus:
+| Key | Action |
+|---|---|
+| `c` | Capture the current view |
+| `u` | Undo the last capture |
+| `q` | Finish: prune, calibrate, and save |
+| `Esc` | Abort without writing a file |
 
-```bash
-touch calib_save_now                   # finish and calibrate
-touch calib_abort_now                  # discard captures
-touch calib_save_camera_settings_now   # save current V4L2 controls
-```
+### If the window does not receive key presses
 
-## Save and restore camera settings
+Sometimes clicking another window (for example qv4l2) takes focus away from the OpenCV window, so `c`/`q` stop working. Run one of these from the same directory where you launched the node (`~/DronaAv`):
 
-The code reads and writes the real camera controls through `v4l2-ctl`; it does not invent values.
+| Goal | Command |
+|---|---|
+| Finish and save | `touch calib_save_now` |
+| Discard all captures | `touch calib_abort_now` |
+| Save the current camera controls | `touch calib_save_camera_settings_now` |
 
-While calibration is running, tune brightness, contrast, sharpness, exposure, gain, etc. in qv4l2, then:
+`touch` only creates an empty marker file. The node sees it, deletes it, and performs the action. There is no daemon or background service to manage.
+
+## Save and restore camera controls
+
+The code reads and writes the real camera controls through `v4l2-ctl`; it does not invent values. Use either method below.
+
+**Method 1 — save from the command line (works at any time):**
+
+1. Tune brightness, contrast, sharpness, exposure, gain, etc. in qv4l2.
+2. Save the current values:
+
+   ```bash
+   ros2 run camera_calibration v4l2_camera_settings --save \
+     --device /dev/video1 --output config/camera_settings.yaml
+   ```
+
+**Method 2 — save while calibration is running:**
 
 ```bash
 touch calib_save_camera_settings_now
 ```
 
-This writes `camera_settings.yaml`. On later launches the values are applied **once**, before streaming starts. They are not continuously rewritten.
-
-Standalone utility:
+Both methods write the same `config/camera_settings.yaml`. On later launches, `camera_calibration` and `pluto_localization` apply those values **once**, before streaming starts. They are not continuously rewritten.
 
 ```bash
-# Save what the camera reports now
-ros2 run camera_calibration v4l2_camera_settings --save \
-  --device /dev/video1 --output camera_settings.yaml
-
 # Restore once
 ros2 run camera_calibration v4l2_camera_settings --restore \
-  --device /dev/video1 --output camera_settings.yaml
+  --device /dev/video1 --output config/camera_settings.yaml
 
-# Inspect current values
+# Inspect the current hardware values
 ros2 run camera_calibration v4l2_camera_settings --show --device /dev/video1
 ```
 
@@ -145,9 +168,9 @@ Disable restoration with `restore_camera_settings:=false`.
 ## Outputs and expected result
 
 ```text
-camera_calibration.npz
-camera_calibration_log.csv
-camera_calibration_log.csv.summary.txt
+config/camera_calibration.npz
+config/camera_calibration_log.csv
+config/camera_calibration_log.csv.summary.txt
 ```
 
 The NPZ contains `camera_matrix`, `dist_coeffs`, `image_size`, and `rms`. `pluto_localization` reads it directly and uses `image_size` when present.
@@ -167,7 +190,7 @@ Warnings do not block saving. Inspect the summary; a large `k2` warning is not a
 Preserve a known-good calibration before experimenting:
 
 ```bash
-cp camera_calibration.npz camera_calibration_good_$(date +%s).npz
+cp config/camera_calibration.npz config/camera_calibration_good_$(date +%s).npz
 ```
 
 ## Real xyz trajectory error logger
@@ -213,6 +236,7 @@ Troubleshooting:
 - **Z error in localization:** board square size or weak tilt diversity is the first suspect.
 - **qv4l2 steals the stream:** do not use Start capture; use the control panel only.
 - **Application cannot open camera:** another process owns `/dev/videoN`; stop it before calibration.
+- **`config/` missing or files written to the wrong place:** run from `~/DronaAv`, or pass absolute paths for `output`, `log_file`, and `camera_settings_file`.
 
 ## Related documentation
 
