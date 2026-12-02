@@ -33,6 +33,7 @@ def _build_nodes(context):
     z_base = float(LaunchConfiguration('z_base').perform(context))
     camera_topic = LaunchConfiguration('camera_topic').perform(context)
     camera_index = int(LaunchConfiguration('camera_index').perform(context))
+    camera_device = LaunchConfiguration('camera_device').perform(context)
     marker_ids = LaunchConfiguration('marker_ids').perform(context)
     marker_size_cm = float(LaunchConfiguration('marker_size_cm').perform(context))
     calibration_file = LaunchConfiguration('calibration_file').perform(context)
@@ -90,7 +91,6 @@ def _build_nodes(context):
                 name=f'pluto_trajectory_controller_d{did}',
                 parameters=pid_params + [{
                     'drone_id': did,
-                    'require_takeoff_to_fly': True,
                 }],
                 output='screen',
             )
@@ -106,6 +106,7 @@ def _build_nodes(context):
                 'marker_ids': marker_ids,
                 'marker_size_cm': marker_size_cm,
                 'camera_index': camera_index,
+                'camera_device': camera_device,
                 'camera_topic': '/camera/image_raw' if (use_camera_bridge and not camera_topic) else camera_topic,
                 'calibration_file': calibration_file,
                 'floor_calibration_file': floor_calibration_file,
@@ -171,6 +172,7 @@ def generate_launch_description():
         DeclareLaunchArgument('marker_ids', default_value='0,1,2,3'),
         DeclareLaunchArgument('marker_size_cm', default_value='8.5'),
         DeclareLaunchArgument('camera_index', default_value='2'),
+        DeclareLaunchArgument('camera_device', default_value=''),
         DeclareLaunchArgument('camera_topic', default_value=''),
         DeclareLaunchArgument('calibration_file', default_value='config/camera_calibration.npz'),
         DeclareLaunchArgument('floor_calibration_file', default_value='floor_calibration.json'),

@@ -10,7 +10,7 @@ controls:
   brightness:
     flags: ''
     type: int
-    value: 124
+    value: 140
   contrast:
     flags: ''
     type: int
@@ -22,7 +22,7 @@ controls:
   exposure_time_absolute:
     flags: ''
     type: int
-    value: 120
+    value: 156
   gain:
     flags: ''
     type: int
@@ -47,4 +47,4 @@ controls:
     flags: inactive
     type: int
     value: 4000
-device: /dev/video1
+device: /dev/video2

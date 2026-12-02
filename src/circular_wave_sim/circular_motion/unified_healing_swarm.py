@@ -969,6 +969,7 @@ class UnifiedHealingSwarmNode(Node):
         self.fault_monitor.update_armed(drone_ns, desired)
         if desired:
             self._arm_received = True
+            self._takeoff_requested = True
             return
         if drone_ns in self.individual_landing_drones:
             return
@@ -1381,6 +1382,7 @@ class UnifiedHealingSwarmNode(Node):
             ):
                 self._reset_internal(now_sec=now_sec)
             self._arm_received = True
+            self._takeoff_requested = True
             for ns in self.active_drones:
                 self.fault_monitor.update_armed(ns, True)
         else:

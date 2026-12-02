@@ -124,10 +124,8 @@ class LatestFrameCamera:
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*image_format))
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
-        # Lock exposure so floor glare does not saturate the tag (tune EXPOSURE: lower = darker)
-        self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1)    # 1 = manual on V4L2
-        self.cap.set(cv2.CAP_PROP_EXPOSURE, 80)
-        self.cap.set(cv2.CAP_PROP_GAIN, 0)
+        self.cap.set(cv2.CAP_PROP_FPS, fps)
+        # Hardware exposure/gain/brightness are applied via config/camera_settings.yaml (v4l2-ctl).
         self.lock = threading.Lock()
         self.frame = None
         self.new = False
@@ -398,7 +396,7 @@ class ArucoLocalization(Node):
         self.declare_parameter('fps', 30)
         self.declare_parameter('image_format', 'MJPG')
         self.declare_parameter('calibration_file', 'config/camera_calibration.npz')
-        self.declare_parameter('camera_device', '/dev/video1')
+        self.declare_parameter('camera_device', '')
         self.declare_parameter('camera_settings_file', 'config/camera_settings.yaml')
         self.declare_parameter('restore_camera_settings', True)
         self.declare_parameter('use_calibration_resolution', True)
@@ -434,7 +432,10 @@ class ArucoLocalization(Node):
         self.frame_h = int(self.get_parameter('frame_height').value)
         self.fps = int(self.get_parameter('fps').value)
         self.image_format = str(self.get_parameter('image_format').value).upper()
-        self.camera_device = str(self.get_parameter('camera_device').value)
+        raw_camera_device = str(self.get_parameter('camera_device').value or '').strip()
+        self.camera_device = (
+            raw_camera_device if raw_camera_device else f'/dev/video{self.camera_index}'
+        )
         self.camera_settings_file = str(self.get_parameter('camera_settings_file').value)
         self.restore_camera_settings = bool(
             self.get_parameter('restore_camera_settings').value)
