@@ -41,10 +41,13 @@ def _build_nodes(context):
     north_angle_deg = float(LaunchConfiguration('north_angle_deg').perform(context))
     marker_nose_deg = float(LaunchConfiguration('marker_nose_deg').perform(context))
     roi_size_px = int(LaunchConfiguration('roi_size_px').perform(context))
+    corner_refine = LaunchConfiguration('corner_refine').perform(context)
     restore_camera_settings = (
         LaunchConfiguration('restore_camera_settings').perform(context).lower() == 'true'
     )
     headless = LaunchConfiguration('headless').perform(context).lower() == 'true'
+    use_odom_yaw = LaunchConfiguration('use_odom_yaw').perform(context).lower() == 'true'
+    telemetry_poll_divider = int(LaunchConfiguration('telemetry_poll_divider').perform(context))
     use_camera_bridge = LaunchConfiguration('use_camera_bridge').perform(context).lower() == 'true'
     enable_planner = LaunchConfiguration('enable_planner').perform(context).lower() == 'true'
     serve_static_ui = LaunchConfiguration('serve_static_ui').perform(context)
@@ -71,7 +74,11 @@ def _build_nodes(context):
                 package='plutodrone',
                 executable='plutonode',
                 name=f'pluto_node_d{did}',
-                parameters=[{'drone_id': did, 'ip_address': ip}],
+                parameters=[{
+                    'drone_id': did,
+                    'ip_address': ip,
+                    'telemetry_poll_divider': telemetry_poll_divider,
+                }],
                 output='screen',
             )
         )
@@ -91,6 +98,7 @@ def _build_nodes(context):
                 name=f'pluto_trajectory_controller_d{did}',
                 parameters=pid_params + [{
                     'drone_id': did,
+                    'use_odom_yaw': use_odom_yaw,
                 }],
                 output='screen',
             )
@@ -113,6 +121,7 @@ def _build_nodes(context):
                 'north_angle_deg': north_angle_deg,
                 'marker_nose_deg': marker_nose_deg,
                 'roi_size_px': roi_size_px,
+                'corner_refine': corner_refine,
                 'restore_camera_settings': restore_camera_settings,
                 'headless': headless,
             }],
@@ -178,9 +187,12 @@ def generate_launch_description():
         DeclareLaunchArgument('floor_calibration_file', default_value='floor_calibration.json'),
         DeclareLaunchArgument('north_angle_deg', default_value='0.0'),
         DeclareLaunchArgument('marker_nose_deg', default_value='90.0'),
-        DeclareLaunchArgument('roi_size_px', default_value='360'),
+        DeclareLaunchArgument('roi_size_px', default_value='220'),
+        DeclareLaunchArgument('corner_refine', default_value='apriltag'),
         DeclareLaunchArgument('restore_camera_settings', default_value='true'),
         DeclareLaunchArgument('headless', default_value='true'),
+        DeclareLaunchArgument('use_odom_yaw', default_value='true'),
+        DeclareLaunchArgument('telemetry_poll_divider', default_value='3'),
         DeclareLaunchArgument('use_camera_bridge', default_value='false'),
         DeclareLaunchArgument('enable_planner', default_value='true'),
         DeclareLaunchArgument('serve_static_ui', default_value='true', description='Serve built Web Portal on ui_port'),

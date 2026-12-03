@@ -71,6 +71,7 @@ class PlutoNode(Node):
         self.declare_parameter('drone_id', 1)
         self.declare_parameter('ip_address', '192.168.1.143')
         self.declare_parameter('fc_status_rate_hz', 15.0)
+        self.declare_parameter('telemetry_poll_divider', 3)
         self.declare_parameter('motor_msp_slots', [4, 5, 6, 7])
         self.declare_parameter('motor_test_default_pwm', 1150)
         self.declare_parameter('motor_test_max_pwm', HARD_MAX_MOTOR_TEST_PWM)
@@ -83,6 +84,9 @@ class PlutoNode(Node):
         self.ip_address: str = str(self.get_parameter('ip_address').value)
         self.fc_status_rate_hz: float = max(
             1.0, float(self.get_parameter('fc_status_rate_hz').value)
+        )
+        self.telemetry_poll_divider: int = max(
+            1, int(self.get_parameter('telemetry_poll_divider').value)
         )
         raw_slots = list(self.get_parameter('motor_msp_slots').value)
         self.motor_msp_slots: List[int] = (
@@ -382,6 +386,29 @@ class PlutoNode(Node):
             except OSError:
                 pass
 
+    def _next_telemetry_batch(
+        self,
+        tick: int,
+        fast_requests: List[int],
+        slow_requests: List[int],
+        static_attempts: Dict[int, int],
+    ) -> Optional[List[int]]:
+        """Return MSP telemetry commands for this tick, decimating polling to reduce Wi-Fi load."""
+        divider = max(1, int(self.telemetry_poll_divider))
+        if tick % divider != 0:
+            return None
+        poll_idx = tick // divider
+        req_batch = list(fast_requests)
+        if poll_idx % 3 == 0:
+            req_batch.extend(slow_requests)
+        elif poll_idx % 4 == 2:
+            for scmd in STATIC_DIAG_CMDS:
+                if not self.pro.has_static_cmd(scmd) and static_attempts[scmd] < 3:
+                    req_batch.append(scmd)
+                    static_attempts[scmd] += 1
+                    break
+        return req_batch
+
     def write_function(self, _thread_arg: int) -> None:
         """Sole TCP writer thread: RC stream, telemetry polls, static MSP queries & motor pulses."""
         fast_requests = [MSP_RC, MSP_ATTITUDE, MSP_RAW_IMU, MSP_ALTITUDE, MSP_ANALOG]
@@ -438,16 +465,11 @@ class PlutoNode(Node):
                     )
                     self.pro.sendRequestMSP_EEPROM_WRITE()
 
-                req_batch = list(fast_requests)
-                if tick % 3 == 0:
-                    req_batch.extend(slow_requests)
-                elif tick % 10 == 5:
-                    for scmd in STATIC_DIAG_CMDS:
-                        if not self.pro.has_static_cmd(scmd) and static_attempts[scmd] < 3:
-                            req_batch.append(scmd)
-                            static_attempts[scmd] += 1
-                            break
-                self.pro.sendRequestMSP_GET_DEBUG(req_batch)
+                req_batch = self._next_telemetry_batch(
+                    tick, fast_requests, slow_requests, static_attempts
+                )
+                if req_batch:
+                    self.pro.sendRequestMSP_GET_DEBUG(req_batch)
                 tick += 1
 
                 with self.lock_command_type:

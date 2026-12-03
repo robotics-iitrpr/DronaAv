@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import cv2
 import numpy as np
 import rclpy
@@ -45,6 +46,9 @@ FILTER_LEN = 5                 # raw samples retained solely for HUD hold-still 
 SAMPLE_FRAMES = 30             # frames averaged for each floor calibration point (per tag)
 SAMPLE_TIMEOUT_S = 6.0         # give up on tags that did not collect SAMPLE_FRAMES in this time
 SAMPLE_MAX_SPREAD_CM = 1.0     # warn when a tag moved more than this while being sampled
+SAMPLE_REJECT_SPREAD_CM = 2.0  # reject floor sample if hold-still noise exceeds this (cm)
+FLOOR_MAX_TILT_DEG = 25.0      # reject floor fit tilted farther than this from vertical (deg)
+FLOOR_MAX_RMS_CM = 2.0         # reject floor fit whose residual RMS exceeds this (cm)
 KF_ACCEL_STD_CMS = 450.0       # constant-velocity KF process accel noise std (cm/s^2)
 KF_MEAS_XY_CM = 0.5            # XY solvePnP measurement noise std (cm)
 KF_MEAS_Z_CM = 2.0             # Z (depth) solvePnP measurement noise std (cm; larger than XY)
@@ -59,7 +63,7 @@ EDGE_MARGIN_PX = 60            # warn when the tag gets this close to the image 
 
 ARM_ODOM_MAX_AGE_S = 0.15      # refuse to arm unless /dN_odom was published this recently
 SETPOINT_MAX_AGE_S = 1.0       # hide the setpoint overlay if the planner went quiet
-FULL_SCAN_PERIOD_S = 0.2       # with ROI tracking, full-frame scan this often to (re)find untracked tags
+FULL_SCAN_PERIOD_S = 0.5       # with ROI tracking, full-frame scan this often to (re)find untracked tags
 
 
 def rotation_angle_between(Ra, Rb):
@@ -333,11 +337,34 @@ def fit_plane(points):
         n = -n
     rms = float(np.sqrt(np.mean(((P - c) @ n) ** 2)))
     ex = np.array([1.0, 0.0, 0.0]) - n * n[0]   # camera x-axis projected on the floor
-    ex /= np.linalg.norm(ex)
+    ex_norm = float(np.linalg.norm(ex))
+    if ex_norm < 1e-6:
+        ex = np.array([0.0, 1.0, 0.0]) - n * n[1]
+        ex_norm = float(np.linalg.norm(ex))
+    ex /= ex_norm
     ey = np.cross(n, ex)
     origin = P[0] - ((P[0] - c) @ n) * n        # first point, snapped onto the plane
     tilt = float(np.degrees(np.arccos(np.clip(abs(n[2]), -1, 1))))
     return dict(n=n, ex=ex, ey=ey, origin=origin, rms=rms, count=len(P), tilt=tilt)
+
+
+def floor_plane_rejection_reason(
+    plane,
+    max_tilt_deg=FLOOR_MAX_TILT_DEG,
+    max_rms_cm=FLOOR_MAX_RMS_CM,
+):
+    """Return a rejection reason string if the fitted floor plane fails sanity checks, else None."""
+    if plane is None:
+        return None
+    tilt = float(plane['tilt'])
+    rms = float(plane['rms'])
+    if not math.isfinite(tilt) or not math.isfinite(rms):
+        return 'non-finite fit'
+    if tilt > float(max_tilt_deg):
+        return f'tilt {tilt:.1f} deg > {float(max_tilt_deg):.1f} deg'
+    if rms > float(max_rms_cm):
+        return f'RMS {rms:.2f} cm > {float(max_rms_cm):.2f} cm'
+    return None
 
 
 def estimate_pose(img_pts, prev_R, obj_points, camera_matrix, dist_coeffs):
@@ -365,8 +392,6 @@ def estimate_pose(img_pts, prev_R, obj_points, camera_matrix, dist_coeffs):
         chosen = min(cands, key=lambda c: rotation_angle_between(c[3], prev_R))
 
     _, rvec, tvec, _ = chosen
-    rvec, tvec = cv2.solvePnPRefineLM(obj_points, img_pts, camera_matrix, dist_coeffs,
-                                      rvec.copy(), tvec.copy())
     proj, _ = cv2.projectPoints(obj_points, rvec, tvec, camera_matrix, dist_coeffs)
     reproj = float(np.sqrt(np.mean(np.sum((proj.reshape(4, 2) - img_pts) ** 2, axis=1))))
     return rvec, tvec, reproj
@@ -401,11 +426,11 @@ class ArucoLocalization(Node):
         self.declare_parameter('marker_nose_deg', 90.0)     # Physical nose angle CCW from ArUco +X (90 = tag top +Y)
         self.declare_parameter('floor_calibration_file', 'floor_calibration.json')
         self.declare_parameter('detect_scale', 1.0)         # lower (0.75 / 0.5) only if too slow
-        self.declare_parameter('roi_size_px', 360)          # crop around KF-predicted tag (<=0 disables ROI)
+        self.declare_parameter('roi_size_px', 220)          # crop around KF-predicted tag (<=0 disables ROI)
         self.declare_parameter('display_scale', 0.5)
         self.declare_parameter('headless', False)           # True skips cv2.imshow (auto-enabled if DISPLAY unset)
         self.declare_parameter('debug_image_fps', 15.0)     # /overhead_camera/aruco_debug JPEG stream cap
-        self.declare_parameter('corner_refine', 'apriltag')  # 'apriltag' (line-fit, least z noise) or 'subpix'
+        self.declare_parameter('corner_refine', 'apriltag')  # 'apriltag' (parallel ROI line-fit, least z noise) or 'subpix'
 
         self.drone_id = int(self.get_parameter('drone_id').value)
         self.marker_id = int(self.get_parameter('marker_id').value)
@@ -487,14 +512,34 @@ class ArucoLocalization(Node):
         # line fitting is more stable than cornerSubPix; it needs full-res detection (detect_scale 1.0).
         self.builtin_refine = (str(self.get_parameter('corner_refine').value).lower() == 'apriltag'
                                and self.detect_scale == 1.0)
-        self.detector = self._make_detector(min_perim_rate=0.02)
+        # Keep full-frame acquisition scan fast (NONE + cornerSubPix on detected corners) so missing tags never stall the loop
+        self.detector = self._make_detector(min_perim_rate=0.02, use_apriltag=False, is_roi=False)
         roi_perim = 0.02 * max(self.frame_w, self.frame_h) / max(self.roi_size_px, 1) if self.roi_size_px > 0 else 0.05
-        self.roi_detector = self._make_detector(min_perim_rate=min(roi_perim, 0.2)) if self.roi_size_px > 0 else None
+        self.roi_detector = (
+            self._make_detector(min_perim_rate=min(roi_perim, 0.2), use_apriltag=self.builtin_refine, is_roi=True)
+            if self.roi_size_px > 0
+            else None
+        )
+        max_roi_workers = min(4, max(2, len(self.marker_ids) if self.marker_ids else 4))
+        self._roi_detectors = (
+            [
+                self._make_detector(min_perim_rate=min(roi_perim, 0.2), use_apriltag=self.builtin_refine, is_roi=True)
+                for _ in range(max_roi_workers)
+            ]
+            if (self.roi_size_px > 0 and self.builtin_refine)
+            else []
+        )
+        self._roi_executor = (
+            ThreadPoolExecutor(max_workers=max_roi_workers, thread_name_prefix='aruco_roi')
+            if (self.roi_size_px > 0 and self.builtin_refine)
+            else None
+        )
         self.subpix_criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.001)
 
         # --- state ---
         self.tracks = {}
         self.plane = None          # dict(n, ex, ey, origin, rms, count, tilt)
+        self.floor_fit_error = None  # rejection reason when a fit fails tilt/RMS sanity checks
         self.cal_points = []       # marker positions (camera frame, cm) with the drones resting on the floor
         self.cal_tags = []         # ArUco id of each calibration point (parallel to cal_points)
         self.cal_batches = []      # points added per P press, so U undoes one whole press
@@ -717,9 +762,23 @@ class ArucoLocalization(Node):
         return pl['origin'] + f[0] * pl['ex'] + f[1] * pl['ey'] + f[2] * pl['n']
 
     def _refit(self, save=True):
-        self.plane = fit_plane(self.cal_points) if len(self.cal_points) >= 3 else None
-        if not self.plane:
+        if len(self.cal_points) < 3:
+            self.plane = None
+            self.floor_fit_error = None
             return
+        candidate = fit_plane(self.cal_points)
+        reason = floor_plane_rejection_reason(candidate)
+        if reason is not None:
+            self.plane = None
+            self.floor_fit_error = reason
+            self.get_logger().error(
+                f"Rejected floor plane from {candidate['count']} points ({reason}; "
+                f"RMS {candidate['rms']:.2f} cm, tilt {candidate['tilt']:.1f} deg) - "
+                'not saving. Press U to undo or X to clear and recalibrate.'
+            )
+            return
+        self.plane = candidate
+        self.floor_fit_error = None
         self.get_logger().info(
             f"Floor plane from {self.plane['count']} points | fit RMS {self.plane['rms']:.2f} cm | "
             f"camera tilt from vertical {self.plane['tilt']:.1f} deg")
@@ -831,9 +890,15 @@ class ArucoLocalization(Node):
                     default_tag = self.marker_ids[0] if self.marker_ids else max(0, self.marker_id)
                     self.cal_tags = [default_tag] * len(valid_pts)
                 self._refit(save=(abs(scale - 1.0) > 1e-4))
-                self.get_logger().info(
-                    f'Restored saved floor ({len(self.cal_points)} pts) from {self.floor_calib_file}'
-                )
+                if self.plane is not None:
+                    self.get_logger().info(
+                        f'Restored saved floor ({len(self.cal_points)} pts) from {self.floor_calib_file}'
+                    )
+                else:
+                    self.get_logger().warning(
+                        f'Rejected saved floor in {self.floor_calib_file} ({self.floor_fit_error}); '
+                        'press X to clear and recalibrate before arming.'
+                    )
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.get_logger().warning(f'Ignoring invalid {self.floor_calib_file}: {exc}')
 
@@ -993,6 +1058,8 @@ class ArucoLocalization(Node):
             ],
             'floor_points': len(self.cal_points),
             'floor_rms_cm': round(float(self.plane['rms']), 2) if self.plane is not None else None,
+            'floor_tilt_deg': round(float(self.plane['tilt']), 1) if self.plane is not None else None,
+            'floor_fit_error': self.floor_fit_error,
             'floor_sampling': bool(self.sampling),
             'floor_sample_progress': min((len(b) for b in self.sample_bufs.values()), default=0),
             'floor_sample_target': SAMPLE_FRAMES,
@@ -1107,27 +1174,42 @@ class ArucoLocalization(Node):
             self.get_logger().warn('Floor calibration: no points saved, press P again.')
             return
         order = [m for m in self.marker_ids if m in done] + [m for m in done if m not in self.marker_ids]
+        kept = 0
         for mid in order:
             buf = np.array(bufs[mid])
             spread = float(np.max(np.std(buf, axis=0)))
+            if spread > SAMPLE_REJECT_SPREAD_CM:
+                self.get_logger().warn(
+                    f'Rejected floor sample from tag m{mid} (hold-still noise {spread:.2f} cm > '
+                    f'{SAMPLE_REJECT_SPREAD_CM:.2f} cm) - keep still and press P again.')
+                continue
             self.cal_points.append(np.median(buf, axis=0))
             self.cal_tags.append(mid)
+            kept += 1
             self.get_logger().info(
                 f'Point {len(self.cal_points)} saved from tag m{mid} (hold-still noise {spread:.2f} cm)')
             if spread > SAMPLE_MAX_SPREAD_CM:
                 self.get_logger().warn(
                     f'Tag m{mid} moved {spread:.2f} cm while sampling - press U and redo this step.')
-        self.cal_batches.append(len(order))
-        self._refit()
+        if kept:
+            self.cal_batches.append(kept)
+            self._refit()
+        elif self.plane is None:
+            self.floor_fit_error = f'sample noise > {SAMPLE_REJECT_SPREAD_CM:.1f} cm'
 
-    def _make_detector(self, min_perim_rate):
+    def _make_detector(self, min_perim_rate, use_apriltag=False, is_roi=False):
         params = cv2.aruco.DetectorParameters()
         params.cornerRefinementMethod = (
-            cv2.aruco.CORNER_REFINE_APRILTAG if self.builtin_refine else cv2.aruco.CORNER_REFINE_NONE
+            cv2.aruco.CORNER_REFINE_APRILTAG if use_apriltag else cv2.aruco.CORNER_REFINE_NONE
         )
-        params.adaptiveThreshWinSizeMin = 3
-        params.adaptiveThreshWinSizeMax = 43
-        params.adaptiveThreshWinSizeStep = 8
+        if is_roi:
+            params.adaptiveThreshWinSizeMin = 11
+            params.adaptiveThreshWinSizeMax = 35
+            params.adaptiveThreshWinSizeStep = 12
+        else:
+            params.adaptiveThreshWinSizeMin = 3
+            params.adaptiveThreshWinSizeMax = 43
+            params.adaptiveThreshWinSizeStep = 8
         params.adaptiveThreshConstant = 5
         params.minMarkerPerimeterRate = float(min_perim_rate)
         params.perspectiveRemovePixelPerCell = 8
@@ -1159,14 +1241,15 @@ class ArucoLocalization(Node):
             return None
         return (x0, y0, x1, y1)
 
-    def _detect_in_roi(self, gray, roi):
+    def _detect_in_roi(self, gray, roi, detector=None):
         """Detect allowed markers inside one ROI; returns [(marker_id, corners(1,4,2) in full-frame px)]."""
         x0, y0, x1, y1 = roi
         patch = gray[y0:y1, x0:x1]
         if self.detect_scale != 1.0:
             patch = cv2.resize(patch, None, fx=self.detect_scale, fy=self.detect_scale,
                                interpolation=cv2.INTER_AREA)
-        corners, ids, _ = self.roi_detector.detectMarkers(patch)
+        det = detector if detector is not None else self.roi_detector
+        corners, ids, _ = det.detectMarkers(patch)
         out = []
         if ids is not None:
             for c, marker_id in zip(corners, ids.flatten()):
@@ -1212,9 +1295,24 @@ class ArucoLocalization(Node):
                     rois[mid] = roi
             if rois:
                 found = {}
-                for roi in rois.values():
-                    for mid, pts in self._detect_in_roi(gray, roi):
-                        found.setdefault(mid, pts)
+                roi_items = list(rois.values())
+                if len(roi_items) >= 2 and self._roi_executor is not None and self._roi_detectors:
+                    futs = [
+                        self._roi_executor.submit(
+                            self._detect_in_roi,
+                            gray,
+                            roi,
+                            self._roi_detectors[idx % len(self._roi_detectors)],
+                        )
+                        for idx, roi in enumerate(roi_items)
+                    ]
+                    for fut in futs:
+                        for mid, pts in fut.result():
+                            found.setdefault(mid, pts)
+                else:
+                    for roi in roi_items:
+                        for mid, pts in self._detect_in_roi(gray, roi):
+                            found.setdefault(mid, pts)
                 all_found = all(mid in found for mid in rois)
                 scan_due = (len(rois) < len(configured)
                             and (t_frame - self._last_full_scan) > FULL_SCAN_PERIOD_S)
@@ -1244,7 +1342,7 @@ class ArucoLocalization(Node):
                 track = self.tracks.setdefault(mid, Track())
 
                 pts = corners[i].reshape(4, 1, 2).astype(np.float32)
-                if not self.builtin_refine:
+                if (not self.builtin_refine) or (not active_rois):
                     cv2.cornerSubPix(gray, pts, (5, 5), (-1, -1), self.subpix_criteria)
                 img_pts = pts.reshape(4, 2)
 
@@ -1281,7 +1379,12 @@ class ArucoLocalization(Node):
                 track.update(raw, R, reproj, t_frame)
                 fresh[mid] = track
 
-                if self.sampling and mid in self.sample_bufs and len(self.sample_bufs[mid]) < SAMPLE_FRAMES:
+                if (
+                    self.sampling
+                    and mid in self.sample_bufs
+                    and len(self.sample_bufs[mid]) < SAMPLE_FRAMES
+                    and (bool(active_rois) or not self.builtin_refine or self.roi_size_px <= 0)
+                ):
                     self.sample_bufs[mid].append(raw.copy())
 
                 self._annotate_marker(frame, mid, track, img_pts, rvec, tvec)
@@ -1318,6 +1421,33 @@ class ArucoLocalization(Node):
         self._draw_setpoint(frame)
         self._publish_gcs_outputs(frame, gray, fresh, ids, t_frame)
 
+    def _floor_status_hud(self, compact=True):
+        """Return (message, bgr_color) describing the floor calibration state."""
+        if self.sampling:
+            return self._sampling_text(), (0, 165, 255)
+        if self.plane is None:
+            if self.floor_fit_error:
+                msg = (
+                    f'Floor REJECTED ({self.floor_fit_error}) - U undo / X clear'
+                    if compact
+                    else f'Floor REJECTED: {self.floor_fit_error} | Press U to undo or X to clear and recalibrate'
+                )
+                return msg, (0, 60, 255)
+            msg = (
+                f'Floor: {len(self.cal_points)}/6 pts - drones on floor, press P'
+                if compact
+                else f'Floor not calibrated: {len(self.cal_points)} pts. '
+                     'Rest the drone(s) on the floor, press P (need 6+ spread-out points)'
+            )
+            return msg, (0, 220, 255) if compact else (0, 255, 255)
+        msg = (
+            f"Floor OK ({self.plane['count']} pts, RMS {self.plane['rms']:.2f} cm, tilt {self.plane['tilt']:.1f} deg)"
+            if compact
+            else f"Floor OK: {self.plane['count']} pts | RMS {self.plane['rms']:.2f} cm | "
+                 f"tilt {self.plane['tilt']:.1f} deg | P add  U undo  X clear"
+        )
+        return msg, (0, 220, 0) if compact else (0, 255, 0)
+
     def _compose_ui(self, frame, fps=0.0, cam_fps=0.0):
         """Render telemetry & status into a right-hand sidebar outside the camera feed."""
         h, w = frame.shape[:2]
@@ -1347,15 +1477,7 @@ class ArucoLocalization(Node):
                                        for d in self.drone_ids) else (0, 80, 255), 2)
         y += 26
 
-        if self.sampling:
-            fmsg = self._sampling_text()
-            fcol = (0, 165, 255)
-        elif self.plane is None:
-            fmsg = f'Floor: {len(self.cal_points)}/6 pts - drones on floor, press P'
-            fcol = (0, 220, 255)
-        else:
-            fmsg = f"Floor OK ({self.plane['count']} pts, RMS {self.plane['rms']:.2f} cm)"
-            fcol = (0, 220, 0)
+        fmsg, fcol = self._floor_status_hud(compact=True)
         cv2.putText(canvas, fmsg, (sx, y), cv2.FONT_HERSHEY_SIMPLEX, 0.52, fcol, 1)
         y += 18
         cv2.line(canvas, (sx, y), (w + sidebar_w - 16, y), (60, 60, 70), 1)
@@ -1745,17 +1867,7 @@ class ArucoLocalization(Node):
 
     def _draw_status(self, frame):
         h = frame.shape[0]
-        if self.sampling:
-            msg = self._sampling_text()
-            col = (0, 165, 255)
-        elif self.plane is None:
-            msg = (f'Floor not calibrated: {len(self.cal_points)} pts. '
-                   'Rest the drone(s) on the floor, press P (need 6+ spread-out points)')
-            col = (0, 255, 255)
-        else:
-            msg = (f"Floor OK: {self.plane['count']} pts | fit RMS {self.plane['rms']:.2f} cm | "
-                   'P add  U undo  X clear')
-            col = (0, 255, 0)
+        msg, col = self._floor_status_hud(compact=False)
         cv2.putText(frame, msg, (20, h - 70), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col, 2)
 
         states = ' | '.join(
@@ -1848,6 +1960,7 @@ class ArucoLocalization(Node):
             self.cal_tags.clear()
             self.cal_batches.clear()
             self.plane = None
+            self.floor_fit_error = None
             self.sampling = False
             self.sample_bufs = {}
             self.circle_center_m = (0.0, 0.0)
@@ -1978,6 +2091,9 @@ class ArucoLocalization(Node):
         # Intentionally does NOT publish a disarm: if the drone is flying, cutting the motors
         # would drop it. When /dN_odom stops, pluto_trajectory_controller's sensor-loss
         # failsafe takes over (brief hover, then a gentle descent).
+        if getattr(self, '_roi_executor', None) is not None:
+            self._roi_executor.shutdown(wait=False)
+            self._roi_executor = None
         if self.cam is not None:
             self.cam.release()
         if not self.headless:

@@ -123,6 +123,7 @@ class PlutoTrajectoryController(Node):
         #                -1 -> it increases clockwise (compass-like, matching MagisV2 SensorMsg.yaw).
         self.declare_parameter('yaw_rc_sign', 1.0)
         self.declare_parameter('yaw_sign', -1.0)
+        self.declare_parameter('use_odom_yaw', True)        # True: use /dN_odom optical ArUco yaw instead of SensorMsg.yaw
         self.declare_parameter('hold_yaw_at_arm', True)
         self.declare_parameter('yaw_deadband_deg', 2.0)      # no yaw command inside this error
         self.declare_parameter('max_yaw_rc_delta', 250)      # rc_yaw limited to 1500 +/- this (us)
@@ -192,6 +193,7 @@ class PlutoTrajectoryController(Node):
         self.roll_sign = 1.0 if float(self.get_parameter('roll_sign').value) >= 0.0 else -1.0
         self.yaw_rc_sign = 1.0 if float(self.get_parameter('yaw_rc_sign').value) >= 0.0 else -1.0
         self.yaw_sign = 1.0 if float(self.get_parameter('yaw_sign').value) >= 0.0 else -1.0
+        self.use_odom_yaw = bool(self.get_parameter('use_odom_yaw').value)
         self.hold_yaw_at_arm = bool(self.get_parameter('hold_yaw_at_arm').value)
         self.yaw_deadband_deg = float(self.get_parameter('yaw_deadband_deg').value)
         self.max_yaw_rc_delta = int(self.get_parameter('max_yaw_rc_delta').value)
@@ -220,6 +222,8 @@ class PlutoTrajectoryController(Node):
         self.pos_meas = np.zeros(3, dtype=np.float64)
         self.vel_meas = np.zeros(3, dtype=np.float64)
         self.yaw_meas = 0.0  # radians (raw Magnetic North from SensorMsg.yaw)
+        self.odom_yaw_meas = 0.0  # radians (world CCW nose angle from /dN_odom quaternion)
+        self.imu_to_world_offset = None  # continuous compass->world offset for brief odom dropouts
         self.bat_filt = None  # initialized on first valid IMU battery reading
 
         self.pos_d = np.zeros(3, dtype=np.float64)
@@ -227,6 +231,7 @@ class PlutoTrajectoryController(Node):
         self.yaw_d = 0.0
 
         self.last_odom_time = None
+        self.last_odom_yaw_time = None
         self.last_imu_time = None
         self.last_setpoint_time = None
         self.sensor_loss_start = None
@@ -416,6 +421,8 @@ class PlutoTrajectoryController(Node):
                     )
             elif p.name == 'require_takeoff_to_fly':
                 scalar_updates['require_takeoff_to_fly'] = bool(p.value)
+            elif p.name == 'use_odom_yaw':
+                scalar_updates['use_odom_yaw'] = bool(p.value)
 
         # Only mutate internal state after all parameters passed validation.
         for name, arr in array_updates.items():
@@ -430,6 +437,10 @@ class PlutoTrajectoryController(Node):
             setattr(self, attr, val)
             if name == 'kp_yaw':
                 self.get_logger().info(f'Updated kp_yaw -> {val}')
+            elif name == 'use_odom_yaw':
+                if self.is_armed and self.hold_yaw_at_arm:
+                    self.yaw_d = self._current_yaw_world()
+                self.get_logger().info(f'Updated use_odom_yaw -> {val}')
         return SetParametersResult(successful=True)
 
     def _bypass_loc_cb(self, msg: Bool):
@@ -446,10 +457,51 @@ class PlutoTrajectoryController(Node):
         if not keep_vel_int:
             self.int_vel.fill(0.0)
 
+    def _imu_yaw_world(self) -> float:
+        """Convert raw IMU compass yaw (CW from Magnetic North) to world CCW radians."""
+        return wrap_angle_rad(self.yaw_sign * self.yaw_meas)
+
+    def _odom_yaw_is_fresh(self, now: float) -> bool:
+        return (
+            self.last_odom_yaw_time is not None
+            and (now - self.last_odom_yaw_time) <= self.odom_timeout
+        )
+
+    def _current_yaw_world(self, now: float | None = None) -> float:
+        """Active drone nose heading in world frame (rad, CCW from world +X)."""
+        if now is None:
+            now = self._now_sec()
+        if self.use_odom_yaw:
+            if self._odom_yaw_is_fresh(now):
+                return self.odom_yaw_meas
+            if self.imu_to_world_offset is not None:
+                return wrap_angle_rad(self._imu_yaw_world() + self.imu_to_world_offset)
+        return self._imu_yaw_world()
+
+    def _latch_yaw_hold(self, now: float) -> bool:
+        """Lock desired heading in world CCW frame once the active yaw source is ready."""
+        odom_ready = self.use_odom_yaw and self._odom_yaw_is_fresh(now)
+        imu_ready = self.last_imu_time is not None and (now - self.last_imu_time) <= self.imu_timeout
+        can_latch = (
+            odom_ready
+            or (imu_ready and not self.use_odom_yaw)
+            or (imu_ready and self.bypass_odom_to_arm and self.last_odom_yaw_time is None)
+        )
+        if not can_latch:
+            return False
+        self.yaw_d = self._current_yaw_world(now)
+        self.yaw_hold_pending = False
+        src = 'odom yaw' if odom_ready else 'IMU compass'
+        self.get_logger().info(
+            f'Drone {self.drone_id}: holding {src} {math.degrees(self.yaw_d):.1f} deg '
+            f'(IMU compass {math.degrees(self.yaw_meas) % 360.0:.0f} deg)'
+        )
+        return True
+
     def _set_armed(self, arm: bool):
         if arm and not self.is_armed:
+            t_now = self._now_sec()
             if self.require_sensors_to_arm:
-                t_now = self._now_sec()
                 odom_ok = self.last_odom_time is not None and (t_now - self.last_odom_time) <= self.odom_timeout
                 imu_ok = self.last_imu_time is not None and (t_now - self.last_imu_time) <= self.imu_timeout
                 if self.bypass_odom_to_arm:
@@ -481,19 +533,15 @@ class PlutoTrajectoryController(Node):
             self.operator_landing = False
             self.operator_land_start = None
             self.touchdown_since = None
-            self.arm_start_time = self._now_sec()
+            self.arm_start_time = t_now
             self.flight_authorized = not self.require_takeoff_to_fly
             if self.last_odom_time is not None:
                 self.pos_d = self.pos_meas.copy()
                 self.vel_d.fill(0.0)
             self.is_armed = True
             self.yaw_hold_pending = self.hold_yaw_at_arm
-            if (self.yaw_hold_pending and self.last_imu_time is not None
-                    and (self._now_sec() - self.last_imu_time) <= self.imu_timeout):
-                self.yaw_d = self.yaw_meas
-                self.yaw_hold_pending = False
-                self.get_logger().info(
-                    f'Drone {self.drone_id}: holding heading {math.degrees(self.yaw_d) % 360.0:.0f} deg')
+            if self.yaw_hold_pending:
+                self._latch_yaw_hold(t_now)
             self.pub_armed.publish(Bool(data=True))
             if self.require_takeoff_to_fly:
                 self.get_logger().info(
@@ -573,9 +621,19 @@ class PlutoTrajectoryController(Node):
     def _odom_cb(self, msg: Odometry):
         p = msg.pose.pose.position
         v = msg.twist.twist.linear
+        q = msg.pose.pose.orientation
         self.pos_meas = np.array([p.x, p.y, p.z], dtype=np.float64)
         self.vel_meas = np.array([v.x, v.y, v.z], dtype=np.float64)
-        self.last_odom_time = self._now_sec()
+        now = self._now_sec()
+        self.last_odom_time = now
+        qn = float(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+        if math.isfinite(qn) and qn > 1e-6:
+            self.odom_yaw_meas = wrap_angle_rad(yaw_from_quaternion(q))
+            self.last_odom_yaw_time = now
+            if self.last_imu_time is not None and (now - self.last_imu_time) <= self.imu_timeout:
+                self.imu_to_world_offset = wrap_angle_rad(
+                    self.odom_yaw_meas - self._imu_yaw_world()
+                )
 
     def _imu_cb(self, msg: SensorMsg):
         # SensorMsg.yaw is raw heading in degrees (0..359) relative to Magnetic North
@@ -605,13 +663,13 @@ class PlutoTrajectoryController(Node):
         self.pos_d = np.array([p.x, p.y, p.z], dtype=np.float64)
         self.vel_d = np.array([v.x, v.y, v.z], dtype=np.float64)
         if not self.hold_yaw_at_arm:
-            self.yaw_d = yaw_from_quaternion(msg.pose.pose.orientation)
+            self.yaw_d = wrap_angle_rad(yaw_from_quaternion(msg.pose.pose.orientation))
         self.last_setpoint_time = self._now_sec()
 
     def _accel_world_to_attitude_thrust(self, ax: float, ay: float, az: float):
         """Convert world-frame desired acceleration (m/s^2) to (phi_d, theta_d, thrust_d)."""
         az_eff = max(float(az), -0.8 * GRAVITY)
-        yaw_world = self.yaw_sign * self.yaw_meas      # nose direction, counter-clockwise from world +X
+        yaw_world = self._current_yaw_world()          # nose direction, counter-clockwise from world +X
         c_yaw = math.cos(yaw_world)
         s_yaw = math.sin(yaw_world)
         a_fwd = ax * c_yaw + ay * s_yaw
@@ -669,7 +727,8 @@ class PlutoTrajectoryController(Node):
     def _to_magis_rc(self, phi_d: float, theta_d: float, thrust_d: float):
         """Map physical attitude (rad) & thrust (N) to MagisV2 1000-2000 us RC PWM."""
         hover_pwm = self._effective_rc_hover()
-        if not np.all(np.isfinite([phi_d, theta_d, thrust_d, self.yaw_meas])):
+        yaw_world = self._current_yaw_world()
+        if not np.all(np.isfinite([phi_d, theta_d, thrust_d, yaw_world])):
             return 1500, 1500, hover_pwm, 1500
 
         phi_deg = max(-self.max_angle_deg, min(self.max_angle_deg, math.degrees(phi_d) + self.roll_trim_deg))
@@ -683,7 +742,8 @@ class PlutoTrajectoryController(Node):
                     min(2000, hover_pwm + self.max_throttle_delta))
         )
 
-        yaw_err_deg = math.degrees(wrap_angle_rad(self.yaw_d - self.yaw_meas))
+        yaw_err_ccw = wrap_angle_rad(self.yaw_d - yaw_world)
+        yaw_err_deg = self.yaw_sign * math.degrees(yaw_err_ccw)
         if abs(yaw_err_deg) < self.yaw_deadband_deg:
             yaw_err_deg = 0.0
         rc_yaw = int(np.clip(round(1500.0 + self.yaw_rc_sign * self.kp_yaw * yaw_err_deg),
@@ -826,10 +886,7 @@ class PlutoTrajectoryController(Node):
         self.sensor_loss_start = None
 
         if self.yaw_hold_pending:
-            self.yaw_d = self.yaw_meas
-            self.yaw_hold_pending = False
-            self.get_logger().info(
-                f'Drone {self.drone_id}: holding heading {math.degrees(self.yaw_d) % 360.0:.0f} deg')
+            self._latch_yaw_hold(now)
 
         if self.operator_landing:
             elapsed = now - (self.operator_land_start if self.operator_land_start is not None else now)

@@ -608,6 +608,8 @@ export interface ArucoFloorStatus {
   floorSampleProgress: number;
   floorSampleTarget: number;
   circleCenterM: [number, number] | null;
+  processFps: number | null;
+  frameAgeMs: number | null;
 }
 
 export interface CommandBannerFeedback {

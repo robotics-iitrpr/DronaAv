@@ -395,6 +395,8 @@ const EMPTY_FLOOR_STATUS: ArucoFloorStatus = {
   floorSampleProgress: 0,
   floorSampleTarget: 30,
   circleCenterM: null,
+  processFps: null,
+  frameAgeMs: null,
 };
 
 function readArucoFloorStatus(
@@ -427,6 +429,14 @@ function readArucoFloorStatus(
         ? diag.floor_sample_target
         : 30,
     circleCenterM: ccValid ? [rawCc[0], rawCc[1]] : null,
+    processFps:
+      typeof diag.fps === 'number' && Number.isFinite(diag.fps)
+        ? diag.fps
+        : null,
+    frameAgeMs:
+      typeof diag.frame_age_ms === 'number' && Number.isFinite(diag.frame_age_ms)
+        ? diag.frame_age_ms
+        : null,
   };
 }
 

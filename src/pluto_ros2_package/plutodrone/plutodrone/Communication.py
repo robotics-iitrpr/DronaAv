@@ -76,7 +76,7 @@ class Communication:
 
     def readFrame(self) -> bool:
         """Read available bytes from the Pluto TCP socket and decode MSP frames."""
-        data = readSock(self.sock, 64)
+        data = readSock(self.sock, 512)
         if not data:
             return False
         decoded_any = False

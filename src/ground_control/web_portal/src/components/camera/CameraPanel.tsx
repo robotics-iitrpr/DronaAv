@@ -543,6 +543,32 @@ export const CameraPanel: React.FC = () => {
                 ? `LIVE ${cameraFps} FPS${naturalDims ? ` (${naturalDims.w}×${naturalDims.h})` : ''}`
                 : 'WAITING'}
           </span>
+          {sourceMode === 'live' && (
+            <span
+              title={
+                arucoFloorStatus.processFps !== null
+                  ? `Live ArUco localization loop speed (/aruco/diagnostics)${
+                      arucoFloorStatus.frameAgeMs !== null
+                        ? ` · frame age ${arucoFloorStatus.frameAgeMs.toFixed(0)} ms`
+                        : ''
+                    }`
+                  : 'Awaiting live /aruco/diagnostics process FPS'
+              }
+              className={`rounded-full border px-2 py-0.5 font-mono tabular-nums text-[10px] font-bold ${
+                arucoFloorStatus.processFps === null
+                  ? 'border-slate-200 bg-slate-100 text-slate-600'
+                  : arucoFloorStatus.processFps >= 20
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : arucoFloorStatus.processFps >= 12
+                      ? 'border-amber-300 bg-amber-50 text-amber-800'
+                      : 'border-rose-300 bg-rose-50 text-rose-700'
+              }`}
+            >
+              {arucoFloorStatus.processFps !== null
+                ? `PROC ${arucoFloorStatus.processFps.toFixed(1)} FPS`
+                : 'PROC -- FPS'}
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
