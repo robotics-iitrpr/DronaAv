@@ -23,10 +23,11 @@ from collections import deque
 import cv2
 import numpy as np
 import rclpy
+from geometry_msgs.msg import Point
 from nav_msgs.msg import Odometry, Path
 from rclpy.duration import Duration
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import CompressedImage, Image
 from std_msgs.msg import Bool, Empty, String
 
@@ -509,6 +510,11 @@ class ArucoLocalization(Node):
         self._last_full_scan = 0.0
         self.armed_status = {drone_id: False for drone_id in self.drone_ids}
         self.fullscreen = False
+        self.circle_center_m = (0.0, 0.0)
+        self.pick_center_mode = False
+        self._hover_canvas_pt = None
+        self._btn_set_center_rect = None
+        self._btn_reset_center_rect = None
         self.last_pub_wall = {drone_id: 0.0 for drone_id in self.drone_ids}
         self.pub_count = {drone_id: 0 for drone_id in self.drone_ids}
         self.pub_hz = {drone_id: 0.0 for drone_id in self.drone_ids}
@@ -544,6 +550,12 @@ class ArucoLocalization(Node):
         )
         self.pub_aruco_diag = self.create_publisher(String, '/aruco/diagnostics', 10)
         self.pub_origin_locked = self.create_publisher(Bool, '/aruco/origin_locked', 10)
+        center_qos = QoSProfile(
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            reliability=ReliabilityPolicy.RELIABLE,
+        )
+        self.pub_circle_center = self.create_publisher(Point, '/swarm/set_center', center_qos)
         self._last_debug_pub = 0.0
         self._last_diag_pub = 0.0
         self._prev_gray_small = None
@@ -555,6 +567,7 @@ class ArucoLocalization(Node):
         if not self.camera_topic:
             self._restore_camera_settings()
         self._load_saved_floor_calibration()
+        self._publish_circle_center()
 
         mode_str = (
             f'multi-drone map {self.marker_to_drone}'
@@ -777,6 +790,10 @@ class ArucoLocalization(Node):
             payload = {
                 'marker_size_cm': round(float(self.half * 2.0), 4),
                 'marker_nose_deg': round(float(self.marker_nose_deg), 3),
+                'circle_center_m': [
+                    round(float(self.circle_center_m[0]), 4),
+                    round(float(self.circle_center_m[1]), 4),
+                ],
                 'cal_points': [np.asarray(p, dtype=float).tolist() for p in self.cal_points],
                 'cal_tags': [int(t) for t in self.cal_tags],
             }
@@ -793,6 +810,13 @@ class ArucoLocalization(Node):
                 data = json.load(f)
             if 'marker_nose_deg' in data:
                 self.marker_nose_deg = float(data['marker_nose_deg'])
+            cc = data.get('circle_center_m')
+            if (
+                isinstance(cc, list)
+                and len(cc) == 2
+                and all(isinstance(v, (int, float)) and math.isfinite(float(v)) for v in cc)
+            ):
+                self.circle_center_m = (float(cc[0]), float(cc[1]))
             cur_size = float(self.half * 2.0)
             saved_size = float(data.get('marker_size_cm', cur_size))
             scale = (cur_size / saved_size) if saved_size > 0.1 else 1.0
@@ -1286,6 +1310,7 @@ class ArucoLocalization(Node):
         cv2.rectangle(frame, (EDGE_MARGIN_PX, EDGE_MARGIN_PX), (fw - EDGE_MARGIN_PX, fh - EDGE_MARGIN_PX),
                       (0, 140, 255), 1)
         self._draw_camera_x_arrow(frame)
+        self._draw_circle_center(frame)
         self._draw_setpoint(frame)
         self._publish_gcs_outputs(frame, gray, fresh, ids, t_frame)
 
@@ -1396,6 +1421,29 @@ class ArucoLocalization(Node):
                 y += 22
             y += 14
 
+        # Circle center display & mouse picker buttons above bottom legend
+        cx_m, cy_m = self.circle_center_m
+        cv2.putText(canvas, f'Circle Center: ({cx_m:+.2f}, {cy_m:+.2f}) m', (sx, h - 164),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.50, (255, 160, 255), 1)
+        btn_y0, btn_y1 = h - 154, h - 120
+        set_x0, set_x1 = sx, sx + 255
+        rst_x0, rst_x1 = sx + 265, w + sidebar_w - 16
+        self._btn_set_center_rect = (set_x0, btn_y0, set_x1, btn_y1)
+        self._btn_reset_center_rect = (rst_x0, btn_y0, rst_x1, btn_y1)
+
+        set_fill = (0, 140, 230) if self.pick_center_mode else (150, 90, 30)
+        set_border = (0, 220, 255) if self.pick_center_mode else (220, 180, 120)
+        set_label = 'CLICK CAM IMAGE...' if self.pick_center_mode else 'SET CENTER (Mouse)'
+        cv2.rectangle(canvas, (set_x0, btn_y0), (set_x1, btn_y1), set_fill, -1)
+        cv2.rectangle(canvas, (set_x0, btn_y0), (set_x1, btn_y1), set_border, 1)
+        cv2.putText(canvas, set_label, (set_x0 + 12, btn_y0 + 23),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.52, (255, 255, 255), 1, cv2.LINE_AA)
+
+        cv2.rectangle(canvas, (rst_x0, btn_y0), (rst_x1, btn_y1), (55, 55, 68), -1)
+        cv2.rectangle(canvas, (rst_x0, btn_y0), (rst_x1, btn_y1), (130, 130, 150), 1)
+        cv2.putText(canvas, 'RESET (0, 0)', (rst_x0 + 18, btn_y0 + 23),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.50, (230, 230, 240), 1, cv2.LINE_AA)
+
         # Bottom legend & controls in sidebar
         cv2.line(canvas, (sx, h - 110), (w + sidebar_w - 16, h - 110), (60, 60, 70), 1)
         cv2.putText(canvas, 'Path: Amber=Plan | Green=Target | Cyan=Actual',
@@ -1404,8 +1452,8 @@ class ArucoLocalization(Node):
                     (sx, h - 62), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (180, 220, 255), 1)
         cv2.putText(canvas, 'G:ARM ALL   SPACE/H:LAND ALL',
                     (sx, h - 38), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (120, 200, 255), 1)
-        cv2.putText(canvas, 'P:floor pt U:undo X:clear R:reset F:full Q:quit',
-                    (sx, h - 16), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (180, 220, 255), 1)
+        cv2.putText(canvas, 'P:floor U:undo X:clear C:center R:reset F:full Q:quit',
+                    (sx, h - 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (180, 220, 255), 1)
         return canvas
 
     # ------------------------------------------------------------------ drawing
@@ -1495,6 +1543,122 @@ class ArucoLocalization(Node):
             self.camera_matrix, self.dist_coeffs,
         )
         return pr.reshape(-1, 2).astype(np.int32)
+
+    def _publish_circle_center(self):
+        msg = Point()
+        msg.x = float(self.circle_center_m[0])
+        msg.y = float(self.circle_center_m[1])
+        msg.z = 0.0
+        self.pub_circle_center.publish(msg)
+
+    def _pixel_to_world_floor_m(self, px, py):
+        """Intersect camera pixel (px, py) with calibrated floor plane; return world (x, y) m."""
+        if self.plane is None:
+            return None
+        pts = cv2.undistortPoints(
+            np.array([[[float(px), float(py)]]], dtype=np.float64),
+            self.camera_matrix,
+            self.dist_coeffs,
+        )
+        ray = np.array([float(pts[0, 0, 0]), float(pts[0, 0, 1]), 1.0], dtype=np.float64)
+        pl = self.plane
+        denom = float(ray @ pl['n'])
+        if abs(denom) < 1e-6:
+            return None
+        s = float(pl['origin'] @ pl['n']) / denom
+        if s <= 0.0 or not math.isfinite(s):
+            return None
+        w_cm = self._to_world(s * ray)
+        wx_m = float(w_cm[0]) / 100.0
+        wy_m = float(w_cm[1]) / 100.0
+        if not (math.isfinite(wx_m) and math.isfinite(wy_m)):
+            return None
+        return wx_m, wy_m
+
+    def _draw_circle_center(self, frame):
+        """Draw active circle formation center crosshair and mouse picker reticle."""
+        if self.plane is not None:
+            cx_m, cy_m = self.circle_center_m
+            p_cam = self._world_to_cam(np.array([cx_m * 100.0, cy_m * 100.0, 0.0]))
+            if p_cam[2] > 1.0:
+                pr, _ = cv2.projectPoints(
+                    p_cam.reshape(1, 1, 3), np.zeros(3), np.zeros(3),
+                    self.camera_matrix, self.dist_coeffs,
+                )
+                u, v = (int(round(c)) for c in pr[0, 0])
+                cv2.circle(frame, (u, v), 16, (255, 0, 255), 2, cv2.LINE_AA)
+                cv2.drawMarker(frame, (u, v), (255, 0, 255), cv2.MARKER_CROSS, 28, 2, cv2.LINE_AA)
+                cv2.putText(
+                    frame, f'CENTER ({cx_m:+.2f}, {cy_m:+.2f})m', (u + 20, v + 6),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 0, 255), 2, cv2.LINE_AA,
+                )
+        if self.pick_center_mode:
+            cv2.putText(
+                frame, 'PICK CENTER: Click target spot on floor (C / button to cancel)',
+                (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (0, 220, 255), 2, cv2.LINE_AA,
+            )
+            if self._hover_canvas_pt is not None:
+                hx, hy = self._hover_canvas_pt
+                if 0 <= hx < self.frame_w and 0 <= hy < self.frame_h:
+                    cv2.drawMarker(frame, (hx, hy), (0, 220, 255), cv2.MARKER_CROSS, 24, 2, cv2.LINE_AA)
+                    wxy = self._pixel_to_world_floor_m(hx, hy)
+                    if wxy is not None:
+                        cv2.putText(
+                            frame, f'({wxy[0]:+.2f}, {wxy[1]:+.2f})m', (hx + 14, hy - 10),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 220, 255), 2, cv2.LINE_AA,
+                        )
+
+    def _mouse_cb(self, event, mx, my, _flags, _param):
+        scale = 1.0 if (self.fullscreen or self.display_scale == 1.0) else self.display_scale
+        if scale <= 0.0:
+            scale = 1.0
+        cx = float(mx) / scale
+        cy = float(my) / scale
+
+        if event == cv2.EVENT_MOUSEMOVE:
+            self._hover_canvas_pt = (int(round(cx)), int(round(cy)))
+            return
+        if event != cv2.EVENT_LBUTTONDOWN:
+            return
+
+        if self._btn_set_center_rect is not None:
+            x0, y0, x1, y1 = self._btn_set_center_rect
+            if x0 <= cx <= x1 and y0 <= cy <= y1:
+                if self.plane is None:
+                    self.get_logger().warn('Calibrate floor first (press P) before setting circle center.')
+                    self.pick_center_mode = False
+                else:
+                    self.pick_center_mode = not self.pick_center_mode
+                    self.get_logger().info(
+                        'Circle center picker ACTIVE: click target spot on camera image.'
+                        if self.pick_center_mode
+                        else 'Circle center picker cancelled.'
+                    )
+                return
+
+        if self._btn_reset_center_rect is not None:
+            x0, y0, x1, y1 = self._btn_reset_center_rect
+            if x0 <= cx <= x1 and y0 <= cy <= y1:
+                self.pick_center_mode = False
+                self.circle_center_m = (0.0, 0.0)
+                self._save_floor_calibration()
+                self._publish_circle_center()
+                self.get_logger().info('Circle center reset to (0.00, 0.00) m -> /swarm/set_center')
+                return
+
+        if self.pick_center_mode and 0.0 <= cx < float(self.frame_w) and 0.0 <= cy < float(self.frame_h):
+            world_xy = self._pixel_to_world_floor_m(cx, cy)
+            if world_xy is None:
+                self.get_logger().warn('Could not intersect clicked pixel with calibrated floor plane.')
+                return
+            self.circle_center_m = world_xy
+            self.pick_center_mode = False
+            self._save_floor_calibration()
+            self._publish_circle_center()
+            self.get_logger().info(
+                f'Circle center set from mouse click ({int(round(cx))}, {int(round(cy))}) -> '
+                f'world ({world_xy[0]:+.3f}, {world_xy[1]:+.3f}) m -> /swarm/set_center'
+            )
 
     def _draw_setpoint(self, frame):
         """Overlay every drone's planned path, trails and next target on the camera image."""
@@ -1635,7 +1799,10 @@ class ArucoLocalization(Node):
             self.plane = None
             self.sampling = False
             self.sample_bufs = {}
+            self.circle_center_m = (0.0, 0.0)
+            self.pick_center_mode = False
             self._save_floor_calibration()
+            self._publish_circle_center()
             self.get_logger().info('Cleared all floor calibration points.')
 
     def _floor_cal_cmd_cb(self, msg: String):
@@ -1653,6 +1820,12 @@ class ArucoLocalization(Node):
             self._apply_floor_action('undo')
         elif key == ord('x'):
             self._apply_floor_action('clear')
+        elif key == ord('c'):
+            if self.plane is None:
+                self.get_logger().warn('Calibrate floor first (press P) before setting circle center.')
+                self.pick_center_mode = False
+            else:
+                self.pick_center_mode = not self.pick_center_mode
         elif key == ord('a'):
             self._set_arm(True)
         elif key == ord('k'):
@@ -1713,6 +1886,7 @@ class ArucoLocalization(Node):
         window = f'ArUco localization d{self.drone_id}'
         if not self.headless:
             cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+            cv2.setMouseCallback(window, self._mouse_cb)
 
         while rclpy.ok():
             rclpy.spin_once(self, timeout_sec=0.0)

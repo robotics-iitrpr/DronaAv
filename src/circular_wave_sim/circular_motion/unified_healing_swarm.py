@@ -32,11 +32,12 @@ if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
 from fault_monitor import DroneHealthStatus, SwarmFaultMonitor  # noqa: E402
-from geometry_msgs.msg import PoseStamped, Twist  # noqa: E402
+from geometry_msgs.msg import Point, PoseStamped, Twist  # noqa: E402
 from nav_msgs.msg import Odometry  # noqa: E402
 import rclpy  # noqa: E402
 from rclpy.executors import ExternalShutdownException  # noqa: E402
 from rclpy.node import Node  # noqa: E402
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: E402
 from ring_geometry import (  # noqa: E402
     LevelZSpline,
     LineReconfigSpline,
@@ -395,7 +396,9 @@ class UnifiedHealingSwarmNode(Node):
         self.recent_events: Deque[Dict[str, Any]] = deque(maxlen=20)
         self.last_cmd_ack: Optional[Dict[str, Any]] = None
 
-        # Permanent formation center (locked once in WAITING_ODOM)
+        # Permanent formation center (defaults to (0, 0), updated via /swarm/set_center)
+        self.requested_center_x: float = 0.0
+        self.requested_center_y: float = 0.0
         self.center_x: float = 0.0
         self.center_y: float = 0.0
         self.center_locked: bool = False
@@ -565,6 +568,14 @@ class UnifiedHealingSwarmNode(Node):
         )
         self.set_task_sub = self.create_subscription(
             String, '/swarm/set_task', self._set_task_callback, 10
+        )
+        center_qos = QoSProfile(
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            reliability=ReliabilityPolicy.RELIABLE,
+        )
+        self.set_center_sub = self.create_subscription(
+            Point, '/swarm/set_center', self._set_center_callback, center_qos
         )
         self.start_wave_sub = self.create_subscription(
             Empty, '/swarm/start_wave', self._start_wave_callback, 10
@@ -1137,6 +1148,34 @@ class UnifiedHealingSwarmNode(Node):
             self._seed_polar_circle_splines(now_sec, self.align_duration)
             self._transition_to(SwarmState.ALIGN_CIRCLE, now_sec)
 
+    def _set_center_callback(self, msg: Point) -> None:
+        if not (math.isfinite(float(msg.x)) and math.isfinite(float(msg.y))):
+            return
+        self.requested_center_x = float(msg.x)
+        self.requested_center_y = float(msg.y)
+        self.center_x = self.requested_center_x
+        self.center_y = self.requested_center_y
+        now_sec = self._now_sec()
+        self._record_event(
+            max(0.0, now_sec),
+            'CENTER_UPDATE',
+            None,
+            f'Formation center -> ({self.center_x:.2f}, {self.center_y:.2f}) m',
+        )
+        self.get_logger().info(
+            f'Updated formation center -> ({self.center_x:.3f}, {self.center_y:.3f}) m'
+        )
+        if self.state in (
+            SwarmState.ALIGN_CIRCLE,
+            SwarmState.CIRCULAR_WAVE,
+            SwarmState.ALIGN_LINE,
+            SwarmState.LINE_WAVE,
+            SwarmState.DEGRADED_HOVER,
+        ):
+            self._dispatch_active_task_transition(now_sec, initial=False)
+        else:
+            self._publish_swarm_state(max(0.0, now_sec), force=True)
+
     def _set_task_callback(self, msg: String) -> None:
         raw = msg.data.strip()
         payload: Dict[str, Any] = {}
@@ -1218,8 +1257,8 @@ class UnifiedHealingSwarmNode(Node):
         self.clearing_drone_id = None
 
         self.center_locked = False
-        self.center_x = 0.0
-        self.center_y = 0.0
+        self.center_x = self.requested_center_x
+        self.center_y = self.requested_center_y
         self._refresh_target_geometry(len(self.active_drones))
         self.current_radius = self.target_radius
         self.current_line_length = self.target_line_length
@@ -1982,9 +2021,9 @@ class UnifiedHealingSwarmNode(Node):
             return
 
         if not self.center_locked:
-            # Always anchor formation center at world origin (0.0, 0.0) regardless of where drones arm
-            self.center_x = 0.0
-            self.center_y = 0.0
+            # Anchor formation center at world origin (0, 0) or mouse-picked /swarm/set_center
+            self.center_x = self.requested_center_x
+            self.center_y = self.requested_center_y
             self.center_locked = True
 
         for ns in self.active_drones:
