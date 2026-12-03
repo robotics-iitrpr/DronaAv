@@ -291,8 +291,15 @@ export interface SwarmStoreState {
   setCameraFps: (fps: 15 | 24 | 30) => void;
   reconnectCamera: () => void;
   sendFloorCalCmd: (
-    action: 'add_point' | 'cancel_sample' | 'undo' | 'clear' | 'reset_tracks'
+    action:
+      | 'add_point'
+      | 'cancel_sample'
+      | 'undo'
+      | 'clear'
+      | 'reset_tracks'
+      | 'reset_center'
   ) => Promise<void>;
+  setCameraCenterNorm: (nx: number, ny: number) => Promise<void>;
 
   selectProfilePreset: (profileId: Exclude<ProfileId, 'custom'>) => void;
   saveTopicConfig: (nextConfig: TopicConfig) => void;
@@ -387,12 +394,21 @@ const EMPTY_FLOOR_STATUS: ArucoFloorStatus = {
   floorSampling: false,
   floorSampleProgress: 0,
   floorSampleTarget: 30,
+  circleCenterM: null,
 };
 
 function readArucoFloorStatus(
   diag: Record<string, unknown> | null
 ): ArucoFloorStatus {
   if (!diag) return EMPTY_FLOOR_STATUS;
+  const rawCc = diag.circle_center_m;
+  const ccValid =
+    Array.isArray(rawCc) &&
+    rawCc.length === 2 &&
+    typeof rawCc[0] === 'number' &&
+    typeof rawCc[1] === 'number' &&
+    Number.isFinite(rawCc[0]) &&
+    Number.isFinite(rawCc[1]);
   return {
     hasDiagnostics: true,
     originLocked:
@@ -410,6 +426,7 @@ function readArucoFloorStatus(
       typeof diag.floor_sample_target === 'number'
         ? diag.floor_sample_target
         : 30,
+    circleCenterM: ccValid ? [rawCc[0], rawCc[1]] : null,
   };
 }
 
@@ -2020,6 +2037,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         undo: 'Undo Floor Point',
         clear: 'Clear Floor Calibration',
         reset_tracks: 'Reset Marker KF Tracks',
+        reset_center: 'Reset Circle Center (0, 0)',
       };
       if (cur.sourceMode === 'mock' || !runtimeWsClient) {
         pushLog('COMMANDS', 'info', labels[action], 'Floor calibration is only used in LIVE WS camera mode.');
@@ -2042,6 +2060,44 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         },
       });
       pushLog('COMMANDS', res.ok ? 'success' : 'warn', labels[action], res.message);
+    },
+
+    setCameraCenterNorm: async (nx, ny) => {
+      const cur = get();
+      if (cur.sourceMode === 'mock' || !runtimeWsClient) {
+        pushLog('COMMANDS', 'info', 'Set Circle Center', 'Mouse center picking is used in LIVE WS camera mode.');
+        return;
+      }
+      const cnx = Math.min(1, Math.max(0, Number(nx)));
+      const cny = Math.min(1, Math.max(0, Number(ny)));
+      const res = await runtimeWsClient.dispatchRawPublish(
+        '/aruco/floor_cal_cmd',
+        'std_msgs/msg/String',
+        {
+          data: JSON.stringify({
+            cmd: 'set_center_norm',
+            nx: Number(cnx.toFixed(4)),
+            ny: Number(cny.toFixed(4)),
+          }),
+        },
+        900
+      );
+      set({
+        commandBanner: {
+          id: `bnr_${Date.now()}`,
+          isEStop: false,
+          ok: res.ok,
+          title: `Set Circle Center — ${res.ok ? 'SENT' : 'FAILED'}`,
+          detail: `Camera click (${(cnx * 100).toFixed(1)}%, ${(cny * 100).toFixed(1)}%) -> /aruco/floor_cal_cmd`,
+          timestampMs: Date.now(),
+        },
+      });
+      pushLog(
+        'COMMANDS',
+        res.ok ? 'success' : 'warn',
+        'Set Circle Center',
+        `Image click (${(cnx * 100).toFixed(1)}%, ${(cny * 100).toFixed(1)}%) -> /aruco/floor_cal_cmd`
+      );
     },
 
     killOrEvictDrone: async (droneNamespace, reason = 'manual_disarm') => {

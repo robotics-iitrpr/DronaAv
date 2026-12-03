@@ -987,6 +987,10 @@ class ArucoLocalization(Node):
             'marker_size_m': round(float(self.half * 2.0) / 100.0, 5),
             'origin_locked': origin_ok,
             'origin_lock_pct': 100.0 if origin_ok else 0.0,
+            'circle_center_m': [
+                round(float(self.circle_center_m[0]), 4),
+                round(float(self.circle_center_m[1]), 4),
+            ],
             'floor_points': len(self.cal_points),
             'floor_rms_cm': round(float(self.plane['rms']), 2) if self.plane is not None else None,
             'floor_sampling': bool(self.sampling),
@@ -1766,8 +1770,49 @@ class ArucoLocalization(Node):
 
     # ------------------------------------------------------------------ keys & ROS actions
     def _apply_floor_action(self, action: str):
-        """Handle floor-calibration and track-reset actions from keyboard or /aruco/floor_cal_cmd."""
-        act = action.strip().lower()
+        """Handle floor-calibration, track-reset, and circle-center actions via keyboard or /aruco/floor_cal_cmd."""
+        raw = action.strip()
+        if raw.startswith('{'):
+            try:
+                payload = json.loads(raw)
+            except ValueError as exc:
+                self.get_logger().warning(f'Invalid JSON on /aruco/floor_cal_cmd "{raw}": {exc}')
+                return
+            if not isinstance(payload, dict):
+                return
+            cmd = str(payload.get('cmd') or payload.get('action') or '').strip().lower()
+            if cmd == 'set_center_norm':
+                try:
+                    nx = min(1.0, max(0.0, float(payload['nx'])))
+                    ny = min(1.0, max(0.0, float(payload['ny'])))
+                except (KeyError, TypeError, ValueError):
+                    self.get_logger().warning(f'Invalid set_center_norm payload: {raw}')
+                    return
+                px = nx * float(self.frame_w)
+                py = ny * float(self.frame_h)
+                if self.plane is None:
+                    self.get_logger().warning('Calibrate floor first before picking circle center from Web Portal.')
+                    return
+                world_xy = self._pixel_to_world_floor_m(px, py)
+                if world_xy is None:
+                    self.get_logger().warning('Clicked Web Portal point could not intersect floor plane.')
+                    return
+                self.circle_center_m = world_xy
+                self.pick_center_mode = False
+                self._save_floor_calibration()
+                self._publish_circle_center()
+                self.get_logger().info(
+                    f'Circle center set from Web Portal click (norm {nx:.3f}, {ny:.3f}) -> '
+                    f'world ({world_xy[0]:+.3f}, {world_xy[1]:+.3f}) m -> /swarm/set_center'
+                )
+                return
+            if cmd == 'reset_center':
+                act = 'reset_center'
+            else:
+                act = cmd
+        else:
+            act = raw.lower()
+
         if act in ('reset_tracks', 'r'):
             for tr in self.tracks.values():
                 tr.reset()
@@ -1792,6 +1837,12 @@ class ArucoLocalization(Node):
                 del self.cal_tags[-n:]
                 self._refit()
                 self.get_logger().info(f'Removed last floor batch ({len(self.cal_points)} remaining).')
+        elif act in ('reset_center', 'clear_center'):
+            self.circle_center_m = (0.0, 0.0)
+            self.pick_center_mode = False
+            self._save_floor_calibration()
+            self._publish_circle_center()
+            self.get_logger().info('Circle center reset to (0.00, 0.00) m -> /swarm/set_center')
         elif act in ('clear', 'x'):
             self.cal_points.clear()
             self.cal_tags.clear()

@@ -607,6 +607,7 @@ export interface ArucoFloorStatus {
   floorSampling: boolean;
   floorSampleProgress: number;
   floorSampleTarget: number;
+  circleCenterM: [number, number] | null;
 }
 
 export interface CommandBannerFeedback {

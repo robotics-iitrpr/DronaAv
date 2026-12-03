@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, Crosshair, Maximize2, Minimize2, RefreshCw, RotateCcw, Scan, Trash2, Undo2 } from 'lucide-react';
+import { Camera, Crosshair, Maximize2, Minimize2, RefreshCw, RotateCcw, Scan, Target, Trash2, Undo2 } from 'lucide-react';
 import { SAFETY_THRESHOLDS } from '../../config/constants';
 import { buildVideoStreamUrl } from '../../config/topicConfig';
 import { PROFILE_CAMERA_DEFAULTS } from '../../config/validatorConfig';
@@ -218,6 +218,8 @@ export interface CameraViewportProps {
   show80Fov: boolean;
   scaleMode: CameraScaleMode;
   expanded?: boolean;
+  pickCenterMode?: boolean;
+  onPickCenterNorm?: (nx: number, ny: number) => void;
   onStatusChange?: (loaded: boolean, errored: boolean, dims: { w: number; h: number } | null) => void;
 }
 
@@ -225,6 +227,8 @@ export const CameraViewport: React.FC<CameraViewportProps> = ({
   show80Fov,
   scaleMode,
   expanded = false,
+  pickCenterMode = false,
+  onPickCenterNorm,
   onStatusChange,
 }) => {
   const sourceMode = useSwarmStore((s) => s.sourceMode);
@@ -354,6 +358,31 @@ export const CameraViewport: React.FC<CameraViewportProps> = ({
           <img
             src={mjpegUrl}
             alt="ROS 2 Overhead MJPEG Feed"
+            onClick={(e) => {
+              if (!pickCenterMode || !onPickCenterNorm) return;
+              const el = e.currentTarget;
+              const rect = el.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) return;
+              const nw = el.naturalWidth || rect.width;
+              const nh = el.naturalHeight || rect.height;
+              const boxAspect = rect.width / rect.height;
+              const imgAspect = nw / Math.max(1, nh);
+              let drawW = rect.width;
+              let drawH = rect.height;
+              let offsetX = 0;
+              let offsetY = 0;
+              if (boxAspect > imgAspect) {
+                drawW = rect.height * imgAspect;
+                offsetX = (rect.width - drawW) * 0.5;
+              } else {
+                drawH = rect.width / imgAspect;
+                offsetY = (rect.height - drawH) * 0.5;
+              }
+              const nx = (e.clientX - rect.left - offsetX) / Math.max(1, drawW);
+              const ny = (e.clientY - rect.top - offsetY) / Math.max(1, drawH);
+              if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
+              onPickCenterNorm(nx, ny);
+            }}
             onLoad={(e) => {
               const nw = e.currentTarget.naturalWidth;
               const nh = e.currentTarget.naturalHeight;
@@ -373,12 +402,17 @@ export const CameraViewport: React.FC<CameraViewportProps> = ({
                 ? { width: `${naturalDims.w}px`, height: `${naturalDims.h}px` }
                 : undefined
             }
-            className={
+            className={`${
               scaleMode === 'native' && naturalDims
                 ? 'block object-contain'
                 : 'block h-full w-full object-contain'
-            }
+            } ${pickCenterMode ? 'cursor-crosshair ring-2 ring-fuchsia-500/80' : ''}`}
           />
+          {pickCenterMode && (
+            <div className="pointer-events-none absolute left-2 top-2 rounded-md border border-fuchsia-400/80 bg-slate-900/80 px-2 py-1 font-mono text-[10px] font-bold text-fuchsia-200 shadow-sm">
+              Click anywhere on floor to set circle center (Esc to cancel)
+            </div>
+          )}
           {streamLoaded && inner80Overlay}
         </div>
       ) : (
@@ -422,6 +456,7 @@ export const CameraPanel: React.FC = () => {
   const setCameraFps = useSwarmStore((s) => s.setCameraFps);
   const reconnectCamera = useSwarmStore((s) => s.reconnectCamera);
   const sendFloorCalCmd = useSwarmStore((s) => s.sendFloorCalCmd);
+  const setCameraCenterNorm = useSwarmStore((s) => s.setCameraCenterNorm);
 
   const [streamError, setStreamError] = useState(false);
   const [streamLoaded, setStreamLoaded] = useState(false);
@@ -431,18 +466,23 @@ export const CameraPanel: React.FC = () => {
   const [expanded, setExpanded] = useState(false);
   const [scaleMode, setScaleMode] = useState<CameraScaleMode>('fit');
   const [show80Fov, setShow80Fov] = useState(false);
+  const [pickCenterMode, setPickCenterMode] = useState(false);
 
   useEffect(() => {
-    if (!expanded) return;
+    if (!expanded && !pickCenterMode) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        setExpanded(false);
+        if (pickCenterMode) {
+          setPickCenterMode(false);
+        } else {
+          setExpanded(false);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [expanded]);
+  }, [expanded, pickCenterMode]);
 
   const activeAspect =
     params.cameraAspectRatio ??
@@ -598,6 +638,11 @@ export const CameraPanel: React.FC = () => {
           show80Fov={show80Fov}
           scaleMode={scaleMode}
           expanded={expanded}
+          pickCenterMode={pickCenterMode}
+          onPickCenterNorm={(nx, ny) => {
+            setPickCenterMode(false);
+            void setCameraCenterNorm(nx, ny);
+          }}
           onStatusChange={(loaded, errored, dims) => {
             setStreamLoaded(loaded);
             setStreamError(errored);
@@ -681,6 +726,35 @@ export const CameraPanel: React.FC = () => {
             >
               <RotateCcw className="h-3 w-3" />
               <span>Reset Tracks</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPickCenterMode((v) => !v)}
+              disabled={!arucoFloorStatus.originLocked}
+              title="Click on the camera feed with mouse pointer to set circular formation center"
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[10px] font-bold transition disabled:opacity-40 ${
+                pickCenterMode
+                  ? 'border-fuchsia-500 bg-fuchsia-600 text-white'
+                  : 'border-fuchsia-300 bg-fuchsia-50 text-fuchsia-800 hover:bg-fuchsia-100'
+              }`}
+            >
+              <Target className="h-3 w-3" />
+              <span>{pickCenterMode ? 'Click Feed...' : 'Set Center'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPickCenterMode(false);
+                void sendFloorCalCmd('reset_center');
+              }}
+              disabled={!arucoFloorStatus.originLocked}
+              title="Reset circular formation center to world origin (0, 0)"
+              className="inline-flex items-center gap-1 rounded-md border border-[#D6E6F7] bg-white px-2 py-1 font-mono text-[10px] font-bold text-[#475569] hover:bg-[#F1F6FC] disabled:opacity-40"
+            >
+              <span>
+                Center ({(arucoFloorStatus.circleCenterM?.[0] ?? 0).toFixed(2)},{' '}
+                {(arucoFloorStatus.circleCenterM?.[1] ?? 0).toFixed(2)})m → (0,0)
+              </span>
             </button>
           </div>
         </div>
