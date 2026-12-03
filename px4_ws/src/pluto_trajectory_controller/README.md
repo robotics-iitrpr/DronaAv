@@ -117,6 +117,43 @@ ros2 launch pluto_trajectory_controller move_x.launch.py vehicle_name:=x500_0 de
 ros2 launch pluto_trajectory_controller circular_wave.launch.py vehicle_name:=x500_0 radius:=0.45 z_center:=1.0
 ```
 
+For the four-drone PX4 simulation, launch the coordinated line formation planner
+and one trajectory controller per drone:
+
+```bash
+ros2 launch pluto_trajectory_controller line_formation.launch.py \
+  num_drones:=4 spacing:=1.0 z_hover:=0.8 move_distance:=0.0 \
+  wave_amp:=0.15 wave_period:=6.0 wave_cycles:=3
+```
+
+Once fresh odometry is available, the planner requests Offboard arming for each
+vehicle and waits for PX4 to confirm all are armed before starting the
+trajectory. Each controller also keeps its automatic arming sequence enabled.
+The planner then lifts each drone, assembles a line ordered by initial Y
+position, and translates the line along +Y while a phase-shifted Z sine wave
+travels across the formation. The wave ramps smoothly at its start and end,
+then the drones hold the final line at `z_hover`. Set `move_distance` to the
+desired translation in meters; `wave_amp`, `wave_period`, and `wave_cycles`
+configure the vertical wave. The planner limits amplitude to keep targets above
+`floor_z`. Translation lasts at least as long as the configured wave duration.
+`start_id` selects the first `x500_<id>` vehicle, and `num_drones` controls how
+many consecutive vehicles are launched.
+
+For a rotating circular formation with a travelling vertical wave, use:
+
+```bash
+ros2 launch pluto_trajectory_controller circular_formation.launch.py \
+  num_drones:=4 radius:=1.0 z_hover:=0.8 rotation_cycles:=1 \
+  wave_amp:=0.15 wave_period:=6.0 wave_cycles:=3
+```
+
+The planner requests Offboard arming for each vehicle after fresh odometry is
+available. It lifts and assembles the drones into a ring around their initial
+swarm center, then rotates the ring while the vertical wave travels around it.
+Rotation and wave motion ramp smoothly and finish with the ring held at
+`z_hover`. `rotation_cycles` is signed, so a negative value reverses rotation.
+The wave amplitude is limited to keep target altitude above `floor_z`.
+
 Trajectory planners wait for the confirmed `/x500_<id>/armed` state for their
 vehicle. The logger can be started independently with:
 

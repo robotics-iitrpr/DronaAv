@@ -9,6 +9,9 @@ from launch_ros.actions import Node
 
 
 def _launch_sim(context, package_share):
+    use_nvidia_gpu = (
+        LaunchConfiguration("use_nvidia_gpu").perform(context).lower() == "true"
+    )
     px4_dir = (
         Path(LaunchConfiguration("px4_dir").perform(context))
         .expanduser()
@@ -66,6 +69,22 @@ def _launch_sim(context, package_share):
         )
         if path
     )
+    gazebo_env = {
+        "GZ_SIM_RESOURCE_PATH": os.pathsep.join(
+            str(path) for path in gz_resource_paths
+        ),
+        "GZ_SIM_SYSTEM_PLUGIN_PATH": os.pathsep.join(
+            str(path) for path in gz_plugin_paths
+        ),
+        "GZ_SIM_SERVER_CONFIG_PATH": str(px4_server_config),
+    }
+    if use_nvidia_gpu:
+        gazebo_env.update(
+            {
+                "__NV_PRIME_RENDER_OFFLOAD": "1",
+                "__GLX_VENDOR_LIBRARY_NAME": "nvidia",
+            }
+        )
 
     actions = [
         ExecuteProcess(
@@ -75,15 +94,7 @@ def _launch_sim(context, package_share):
                 "-r",
                 str(package_share / "worlds" / "px4_camera_world_single.sdf"),
             ],
-            additional_env={
-                "GZ_SIM_RESOURCE_PATH": os.pathsep.join(
-                    str(path) for path in gz_resource_paths
-                ),
-                "GZ_SIM_SYSTEM_PLUGIN_PATH": os.pathsep.join(
-                    str(path) for path in gz_plugin_paths
-                ),
-                "GZ_SIM_SERVER_CONFIG_PATH": str(px4_server_config),
-            },
+            additional_env=gazebo_env,
             output="screen",
         ),
         Node(
@@ -164,6 +175,12 @@ def generate_launch_description():
                 "px4_dir",
                 default_value=default_px4_dir,
                 description="Path to the PX4-Autopilot checkout.",
+            ),
+            DeclareLaunchArgument(
+                "use_nvidia_gpu",
+                default_value="true",
+                choices=["true", "false"],
+                description="Offload Gazebo rendering to the NVIDIA GPU.",
             ),
             OpaqueFunction(
                 function=lambda context: _launch_sim(context, package_share)

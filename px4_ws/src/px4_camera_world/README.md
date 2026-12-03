@@ -30,6 +30,21 @@ Start the simulation:
 ros2 launch px4_camera_world sim.launch.py
 ```
 
+Gazebo rendering is offloaded to the NVIDIA GPU by default on PRIME/hybrid
+graphics systems. To use the default graphics device instead:
+
+```bash
+ros2 launch px4_camera_world sim.launch.py use_nvidia_gpu:=false
+```
+
+This affects Gazebo's rendering only. ODE physics, PX4 SITL, and the OpenCV
+ArUco localization node still run on the CPU; OpenCV's ArUco detection and
+`solvePnP` path used here do not automatically use CUDA. GPU rendering can
+reduce graphics load, but it cannot by itself guarantee real-time factor 1.0
+when physics or CPU image processing is the bottleneck. To check which GPU
+OpenGL selects, run `glxinfo -B` with the same PRIME offload variables, or
+watch `nvidia-smi` while Gazebo is running.
+
 The launch starts Gazebo once, then starts four PX4 instances (`-i 0` through
 `-i 3`) attached to the four models already in the world. PX4 assigns system
 IDs 1-4, and the PX4 DDS clients use the `drone_<id>` namespaces shown above.
@@ -42,7 +57,8 @@ ros2 launch px4_camera_world sim_single.launch.py
 ```
 
 This starts one PX4 instance attached to `x500_0`; the camera and other
-simulation nodes remain enabled.
+simulation nodes remain enabled. NVIDIA rendering can be disabled here too
+with `use_nvidia_gpu:=false`.
 
 Start the shared Micro XRCE-DDS Agent and QGroundControl separately from the
 repository root:
