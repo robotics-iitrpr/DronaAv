@@ -109,7 +109,7 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('no_odom_arm_throttle_pwm', 1000) # Safe ground-idle throttle (us) when armed with bypass_odom_to_arm & no odom
         self.declare_parameter('require_takeoff_to_fly', False)  # True under swarm_hardware_gcs: hold idle_arm_throttle_pwm until /swarm/takeoff
         self.declare_parameter('idle_arm_throttle_pwm', 1150)    # Low-spin ground idle throttle (us) while armed & waiting for Takeoff (no flight)
-        self.declare_parameter('lost_throttle_offset', -20)       # blind hold (tag/IMU lost): throttle = hover + this, so it eases down instead of climbing
+        self.declare_parameter('lost_throttle_offset', -45)       # blind hold (tag/IMU lost): throttle = hover + this, so it eases down instead of climbing
         self.declare_parameter('enable_failsafe', False)          # False: never auto-LAND/disarm; hold level on sensor loss, resume when data returns
         self.declare_parameter('failsafe_land_delay_sec', 1.00)   # (only if enable_failsafe) hold hover this long before LAND
         self.declare_parameter('failsafe_land_timeout_sec', 6.0)
@@ -233,6 +233,11 @@ class PlutoTrajectoryController(Node):
         self.failsafe_landing = False
         self.failsafe_land_start = None
         self.last_land_cmd_sent = None
+        self.precision_landing = False
+        self.precision_land_start = None
+        self.land_x = 0.0
+        self.land_y = 0.0
+        self.land_z_start = 0.0
 
         # Enable mid-flight PID tuning via `ros2 param set`
         self.add_on_set_parameters_callback(self._on_parameters_set)
@@ -787,6 +792,11 @@ class PlutoTrajectoryController(Node):
                     1500, 1500, self.no_odom_arm_throttle_pwm, 1500, armed=True
                 )
                 return
+            if self.operator_landing:
+                self.operator_landing = False
+                self._reset_integrators(keep_vel_int=False)
+                self._run_failsafe_land(now)
+                return
             if self.sensor_loss_start is None:
                 self.sensor_loss_start = now
                 self.get_logger().warn(
@@ -801,7 +811,7 @@ class PlutoTrajectoryController(Node):
                     # Maintain learned per-drone tilt & thrust trim while blind to position
                     ax_hold, ay_hold, az_hold = self.ki_vel * self.int_vel
                     phi_h, theta_h, thrust_h = self._accel_world_to_attitude_thrust(
-                        float(ax_hold), float(ay_hold), float(az_hold)
+                        float(ax_hold), float(ay_hold),0.0
                     )
                     rc_r, rc_p, rc_t_base, rc_y = self._to_magis_rc(phi_h, theta_h, thrust_h)
                     rc_t = max(1000, rc_t_base + self.lost_throttle_offset)
