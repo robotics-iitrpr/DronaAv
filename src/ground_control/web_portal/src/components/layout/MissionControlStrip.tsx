@@ -45,7 +45,6 @@ export const MissionControlStrip: React.FC = () => {
   const injectMockDropOdom = useSwarmStore((s) => s.injectMockDropOdom);
   const injectMockInstantKill = useSwarmStore((s) => s.injectMockInstantKill);
 
-  const [armConfirmPending, setArmConfirmPending] = useState(false);
   const [draftZBase, setDraftZBase] = useState(formationParams.zBase);
   const [draftDeltaX, setDraftDeltaX] = useState(formationParams.deltaX ?? 0.4);
   const [draftDeltaY, setDraftDeltaY] = useState(formationParams.deltaY ?? 0.0);
@@ -71,12 +70,6 @@ export const MissionControlStrip: React.FC = () => {
 
   const anyArmed = drones.some((d) => d.armed);
 
-  useEffect(() => {
-    if (!armConfirmPending) return;
-    const timer = window.setTimeout(() => setArmConfirmPending(false), 3000);
-    return () => window.clearTimeout(timer);
-  }, [armConfirmPending]);
-
   const isCommandPublishable = (key: CommandActionKey): boolean => {
     if (sourceMode === 'mock') return true;
     if (!wsConnected) return false;
@@ -91,12 +84,7 @@ export const MissionControlStrip: React.FC = () => {
     );
   };
 
-  const handleGuardedArmToggle = () => {
-    if (!armConfirmPending) {
-      setArmConfirmPending(true);
-      return;
-    }
-    setArmConfirmPending(false);
+  const handleArmToggle = () => {
     if (anyArmed) {
       void executeCommand('disarm');
     } else {
@@ -144,16 +132,14 @@ export const MissionControlStrip: React.FC = () => {
           data-tour="mission-controls"
           className="flex flex-wrap items-center gap-2"
         >
-          {/* Guarded 2-Step Global ARM / DISARM */}
+          {/* Single-click Global ARM / DISARM */}
           <button
             type="button"
-            onClick={handleGuardedArmToggle}
+            onClick={handleArmToggle}
             className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
-              armConfirmPending
-                ? 'border-amber-400 bg-amber-500 text-white shadow-sm animate-pulse'
-                : anyArmed
-                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                  : 'border-[#CBDCEB] bg-[#F1F6FC] text-[#0F172A] hover:bg-[#E4EFFB]'
+              anyArmed
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                : 'border-[#CBDCEB] bg-[#F1F6FC] text-[#0F172A] hover:bg-[#E4EFFB]'
             }`}
           >
             {anyArmed ? (
@@ -162,13 +148,7 @@ export const MissionControlStrip: React.FC = () => {
               <Power className="h-3.5 w-3.5 text-[#0284C7]" />
             )}
             <span>
-              {armConfirmPending
-                ? anyArmed
-                  ? 'Confirm DISARM? (3s)'
-                  : 'Confirm ARM? (3s)'
-                : anyArmed
-                  ? 'ARMED — Click to Disarm'
-                  : 'ARM SWARM'}
+              {anyArmed ? 'ARMED — Click to Disarm' : 'ARM SWARM'}
             </span>
           </button>
 

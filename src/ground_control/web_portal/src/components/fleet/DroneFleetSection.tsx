@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -14,7 +14,6 @@ import {
   Radio,
   RotateCcw,
   Table2,
-  X,
 } from 'lucide-react';
 import { SAFETY_THRESHOLDS } from '../../config/constants';
 import { VALIDATOR_THRESHOLDS } from '../../config/validatorConfig';
@@ -136,14 +135,6 @@ const GuardedKillDroneControl: React.FC<{
   const alignDroneNosePlusX = useSwarmStore((s) => s.alignDroneNosePlusX);
   const killOrEvictDrone = useSwarmStore((s) => s.killOrEvictDrone);
   const cancelActiveFault = useSwarmStore((s) => s.cancelActiveFault);
-  const [confirming, setConfirming] = useState(false);
-
-  // 4.0 s auto-reset on 2-step Confirm / Cancel control
-  useEffect(() => {
-    if (!confirming) return;
-    const t = window.setTimeout(() => setConfirming(false), 4000);
-    return () => window.clearTimeout(t);
-  }, [confirming]);
 
   if (drone.selfHealingStatus === 'EVICTED') {
     return (
@@ -186,37 +177,6 @@ const GuardedKillDroneControl: React.FC<{
     );
   }
 
-  if (confirming) {
-    return (
-      <div className="inline-flex items-center gap-1">
-        <button
-          type="button"
-          onClick={() => {
-            setConfirming(false);
-            void killOrEvictDrone(drone.namespace, 'manual_disarm');
-          }}
-          className={`inline-flex items-center gap-1 rounded-md border border-rose-600 bg-[#E11D48] font-extrabold text-white shadow-xs animate-pulse ${
-            compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-[10px]'
-          }`}
-        >
-          <PowerOff className="h-3 w-3" />
-          <span>Confirm (4s)</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setConfirming(false)}
-          className={`inline-flex items-center rounded-md border border-slate-300 bg-white font-semibold text-[#475569] hover:bg-slate-100 ${
-            compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-[10px]'
-          }`}
-          title="Cancel disarm"
-        >
-          <X className="h-3 w-3" />
-          <span>Cancel</span>
-        </button>
-      </div>
-    );
-  }
-
   return (
     <div className="inline-flex flex-wrap items-center gap-1">
       {drone.armed !== true && (
@@ -245,7 +205,7 @@ const GuardedKillDroneControl: React.FC<{
       </button>
       <button
         type="button"
-        onClick={() => setConfirming(true)}
+        onClick={() => void killOrEvictDrone(drone.namespace, 'manual_disarm')}
         title={`Disarm / Kill ${drone.namespace}`}
         className={`inline-flex items-center gap-1 rounded-md border font-bold transition ${
           compact ? 'px-2 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'
