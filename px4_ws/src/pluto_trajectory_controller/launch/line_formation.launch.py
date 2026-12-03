@@ -59,8 +59,8 @@ def generate_launch_description():
     arguments = [
         DeclareLaunchArgument("num_drones", default_value="4"),
         DeclareLaunchArgument("start_id", default_value="0"),
-        DeclareLaunchArgument("hover_thrust", default_value="0.76"),
-        DeclareLaunchArgument("z_hover", default_value="0.8"),
+        DeclareLaunchArgument("hover_thrust", default_value="0.72"),
+        DeclareLaunchArgument("z_hover", default_value="1.0"),
         DeclareLaunchArgument("spacing", default_value="1.0"),
         DeclareLaunchArgument(
             "move_distance",
@@ -69,7 +69,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument("wave_amp", default_value="0.15"),
         DeclareLaunchArgument("wave_period", default_value="6.0"),
-        DeclareLaunchArgument("wave_cycles", default_value="3"),
+        DeclareLaunchArgument("wave_cycles", default_value="20"),
         DeclareLaunchArgument("t_lift", default_value="2.5"),
         DeclareLaunchArgument("t_assemble", default_value="4.0"),
         DeclareLaunchArgument("t_move", default_value="6.0"),

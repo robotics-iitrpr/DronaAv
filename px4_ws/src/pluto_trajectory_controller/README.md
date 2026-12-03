@@ -161,4 +161,21 @@ vehicle. The logger can be started independently with:
 ros2 launch pluto_trajectory_controller trajectory_logger.launch.py vehicle_name:=x500_0
 ```
 
+The live trajectory monitor compares each planner's desired position with
+localization odometry and plots desired/measured XYZ position plus XYZ tracking
+error for every drone. It reads the same `/x500_<id>/trajectory_setpoint` topic
+used by the controller, so it works with hover, line-formation, and circular
+planners without changing their messages:
+
+```bash
+ros2 run pluto_trajectory_controller trajectory_monitor --ros-args \
+  -p num_drones:=4 -p start_id:=0
+```
+
+`num_drones` selects the number of consecutive `x500_<id>` vehicles and
+`start_id` selects the first ID. `history_sec` (default 30), `plot_rate_hz`
+(default 10), and `stale_timeout_sec` (default 1) control the graph window,
+refresh rate, and when missing input is shown as a gap. Matplotlib and a
+desktop graphical session are required.
+
 The package is for PX4 SITL and is not a Pluto hardware RC/PWM driver.

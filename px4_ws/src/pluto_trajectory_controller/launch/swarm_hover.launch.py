@@ -12,12 +12,12 @@ def generate_launch_description():
     )
     hover_thrust_arg = DeclareLaunchArgument(
         "hover_thrust",
-        default_value="0.76",
+        default_value="0.72",
         description="Normalized thrust calibrated for the PX4 Gazebo X500",
     )
     z_hover_arg = DeclareLaunchArgument(
         "z_hover",
-        default_value="0.8",
+        default_value="1.0",
         description="Hover altitude in the localization world frame",
     )
     log_dir_arg = DeclareLaunchArgument(
