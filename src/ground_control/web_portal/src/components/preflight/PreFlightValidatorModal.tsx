@@ -433,7 +433,15 @@ export const PreFlightValidatorModal: React.FC = () => {
           lineSpacing: floorCm(maxSpacing),
         });
       } else {
-        const tanAxis = params.lineAxis === 'Y' ? tanV : tanH;
+        const wideAxis = params.cameraWideAxis ?? 'Y';
+        const tanAxis =
+          wideAxis === 'Y'
+            ? params.lineAxis === 'Y'
+              ? tanH
+              : tanV
+            : params.lineAxis === 'Y'
+              ? tanV
+              : tanH;
         const needClearance =
           (minHalfNeeded + VALIDATOR_THRESHOLDS.fovMarginM + marginGuard) /
           Math.max(1e-3, tanAxis);
@@ -480,9 +488,19 @@ export const PreFlightValidatorModal: React.FC = () => {
   const fovHalfPxY = algoMetrics.fov_half_y_m * pxPerMeterXY;
 
   // Side-Elevation (X-Z) isotropic mapping
+  const sideWideAxis = params.cameraWideAxis ?? 'Y';
+  const sideAspect = Math.max(0.5, params.cameraAspectRatio ?? 4 / 3);
+  const sideTanH = Math.tan((params.cameraHfovDeg * 0.5 * Math.PI) / 180);
+  const sideTanV = sideTanH / sideAspect;
+  const sideDualX =
+    sideWideAxis === 'Y' && params.numDrones !== 4
+      ? (params.cameraOffsetX ?? 0.30)
+      : 0;
   const floorFootprintHalfX =
-    params.ceilingHeight *
-    Math.tan((params.cameraHfovDeg * 0.5 * Math.PI) / 180);
+    activeMode === 'line_wave' && params.lineAxis === 'Y'
+      ? params.ceilingHeight * (sideWideAxis === 'Y' ? sideTanH : sideTanV)
+      : params.ceilingHeight * (sideWideAxis === 'X' ? sideTanH : sideTanV) +
+        sideDualX;
   const maxExtentXZ_X =
     Math.max(
       params.geofenceHalfX,
@@ -1111,7 +1129,10 @@ export const PreFlightValidatorModal: React.FC = () => {
                         key={ar.label}
                         type="button"
                         onClick={() =>
-                          updateFormationParams({ cameraAspectRatio: ar.val })
+                          updateFormationParams({
+                            cameraAspectRatio: ar.val,
+                            cameraWideAxis: ar.val > 1.5 ? 'X' : 'Y',
+                          })
                         }
                         className={`rounded border px-2 py-0.5 font-mono text-[10px] font-bold ${
                           Math.abs(

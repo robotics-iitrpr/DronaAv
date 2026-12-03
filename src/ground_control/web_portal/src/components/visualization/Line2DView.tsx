@@ -180,10 +180,18 @@ export const Line2DView: React.FC = () => {
 
       // Camera FOV cone rays
       if (overlays.cameraFovCone) {
+        const wideAxis = params.cameraWideAxis ?? 'Y';
+        const dualCamOffsetX =
+          wideAxis === 'Y' && params.numDrones !== 4
+            ? (params.cameraOffsetX ?? 0.30)
+            : 0;
         const floorFp = computeVisibleFootprintAtHeight(
           params.ceilingHeight,
           0,
-          params.cameraHfovDeg
+          params.cameraHfovDeg,
+          params.cameraAspectRatio ?? 4 / 3,
+          wideAxis,
+          dualCamOffsetX
         );
         const halfSpan =
           linePlane === 'XZ' ? floorFp.halfWidthX : floorFp.halfWidthY;

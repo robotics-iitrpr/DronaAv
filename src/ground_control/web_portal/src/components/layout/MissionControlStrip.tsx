@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownToLine,
   ArrowUpFromLine,
   CheckCircle2,
+  ChevronDown,
   Compass,
   Flame,
   Gauge,
@@ -28,6 +29,18 @@ import { fmtNum } from '../../utils/format';
 import type { CommandActionKey } from '../../types/swarm';
 
 const SPEED_PRESETS = [0.5, 0.75, 1.0, 1.25] as const;
+
+const ALLOWED_SPEED_FSM_STATES = new Set([
+  'READY_TO_START',
+  'TAKEOFF',
+  'ALIGN_CIRCLE',
+  'ALIGN_LINE',
+  'CIRCULAR_WAVE',
+  'LINE_WAVE',
+  'FAULT_FLY_GRACE',
+  'FAULT_HOVER_WAIT',
+  'DEGRADED_HOVER',
+]);
 
 const AIRBORNE_FSM_STATES = new Set([
   'TAKEOFF',
@@ -68,6 +81,7 @@ export const MissionControlStrip: React.FC = () => {
   );
   const requestSessionRestart = useSwarmStore((s) => s.requestSessionRestart);
   const transitionActive = useSwarmStore((s) => s.transitionState.active);
+  const tourActive = useSwarmStore((s) => s.tour.active);
   const injectMockDriftSpike = useSwarmStore((s) => s.injectMockDriftSpike);
   const injectMockFreezeDrone = useSwarmStore((s) => s.injectMockFreezeDrone);
   const injectMockDropOdom = useSwarmStore((s) => s.injectMockDropOdom);
@@ -77,6 +91,8 @@ export const MissionControlStrip: React.FC = () => {
 
   const [armConfirmPending, setArmConfirmPending] = useState(false);
   const [clearConfirmPending, setClearConfirmPending] = useState(false);
+  const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
+  const speedMenuRef = useRef<HTMLDivElement | null>(null);
 
   const anyArmed = drones.some((d) => d.armed);
   const rawFsm = swarmState?.fsm_state ?? null;
@@ -130,18 +146,46 @@ export const MissionControlStrip: React.FC = () => {
 
   const curScale = swarmState?.formation?.speed_scale_current ?? null;
   const tgtScale = swarmState?.formation?.speed_scale_target ?? (curScale ?? 1.0);
+  const liveUnreceived = sourceMode === 'live' && swarmState === null;
   const speedRamping =
     curScale !== null && Math.abs(curScale - tgtScale) > 0.02;
-  const speedDisabled =
-    transitionActive ||
-    rawFsm === 'GLOBAL_FAILSAFE' ||
-    rawFsm === 'COMPLETED';
+  const speedAllowedByFsm =
+    sourceMode === 'mock'
+      ? rawFsm !== 'GLOBAL_FAILSAFE' && rawFsm !== 'COMPLETED'
+      : Boolean(wsConnected && rawFsm !== null && ALLOWED_SPEED_FSM_STATES.has(rawFsm));
+  const speedDisabled = transitionActive || !speedAllowedByFsm;
   const effTw =
     swarmState?.formation?.effective_t_wave ??
     (curScale !== null ? formationParams.tWave / Math.max(0.25, curScale) : null);
   const effTr =
     swarmState?.formation?.effective_t_rot ??
     (curScale !== null ? formationParams.tRot / Math.max(0.25, curScale) : null);
+
+  useEffect(() => {
+    if ((speedDisabled || transitionActive || tourActive) && speedMenuOpen) {
+      setSpeedMenuOpen(false);
+    }
+  }, [speedDisabled, transitionActive, tourActive, speedMenuOpen]);
+
+  useEffect(() => {
+    if (!speedMenuOpen) return;
+    const handlePointerDown = (ev: PointerEvent) => {
+      if (speedMenuRef.current && !speedMenuRef.current.contains(ev.target as Node)) {
+        setSpeedMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setSpeedMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [speedMenuOpen]);
 
   const missionButtons: {
     key: CommandActionKey;
@@ -226,41 +270,104 @@ export const MissionControlStrip: React.FC = () => {
             </button>
           )}
 
-          {/* Mid-Wave Smooth Speed Scaling */}
+          {/* Compact Wave Speed Toggle & Popover Menu */}
           <div
+            ref={speedMenuRef}
             data-tour="wave-speed-control"
-            className="flex items-center gap-1.5 rounded-lg border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-1"
-            title="Smooth 0.60s speed scaling (0.25x-1.50x) with zero phase jump"
+            className="relative"
           >
-            <Gauge className="h-3.5 w-3.5 text-[#0284C7]" />
-            <span className="text-[11px] font-bold text-[#475569]">Speed</span>
-            <div className="inline-flex items-center gap-0.5">
-              {SPEED_PRESETS.map((preset) => {
-                const isActiveTarget = Math.abs(tgtScale - preset) < 0.02;
-                return (
-                  <button
-                    key={preset}
-                    type="button"
-                    disabled={speedDisabled}
-                    onClick={() => void setWaveSpeed(preset)}
-                    className={`rounded px-1.5 py-0.5 font-mono tabular-nums text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                      isActiveTarget
-                        ? `bg-[#0284C7] text-white shadow-2xs ${
-                            speedRamping ? 'ring-2 ring-sky-300 animate-pulse' : ''
-                          }`
-                        : 'bg-white text-[#0F172A] border border-[#D6E6F7] hover:bg-[#EBF4FF]'
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={speedMenuOpen}
+              disabled={speedDisabled}
+              onClick={() => setSpeedMenuOpen((open) => !open)}
+              title="Smooth 0.60s speed scaling (0.25x-1.50x) with zero phase jump"
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg border bg-[#F8FBFF] px-2 py-1.5 font-mono tabular-nums text-[11px] font-bold text-[#0F172A] transition hover:bg-[#EBF4FF] disabled:cursor-not-allowed disabled:opacity-55 ${
+                speedRamping
+                  ? 'border-[#0284C7] ring-2 ring-sky-200'
+                  : speedMenuOpen
+                    ? 'border-[#0284C7] bg-[#EBF4FF]'
+                    : 'border-[#D6E6F7]'
+              }`}
+            >
+              <Gauge
+                className={`h-3.5 w-3.5 shrink-0 text-[#0284C7] ${
+                  speedRamping ? 'animate-pulse' : ''
+                }`}
+              />
+              <span>
+                Speed · {liveUnreceived ? 'NA' : fmtNum(curScale, 2, 'x')}
+              </span>
+              <ChevronDown
+                className={`h-3 w-3 shrink-0 text-[#475569] transition-transform ${
+                  speedMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {speedMenuOpen && !speedDisabled && (
+              <div
+                role="menu"
+                aria-label="Wave Speed Scale Menu"
+                className="absolute left-0 top-full z-20 mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-[#D6E6F7] bg-white p-2.5 shadow-xl"
+              >
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold text-[#0F172A]">
+                    Wave Speed Scale
+                  </span>
+                  <span
+                    className={`rounded-full border px-1.5 py-0.5 font-mono tabular-nums text-[10px] font-bold ${
+                      liveUnreceived
+                        ? 'border-slate-200 bg-slate-50 text-slate-500'
+                        : speedRamping
+                          ? 'border-sky-200 bg-sky-50 text-[#0284C7]'
+                          : 'border-emerald-200 bg-emerald-50 text-[#059669]'
                     }`}
                   >
-                    {preset}x
-                  </button>
-                );
-              })}
-            </div>
-            <span className="font-mono tabular-nums text-[10px] font-semibold text-[#475569]">
-              {sourceMode === 'live' && swarmState === null
-                ? 'NA'
-                : `${fmtNum(curScale, 2, 'x')} (Tw ${fmtNum(effTw, 1, 's')} · Tr ${fmtNum(effTr, 1, 's')})`}
-            </span>
+                    {liveUnreceived
+                      ? 'NA'
+                      : speedRamping
+                        ? `Ramping → ${tgtScale.toFixed(2)}x`
+                        : `Active ${fmtNum(curScale, 2, 'x')}`}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1">
+                  {SPEED_PRESETS.map((preset) => {
+                    const isActiveTarget = Math.abs(tgtScale - preset) < 0.02;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isActiveTarget}
+                        onClick={() => {
+                          void setWaveSpeed(preset);
+                          setSpeedMenuOpen(false);
+                        }}
+                        className={`rounded-lg border px-1.5 py-1.5 font-mono tabular-nums text-[11px] font-extrabold transition ${
+                          isActiveTarget
+                            ? 'border-[#0284C7] bg-[#0284C7] text-white shadow-2xs'
+                            : 'border-[#D6E6F7] bg-[#F8FBFF] text-[#0F172A] hover:bg-[#EBF4FF]'
+                        }`}
+                      >
+                        {preset}x
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-2 flex items-center justify-between border-t border-[#E6F0FA] pt-1.5 font-mono tabular-nums text-[10px] text-[#475569]">
+                  <span className="font-bold text-[#0F172A]">
+                    {liveUnreceived
+                      ? 'Tw NA · Tr NA'
+                      : `Tw ${fmtNum(effTw, 1, 's')} · Tr ${fmtNum(effTr, 1, 's')}`}
+                  </span>
+                  <span>0.60s zero-phase quintic ramp</span>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="h-5 w-px bg-[#D6E6F7]" />

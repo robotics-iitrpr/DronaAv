@@ -121,10 +121,18 @@ export const Circle2DView: React.FC = () => {
                 params.ceilingHeight
               )
             : params.zBase;
+        const wideAxis = params.cameraWideAxis ?? 'Y';
+        const dualCamOffsetX =
+          wideAxis === 'Y' && params.numDrones !== 4
+            ? (params.cameraOffsetX ?? 0.30)
+            : 0;
         const meanFp = computeVisibleFootprintAtHeight(
           params.ceilingHeight,
           meanZ,
-          params.cameraHfovDeg
+          params.cameraHfovDeg,
+          params.cameraAspectRatio ?? 4 / 3,
+          wideAxis,
+          dualCamOffsetX
         );
         ctx.save();
         ctx.strokeStyle = '#0284C7';

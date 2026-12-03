@@ -357,6 +357,7 @@ const initialParams: FormationParams = {
   numDrones: initialConfig.drones.length,
   cameraHfovDeg: initialCamDef.hfovDeg,
   cameraAspectRatio: initialCamDef.aspectRatio,
+  cameraWideAxis: initialCamDef.wideAxis,
 };
 
 telemetryBuffer.resetAllForCleanSession(initialConfig.drones);
@@ -908,6 +909,34 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           if (typeof snap.hover_frozen === 'boolean') {
             set({ hoverFrozen: snap.hover_frozen });
           }
+          if (snap.formation) {
+            const curForm = get().formationParams;
+            const formPatch: Partial<FormationParams> = {};
+            if (typeof snap.formation.line_axis_deg === 'number') {
+              const rad = (snap.formation.line_axis_deg * Math.PI) / 180;
+              const liveAxis: 'X' | 'Y' =
+                Math.abs(Math.sin(rad)) >= Math.abs(Math.cos(rad)) ? 'Y' : 'X';
+              if (liveAxis !== curForm.lineAxis) {
+                formPatch.lineAxis = liveAxis;
+              }
+            }
+            if (
+              typeof snap.formation.line_spacing_m === 'number' &&
+              Number.isFinite(snap.formation.line_spacing_m) &&
+              snap.formation.line_spacing_m > 0.1 &&
+              Math.abs(snap.formation.line_spacing_m - curForm.lineSpacing) > 1e-4
+            ) {
+              formPatch.lineSpacing = snap.formation.line_spacing_m;
+            }
+            if (Object.keys(formPatch).length > 0) {
+              set((s) => ({
+                formationParams: { ...s.formationParams, ...formPatch },
+                ...(formPatch.lineAxis !== undefined
+                  ? { linePlane: formPatch.lineAxis === 'X' ? 'XZ' : 'YZ' }
+                  : {}),
+              }));
+            }
+          }
           if (snap.estop_active === true) {
             telemetryBuffer.setAllArmed(false, performance.now());
             set({ hoverFrozen: false });
@@ -1015,6 +1044,21 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
               `/swarm/command ACK (${snap.last_cmd_ack.action})`,
               snap.last_cmd_ack.message
             );
+            if (
+              snap.last_cmd_ack.action === 'SET_SPEED' &&
+              snap.last_cmd_ack.ok === false
+            ) {
+              set({
+                commandBanner: {
+                  id: `bnr_${Date.now()}`,
+                  isEStop: false,
+                  ok: false,
+                  title: 'Wave Speed Change Rejected',
+                  detail: snap.last_cmd_ack.message,
+                  timestampMs: Date.now(),
+                },
+              });
+            }
           }
         }
       );
@@ -1489,6 +1533,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           ? {
               cameraHfovDeg: camDef.hfovDeg,
               cameraAspectRatio: camDef.aspectRatio,
+              cameraWideAxis: camDef.wideAxis,
             }
           : {}),
       };
@@ -1911,7 +1956,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       const cmdPayload = {
         cmd_id: `gcs_spd_${Date.now()}`,
         action: 'SET_SPEED',
-        scale: clamped,
+        speed_scale: clamped,
       };
       if (cur.sourceMode === 'mock') {
         runtimeMockSim?.dispatchSwarmCommand(cmdPayload);
@@ -1924,6 +1969,18 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         { data: JSON.stringify(cmdPayload) },
         900
       );
+      if (!res.ok) {
+        set({
+          commandBanner: {
+            id: `bnr_${Date.now()}`,
+            isEStop: false,
+            ok: false,
+            title: `SET_SPEED (${clamped.toFixed(2)}x) Failed`,
+            detail: res.message,
+            timestampMs: Date.now(),
+          },
+        });
+      }
       pushLog(
         'COMMANDS',
         res.ok ? 'info' : 'error',

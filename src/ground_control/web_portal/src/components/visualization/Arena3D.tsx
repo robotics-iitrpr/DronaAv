@@ -270,15 +270,27 @@ const OverheadCameraFovFrustum: React.FC<{
   });
 
   const apexY = params.ceilingHeight;
+  const aspectRatio = params.cameraAspectRatio ?? 4 / 3;
+  const wideAxis = params.cameraWideAxis ?? 'Y';
+  const dualCamOffsetX =
+    wideAxis === 'Y' && params.numDrones !== 4
+      ? (params.cameraOffsetX ?? 0.30)
+      : 0;
   const floorFp = computeVisibleFootprintAtHeight(
     params.ceilingHeight,
     0,
-    params.cameraHfovDeg
+    params.cameraHfovDeg,
+    aspectRatio,
+    wideAxis,
+    dualCamOffsetX
   );
   const meanFp = computeVisibleFootprintAtHeight(
     params.ceilingHeight,
     planeZ,
-    params.cameraHfovDeg
+    params.cameraHfovDeg,
+    aspectRatio,
+    wideAxis,
+    dualCamOffsetX
   );
 
   const apex: [number, number, number] = [0, apexY, 0];

@@ -127,9 +127,9 @@ function evalSafeLandZVzSim(
 function computeLineSpacingSim(requestedSpacing: number, dSafe: number): number {
   const minFloor = Math.max(0.46, 1.15 * Math.max(0.05, dSafe));
   if (requestedSpacing <= 0) {
-    return Math.max(0.7, minFloor);
+    return Math.max(0.56, minFloor);
   }
-  return Math.max(requestedSpacing, 1.15 * Math.max(0.05, dSafe));
+  return Math.max(requestedSpacing, minFloor);
 }
 
 function computeTargetLineLengthSim(nActive: number, spacing: number): number {

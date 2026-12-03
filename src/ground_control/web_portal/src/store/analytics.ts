@@ -46,19 +46,23 @@ export function computeVisibleFootprintAtHeight(
   ceilingHeight: number,
   zHeight: number,
   hfovDeg: number,
-  aspectRatio = 4 / 3
+  aspectRatio = 4 / 3,
+  cameraWideAxis: 'X' | 'Y' = 'Y',
+  dualCameraOffsetX = 0
 ): { halfWidthX: number; halfWidthY: number; vfovDeg: number } {
   const clearance = Math.max(0.05, ceilingHeight - zHeight);
   const halfRad = (hfovDeg * 0.5 * Math.PI) / 180;
   const tanH = Math.tan(halfRad);
   const effAspect = Math.max(0.5, aspectRatio);
   const tanV = tanH / effAspect;
+  const dualX = Math.abs(dualCameraOffsetX);
   const halfHorizontal = clearance * tanH;
   const halfVertical = clearance * tanV;
   const vfovDeg = (2 * Math.atan(tanV) * 180) / Math.PI;
   return {
-    halfWidthX: halfHorizontal,
-    halfWidthY: halfVertical,
+    halfWidthX:
+      (cameraWideAxis === 'X' ? halfHorizontal : halfVertical) + dualX,
+    halfWidthY: cameraWideAxis === 'X' ? halfVertical : halfHorizontal,
     vfovDeg,
   };
 }
@@ -295,20 +299,30 @@ export function evaluateSwarmTelemetry(
           breachReason = `${raw.namespace} outside geofence`;
         }
       }
+      const wideAxis = params.cameraWideAxis ?? 'Y';
+      const dualCamOffsetX =
+        wideAxis === 'Y' && params.numDrones !== 4
+          ? (params.cameraOffsetX ?? 0.30)
+          : 0;
       const fovFootprint = computeVisibleFootprintAtHeight(
         params.ceilingHeight,
         raw.position.z,
         params.cameraHfovDeg,
-        params.cameraAspectRatio ?? 4 / 3
+        params.cameraAspectRatio ?? 4 / 3,
+        wideAxis,
+        dualCamOffsetX
       );
+      const tagEdgeMarginM = 0.05;
+      const safeHalfX = Math.max(0.1, fovFootprint.halfWidthX - tagEdgeMarginM);
+      const safeHalfY = Math.max(0.1, fovFootprint.halfWidthY - tagEdgeMarginM);
       if (
-        Math.abs(raw.position.x) > fovFootprint.halfWidthX ||
-        Math.abs(raw.position.y) > fovFootprint.halfWidthY ||
+        Math.abs(raw.position.x) > safeHalfX ||
+        Math.abs(raw.position.y) > safeHalfY ||
         raw.position.z >= params.ceilingHeight - 0.15
       ) {
         fovBreached = true;
         if (!breachReason) {
-          breachReason = `${raw.namespace} near/outside camera FOV`;
+          breachReason = `${raw.namespace} OUT OF FOV`;
         }
       }
     }
@@ -920,15 +934,19 @@ export function runPreFlightValidation(
   // 2. 10 ft Overhead Camera 2D Rectangular FOV Coverage at Crest (HFOV + VFOV)
   const crestZ = params.zBase + params.amplitude;
   const aspectRatio = params.cameraAspectRatio ?? 4 / 3;
+  const wideAxis = params.cameraWideAxis ?? 'Y';
+  const dualBonusX =
+    wideAxis === 'Y' && n >= 5 ? (params.cameraOffsetX ?? 0.30) : 0;
   const crestFootprint = computeVisibleFootprintAtHeight(
     params.ceilingHeight,
     crestZ,
     params.cameraHfovDeg,
-    aspectRatio
+    aspectRatio,
+    wideAxis,
+    dualBonusX
   );
-  const dualBonusX = n >= 5 ? 0.30 : 0;
-  const usableHalfX = Math.max(0, crestFootprint.halfWidthX + dualBonusX - 0.10);
-  const usableHalfY = Math.max(0, crestFootprint.halfWidthY - 0.10);
+  const usableHalfX = Math.max(0, crestFootprint.halfWidthX - 0.08);
+  const usableHalfY = Math.max(0, crestFootprint.halfWidthY - 0.08);
   const reqFovHalfX =
     mode === 'line_wave'
       ? params.lineAxis === 'X'
@@ -959,9 +977,25 @@ export function runPreFlightValidation(
     limitText: `X<=${usableHalfX.toFixed(2)}m, Y<=${usableHalfY.toFixed(2)}m (VFOV ${crestFootprint.vfovDeg.toFixed(1)}°)`,
     detail:
       fovStatus === 'FAIL'
-        ? `Crest footprint clips ${marginY < marginX ? 'vertical VFOV' : 'horizontal HFOV'} (AR ${aspectRatio.toFixed(2)} at z=${crestZ.toFixed(2)} m).`
+        ? `Crest footprint clips ${
+            wideAxis === 'Y'
+              ? marginY < marginX
+                ? 'horizontal HFOV'
+                : 'vertical VFOV'
+              : marginY < marginX
+                ? 'vertical VFOV'
+                : 'horizontal HFOV'
+          } (AR ${aspectRatio.toFixed(2)} at z=${crestZ.toFixed(2)} m).`
         : fovStatus === 'WARN'
-          ? `Crest footprint within 10 cm of ${marginY < marginX ? 'VFOV' : 'HFOV'} frustum edge.`
+          ? `Crest footprint within 10 cm of ${
+              wideAxis === 'Y'
+                ? marginY < marginX
+                  ? 'HFOV'
+                  : 'VFOV'
+                : marginY < marginX
+                  ? 'VFOV'
+                  : 'HFOV'
+            } frustum edge.`
           : `Fits 2D rectangular frustum (margins X +${marginX.toFixed(2)}m, Y +${marginY.toFixed(2)}m).`,
   });
 

@@ -107,7 +107,7 @@ export const VALIDATOR_THRESHOLDS = {
   swarmStateAgeCriticalMs: 500.0,
   tagSizeMismatchTolM: 0.004,
   floorFovInnerRatio: 0.80,
-  fovMarginM: 0.10,
+  fovMarginM: 0.08,
   dualCamMinDrones: 5,
   dualCamHalfOffsetM: 0.30,
   ceilingMarginM: 0.50,
@@ -124,6 +124,7 @@ export const VALIDATOR_THRESHOLDS = {
 export interface ProfileValidatorDefaults {
   hfovDeg: number;
   aspectRatio: number;
+  wideAxis: 'X' | 'Y';
   tagSizeM: number;
   batteryRequired: boolean;
   rcNeutralRequired: boolean;
@@ -137,6 +138,7 @@ export const PROFILE_CAMERA_DEFAULTS: Record<
   sim_circular_x3: {
     hfovDeg: 80,
     aspectRatio: 4 / 3,
+    wideAxis: 'Y',
     tagSizeM: 0.095319,
     batteryRequired: false,
     rcNeutralRequired: false,
@@ -145,6 +147,7 @@ export const PROFILE_CAMERA_DEFAULTS: Record<
   hardware_pluto: {
     hfovDeg: 80,
     aspectRatio: 16 / 9,
+    wideAxis: 'X',
     tagSizeM: 0.070,
     batteryRequired: true,
     rcNeutralRequired: true,
@@ -153,6 +156,7 @@ export const PROFILE_CAMERA_DEFAULTS: Record<
   sim_aruco_line: {
     hfovDeg: 80,
     aspectRatio: 4 / 3,
+    wideAxis: 'Y',
     tagSizeM: 0.070,
     batteryRequired: false,
     rcNeutralRequired: false,
@@ -161,6 +165,7 @@ export const PROFILE_CAMERA_DEFAULTS: Record<
   custom: {
     hfovDeg: 80,
     aspectRatio: 16 / 9,
+    wideAxis: 'X',
     tagSizeM: 0.070,
     batteryRequired: false,
     rcNeutralRequired: false,

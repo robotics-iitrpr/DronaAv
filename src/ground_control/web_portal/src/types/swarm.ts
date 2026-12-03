@@ -418,6 +418,8 @@ export interface FormationParams {
   ceilingHeight: number;
   cameraHfovDeg: number;
   cameraAspectRatio?: number;
+  cameraWideAxis?: 'X' | 'Y';
+  cameraOffsetX?: number;
   geofenceHalfX: number;
   geofenceHalfY: number;
   geofenceMaxZ: number;

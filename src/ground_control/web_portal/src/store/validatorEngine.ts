@@ -308,26 +308,37 @@ export function evaluateClientAlgoValidation(
   // 3. 2D Rectangular Camera Frustum (HFOV + VFOV at Wave Crest)
   const hfovDeg = Math.max(20, Math.min(150, params.cameraHfovDeg));
   const aspect = Math.max(0.5, params.cameraAspectRatio ?? 4 / 3);
+  const wideAxis = params.cameraWideAxis ?? 'Y';
   const clearance = Math.max(0, params.ceilingHeight - zMax);
   const tanH = Math.tan((hfovDeg * 0.5 * Math.PI) / 180);
   const tanV = tanH / aspect;
   const vfovDeg = (2 * Math.atan(tanV) * 180) / Math.PI;
   const dualBonusX =
-    nNom >= VALIDATOR_THRESHOLDS.dualCamMinDrones
-      ? VALIDATOR_THRESHOLDS.dualCamHalfOffsetM
+    wideAxis === 'Y' && nNom >= VALIDATOR_THRESHOLDS.dualCamMinDrones
+      ? (params.cameraOffsetX ?? VALIDATOR_THRESHOLDS.dualCamHalfOffsetM)
       : 0;
+  const rawHalfX =
+    (wideAxis === 'X' ? clearance * tanH : clearance * tanV) + dualBonusX;
+  const rawHalfY = wideAxis === 'X' ? clearance * tanV : clearance * tanH;
   const usableHalfX = Math.max(
     0,
-    clearance * tanH + dualBonusX - VALIDATOR_THRESHOLDS.fovMarginM
+    rawHalfX - VALIDATOR_THRESHOLDS.fovMarginM
   );
   const usableHalfY = Math.max(
     0,
-    clearance * tanV - VALIDATOR_THRESHOLDS.fovMarginM
+    rawHalfY - VALIDATOR_THRESHOLDS.fovMarginM
   );
   const marginX = usableHalfX - maxAbsX;
   const marginY = usableHalfY - maxAbsY;
   const worstFovMargin = Math.min(marginX, marginY);
-  const clippedAxis = marginY < marginX ? 'Y (VFOV)' : 'X (HFOV)';
+  const clippedAxis =
+    wideAxis === 'Y'
+      ? marginY < marginX
+        ? 'Y (HFOV)'
+        : 'X (VFOV)'
+      : marginY < marginX
+        ? 'Y (VFOV)'
+        : 'X (HFOV)';
 
   let fovCheck: ValidatorCheckItem;
   if (zMax >= params.ceilingHeight - 0.15 || worstFovMargin < 0) {
