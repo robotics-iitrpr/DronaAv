@@ -178,4 +178,46 @@ ros2 run pluto_trajectory_controller trajectory_monitor --ros-args \
 refresh rate, and when missing input is shown as a gap. Matplotlib and a
 desktop graphical session are required.
 
+For a top-down path view, run the trajectory path monitor. It opens one window
+per drone and overlays the measured odometry path with the expected path from
+the planner's trajectory setpoint:
+
+```bash
+ros2 run pluto_trajectory_controller trajectory_path_monitor --ros-args \
+  -p num_drones:=4 -p start_id:=0
+```
+
+`max_path_points` (default 20000) bounds the number of measured and expected
+points kept per drone. The view uses world-frame X and Y coordinates and works
+with hover, line-formation, and circular planners.
+
+To assess line formation, run the collinearity monitor. It opens one graph
+showing each drone's horizontal distance from the best-fit line through the
+swarm, along with the overall RMS distance. Using XY keeps intentional
+altitude-wave motion from affecting the line-formation score:
+
+```bash
+ros2 run pluto_trajectory_controller collinearity_monitor --ros-args \
+  -p num_drones:=4 -p start_id:=0
+```
+
+It subscribes to each drone's `/vision/odom` topic and uses the same
+`num_drones`, `start_id`, `history_sec`, `plot_rate_hz`, and
+`stale_timeout_sec` parameters as the trajectory monitor. Missing or stale
+odometry creates a gap in the graph.
+
+To assess circular formation, run the concyclicity monitor. It opens one graph
+showing each drone's absolute radial residual from the best-fit circle through
+the swarm and the overall RMS residual. At least four drones are required for
+a meaningful concyclicity check:
+
+```bash
+ros2 run pluto_trajectory_controller concyclicity_monitor --ros-args \
+  -p num_drones:=4 -p start_id:=0
+```
+
+It subscribes to each drone's `/vision/odom` topic and uses the same history,
+refresh-rate, and stale-data parameters as the other monitors. The fit is
+horizontal (XY), so altitude-wave motion does not affect the circularity score.
+
 The package is for PX4 SITL and is not a Pluto hardware RC/PWM driver.

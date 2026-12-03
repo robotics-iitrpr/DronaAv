@@ -11,3 +11,8 @@ log/
 install/
 trajectory_logs/
 px4_ws/src/pluto_trajectory_controller/test/
+!px4_ws/src/pluto_trajectory_controller/test/
+px4_ws/src/pluto_trajectory_controller/test/*
+!px4_ws/src/pluto_trajectory_controller/test/test_collinearity_monitor.py
+!px4_ws/src/pluto_trajectory_controller/test/test_concyclicity_monitor.py
+!px4_ws/src/pluto_trajectory_controller/test/test_trajectory_path_monitor.py
