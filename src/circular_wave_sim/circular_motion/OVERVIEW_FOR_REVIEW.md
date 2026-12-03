@@ -62,7 +62,7 @@ To guarantee deterministic testability and strict separation of concerns, pure m
                                         | (localization_source := sim | vision | pluto)
                                         v
         +---------------------------------------------------------------+
-        |              circular_structure_generator.py                  |
+        |     circular_structure_generator.py / unified_healing_swarm.py  |
         |  Imports:                                                     |
         |    * ring_geometry.py  (polar splines, CCW slots, wave FF)    |
         |    * fault_monitor.py  (50 Hz triggers, hysteresis, guards)   |
@@ -203,7 +203,7 @@ For $H_{\text{ceiling}} = 3.05\text{ m}$, $z_{\text{base}} = 1.30\text{ m}$, $A 
 Evaluated every $\Delta t = 0.02\text{ s}$ (`50 Hz`):
 1. **Out of Reach (`odom_timeout`):** $(t_{\text{now}} - t_{\text{last\_odom}}) > 0.25\text{ s}$.
 2. **Stuck / High Tracking Drift (`tracking_error`):** $\|\mathbf{p}_{\text{actual}} - \mathbf{p}_{\text{target}}\|_2 > 0.40\text{ m}$.
-3. **Confirmed Floor Drop (`grounded_floor`):** While formation is airborne ($z_{\text{base}} > 0.60\text{ m}$), requires $z < 0.25\text{ m}$ **AND** $|v_z| < 0.20\text{ m/s}$ continuously for `floor_persist_sec = 0.30 s` (`15` consecutive ticks), completely rejecting 1–2 frame monocular `solvePnP` Z-noise spikes.
+3. **Confirmed Floor Drop (`grounded_floor`):** While formation is airborne ($z_{\text{base}} > 0.60\text{ m}$), requires $z < 0.12\text{ m}$ (`floor_z_threshold` sim default) or $z < 0.15\text{ m}$ (hardware default) **AND** $|v_z| \le \text{floor\_vz\_threshold}$ (`0.08 m/s` sim / `0.10 m/s` hw; standalone `fault_monitor.py` default `0.20 m/s`) continuously for `floor_confirm_sec` (`0.25 s` sim / `0.30 s` hw), completely rejecting 1–2 frame monocular `solvePnP` Z-noise spikes.
 4. **Explicit Operator Kill / Disarm (`manual_disarm` / `disarmed`):** `KILL_DRONE` on `/swarm/command` or `armed == False`.
 
 ### 4.2 Recovery Hysteresis (`0.50 s` Anti-Flapping Gate)
@@ -281,7 +281,7 @@ WAITING_ODOM ──► TAKEOFF ──► ALIGN_CIRCLE ──► CIRCULAR_WAVE (N
 | `recovery_error_threshold` / `hysteresis_sec` | `0.25` / `0.50` | Recovery error bound (m) and continuous duration (s) |
 | `proximity_early_hold_dist` | `0.45` | Rear-end proximity cut threshold during `FAULT_FLY_GRACE` (m) |
 | `clearance_min_sec` / `max_sec` | `1.20` / `5.00` | Min/max hold duration in `KILL_AND_CLEAR` (s) |
-| `floor_z_threshold` / `vz` / `persist_sec` | `0.25` / `0.20` / `0.30` | Floor-drop height (m), speed bound (m/s), and persistence (s) |
+| `floor_z_threshold` / `vz` / `confirm_sec` | `0.12 / 0.08 / 0.25` (sim), `0.15 / 0.10 / 0.30` (hw); legacy standalone `0.25 / 0.20 / 0.30` | Floor-drop height (m), speed bound (m/s), and persistence (s) |
 | `level_z_duration` / `reconfig_xy_duration` | `1.80` / `2.80` | `LEVEL_Z` and `RECONFIG_XY` spline durations (s) |
 | `correlated_fault_window_sec` | `1.50` | Rolling multi-drone drop window for `GLOBAL_FAILSAFE` (s) |
 | `auto_land_on_single_drone` | `False` | Hold centroid in `DEGRADED_HOVER` when 1 drone survives |
@@ -378,3 +378,21 @@ Running `ros2 run circular_wave_sim preflight_circular_wave_validator` analytica
 | **Ring $N=2$** | `0.50 m` | `180.0°` | **`1.000 m`** | `0.409 m/s` | `0.356 m/s²` | `OK` | **PASS** |
 | **Polar Shrink $4 \to 3$** | `0.80 -> 0.65 m` | `90° -> 120°` | **`1.126 m`** | `0.274 m/s` | — | `OK` | **PASS** |
 | **Polar Shrink $3 \to 2$** | `0.65 -> 0.50 m` | `120° -> 180°` | **`1.000 m`** | `0.226 m/s` | — | `OK` | **PASS** |
+
+---
+
+## 9. Unified Planner Extension & Edge-Case Hardening Addendum (`HEAD`)
+
+While Sections 1–8 document the core self-healing geometric derivations and legacy `15`-state baseline in `circular_structure_generator.py`, the production `HEAD` planner (`unified_healing_swarm.py`, `50 Hz`) expands both **Task 1 (Collinear Line Wave)** and **Task 2 (Rotating Circular Wave)** into an **18-state FSM** with full-stack GCS edge-case hardening:
+
+### 9.1 Unified `18`-State FSM & Edge-Case Hardening Specifications
+- **Controlled Launch Gate (`READY_TO_START` & `START_SWARM`):** `circular_wave_live.launch.py` and `line_wave_live.launch.py` default `wait_for_start_cmd:=true`. Vehicles hold on launch pads (`z < 0.15 m`) in `READY_TO_START` until `/swarm/command` receives `START_SWARM`, ensuring deterministic GCS countdown/preflight coordination rather than immediate auto-takeoff.
+- **Mid-Wave Speed Scaling (`SET_SPEED`):** `/swarm/command` supports `{ "action": "SET_SPEED", "speed_multiplier": v }` clamped to $[0.25, 1.50]$. A smooth `0.60 s` temporal ramp scales phase progression while finite-difference velocity/acceleration feedforward tracks exact instantaneous angular/wave derivatives.
+- **Floor Threshold Calibration (`floor_z_threshold`):** Tightened from the legacy `0.25 m / 0.20 m/s / 0.30 s` baseline to **`0.12 m / 0.08 m/s / 0.25 s` (Gazebo simulation default)** and **`0.15 m / 0.10 m/s / 0.30 s` (hardware launch default)** against monocular `solvePnP` Z-noise spikes.
+- **3-Branch `KILL_AND_CLEAR` & `OBSTACLE_HOLD` Gate (Superseding Fixed `1.20–5.00 s` Blind Wait):** Evicted-drone recovery now branches deterministically:
+  - **Branch A (`Auto-Continue`):** Evicted drone cleanly descends/disarms out of active airspace; formation proceeds to `LEVEL_Z` $\to$ `RECONFIG_XY`.
+  - **Branch B (`GLOBAL_FAILSAFE`):** Correlated second-drone drop within `1.50 s` or post-kill instability triggers immediate `GLOBAL_FAILSAFE`.
+  - **Branch C (`OBSTACLE_HOLD`):** Floor persistence without verified clear holds surviving drones in `OBSTACLE_HOLD` until the GCS operator explicitly chooses `LAND_ALL` or completes the 2-step `CONFIRM_FLOOR_CLEAR` acknowledgment.
+- **Single-Drone Soft Land (`SINGLE_LAND_HOLD`):** Receiving `LAND_DRONE` pauses the active wave in `SINGLE_LAND_HOLD`, executes a monotonic velocity-limited descent (`<= 0.32 m/s`) for that individual drone, adds it to `confirmed_grounded_drones`, and triggers `LEVEL_Z` $\to$ `RECONFIG_XY` resync for remaining vehicles (`N -> N-1`).
+- **Mode-Matched Proximity Guard (`2D XY` vs. `3D`):** Circular Wave switches proximity monitoring to **`2D XY` planar distance** (`d_safe_xy = 0.40 m`, floor clamp `0.35 m`, 3-tick / `60 ms` debounce) excluding `confirmed_grounded_drones`, eliminating vertical Z-wave crossover false positives while Line Wave retains **`3D` Euclidean** monitoring.
+- **Expanded Verification Suite:** Verified via `19 / 19` unit tests in `test_self_healing_circular_swarm.py` and `2 / 2` multi-process DDS integration suites in `test_headless_ros2_e2e.py` (spawning `aruco_odometry_bridge`, `unified_healing_swarm`, and `x3_swarm_gazebo_controller.py` across Circular Scenarios 1–5 and Line Scenario 6).

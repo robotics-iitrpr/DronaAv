@@ -22,6 +22,7 @@
 10. [Flight Telemetry Recorder & Post-Flight Reporting](#10-flight-telemetry-recorder--post-flight-reporting)
 11. [Visual Design System & Ergonomics Specification](#11-visual-design-system--ergonomics-specification)
 12. [Deployment, Verification & Troubleshooting Runbook](#12-deployment-verification--troubleshooting-runbook)
+13. [Edge-Case Hardening, 6-Domain Pre-Flight Validator, Continuous Graphs & 13-Step Walkthrough](#13-edge-case-hardening-6-domain-pre-flight-validator-continuous-graphs--13-step-walkthrough)
 
 ---
 
@@ -66,8 +67,8 @@ To eliminate implicit behavior across simulation and physical arena setups, the 
 
 ### 2.2 Overhead Camera & Linux V4L2 Device Ownership
 1. **Single-Owner `/dev/video0` Lock:** On Linux, V4L2 allows only one process to capture raw frames from a USB camera (`/dev/video0`). We assume the ROS 2 vision localization node (`aruco_vision_localizer` / `aruco_odometry_bridge`) owns `/dev/video0` exclusively and publishes raw (`sensor_msgs/msg/Image`) and/or annotated debug (`sensor_msgs/msg/Image` or `CompressedImage`) topics into the ROS 2 graph. The GCS **never** opens `/dev/video0` directly; instead, `video_server.py` subscribes lazily to the selected ROS image topic.
-2. **Ceiling Geometry:** The overhead camera is assumed mounted facing vertically downward (nadir) near $(0, 0, H_{\text{ceiling}})$ with default ceiling height $H_{\text{ceiling}} = 3.05\text{ m}$ ($10\text{ ft}$) and default horizontal field-of-view $\text{HFOV} = 74^\circ$ (editable across $40^\circ\text{--}110^\circ$).
-3. **Sensor Aspect Footprint:** To guard against clipping along the shorter image dimension of standard `16:9` / `4:3` USB sensors, the effective cross-axis half-span is conservatively modeled as $0.82 \times W_{\text{vis}}/2$.
+2. **Ceiling Geometry:** The overhead camera is assumed mounted facing vertically downward (nadir) near $(0, 0, H_{\text{ceiling}})$ with default ceiling height $H_{\text{ceiling}} = 3.05\text{ m}$ ($10\text{ ft}$) and default horizontal field-of-view $\text{HFOV} = 80^\circ$ (editable across $40^\circ\text{--}110^\circ$; earlier prototypes used $74^\circ$).
+3. **Sensor Aspect Footprint:** Earlier planar checks approximated vertical span with $0.82 \times W_{\text{vis}}/2$; the current Pre-Flight & Camera Engine computes the exact native sensor aspect ratio $\alpha = W/H$ per profile (`4:3 = 1.3333` in Gazebo `1280×960`, `16:9 = 1.7778` on physical `1280×720` USB cameras) so $Y_{\text{half}} = \frac{h_{\text{clear}}\tan(\text{HFOV}/2)}{\alpha}$.
 
 ### 2.3 Nano-Drone Physical & Power Envelope (Pluto 1.2 / MagisV2)
 1. **Mass & Attitude Limits:** Vehicle mass $m \approx 0.058\text{ kg}$, operating in MagisV2 `ANGLE` stabilization mode (`1000..2000 us` PWM, max inclination $\pm 20^\circ$).
@@ -104,7 +105,7 @@ Inspection of the workspace branches revealed three distinct ROS 2 naming conven
    +-----------------------------------+  +----------------------------------+
    | LANE 1: websocket_server.py       |  | LANE 2: video_server.py          |
    | ws://127.0.0.1:8765               |  | http://127.0.0.1:8080            |
-   | - Bounded 256-msg/tick ROS drain  |  | - ThreadingHTTPServer            |
+   | - Bounded 512-cb/tick ROS drain   |  | - ThreadingHTTPServer            |
    | - Skips Image/CompressedImage     |  | - Single-slot overwrite buffer   |
    | - Tags is_image: true in directory|  | - Lazy subscribe (0% idle CPU)   |
    | - Allowlisted publish & services  |  | - Zero-reencode JPEG passthrough |
@@ -147,7 +148,7 @@ A single `960x540` RGB camera frame is $\sim 1.55\text{ MB}$ raw (`>2 MB` if ser
   - `publish_allowlist` (`string`, default `""`): Comma-separated topic names or `topic_name:pkg/msg/Type` pairs (e.g., `/swarm/emergency_stop:std_msgs/msg/Empty`). Supports `*` only if explicitly enabled.
   - `service_allowlist` (`string`, default `""`): Comma-separated service names or `service_name:pkg/srv/Type` pairs (e.g., `/d1_arm:std_srvs/srv/SetBool`).
 - **High-Throughput Spin Architecture:**
-  - Replaces legacy `spin_once + sleep(0.01)` (`100 msg/s` cap) with a bounded callback-drain loop (`MAX_DRAIN_PER_TICK = 256`, `IDLE_SPIN_SLEEP_SEC = 0.002`), yielding when idle and immediately continuing via `asyncio.sleep(0)` under burst load (theoretical ceiling $>100{,}000\text{ callbacks/s}$).
+  - Replaces legacy `spin_once + sleep(0.01)` (`100 msg/s` cap) with a bounded callback-drain loop (`MAX_DRAIN_PER_TICK = 512` — expanded from initial `256`, `IDLE_SPIN_SLEEP_SEC = 0.002`), yielding when idle and immediately continuing via `asyncio.sleep(0)` under burst load (theoretical ceiling $>100{,}000\text{ callbacks/s}$).
   - Outbound `asyncio.Queue(maxsize=2048)` drops the **oldest** queued telemetry frame if a slow client ever falls behind, guaranteeing fresh real-time state.
   - Skips ROS subscriptions when `self._ws_clients` is empty in `_on_ros_message` (zero JSON serialization cost when no browser tab is open).
 - **Topic Filtering Rules:**
@@ -233,28 +234,36 @@ To integrate the fault-tolerant Circular Wave simulation stack cleanly onto `fea
 ```text
 web_portal/src/
 ├── types/
-│   └── swarm.ts                # Strict TypeScript wire & domain interfaces (zero `any`)
+│   ├── swarm.ts                # Strict TypeScript wire & domain interfaces (zero `any`)
+│   ├── validator.ts            # 6-domain Pre-Flight Validator & Motor Bench schemas
+│   └── tour.ts                 # Multi-track OnboardingTour configuration & spotlight rects
 ├── config/                     # LAYER 1: Single Source of Truth
 │   ├── constants.ts            # Studio palette, 10-drone colors, safety & Pluto limits
 │   ├── profiles.ts             # Built-in presets (Gazebo X3, ArUco, Pluto HW, Custom)
-│   └── topicConfig.ts          # Template resolver, dot-path extractor, localStorage I/O
+│   ├── topicConfig.ts          # Template resolver, dot-path extractor, localStorage I/O
+│   ├── validatorConfig.ts      # Check importance, POSSIBLE_CAUSE_CATALOG, Primus V5 M5-M8
+│   └── tourConfig.ts           # 13-step cockpit tour storyboard + validator/config tracks
+├── utils/
+│   └── format.ts               # fmtNum(): strict 'NA' for null/NaN vs genuine '0.00'
 ├── services/                   # LAYER 2: I/O, Simulation & Persistence
 │   ├── wsClient.ts             # Socket-identity guarded WS client, initial-sync barrier & ACK map
 │   ├── topicAdapter.ts         # Maps raw ROS JSON -> telemetryBuffer via fieldPaths
-│   ├── mockSimulator.ts        # 30 Hz closed-loop Line & Circular simulator + clean restart reset
-│   └── flightRecorder.ts       # 10 Hz flight logger, CSV builder & JSON event exporter
+│   ├── mockSimulator.ts        # 30 Hz Line/Circular sim + Branch B/C, Solo Land, Speed scaling
+│   └── flightRecorder.ts       # 10 Hz flight logger (44-col CSV, 19-col window CSV, JSON events)
 ├── store/                      # LAYER 3: Decoupled High/Low-Rate State, Transition FSM & Math
-│   ├── telemetryBuffer.ts      # NaN-guarded 30-50 Hz poses, 140-pt trails, 360-pt Z(t) & mean-Z helper
-│   ├── analytics.ts            # Drift, pairwise d_ij, PCA mode-availability gate & pre-flight dry-run
-│   └── swarmStore.ts           # 10 Hz Zustand store, Armed-Drone Guard & Stop->Flush->Restart controller
+│   ├── telemetryBuffer.ts      # Nullable-guarded 30-50 Hz poses, 140-pt trails, 360-pt Z(t) & 300-pt 30s rings
+│   ├── analytics.ts            # Drift, mode-aware 2D XY / 3D pairwise d_ij, PCA gate & dry-run
+│   ├── validatorEngine.ts      # TopBar 3-color gate, client 2D/FOV algo validation & enrichment
+│   └── swarmStore.ts           # 10 Hz Zustand store, Start Swarm 3.5s watchdog & Atomic Transition
 └── components/                 # LAYER 4: Pure Presentation (ZERO hardcoded ROS topics)
     ├── layout/                 # AppShell, TopCommandBar, MissionControlStrip, TransitionOverlay
     ├── visualization/          # VizStage, Arena3D (R3F), Line2DView, Circle2DView
-    ├── camera/                 # CameraPanel (Live MJPEG + Mock Overhead ArUco Canvas)
-    ├── safety/                 # SwarmHealthPanel, EventConsole, ArmedDroneGuardModal
-    ├── fleet/                  # DroneFleetSection (Adaptive Cards <=4 / Table 5..10)
-    ├── preflight/              # PreFlightValidatorModal
-    └── drawers/                # ConfigMapperDrawer, AllTopicsInspectorDrawer, PostFlightSummaryModal
+    ├── camera/                 # CameraPanel (Fit / 1:1 Native + 80% FOV + Mock ArUco Canvas)
+    ├── safety/                 # SwarmHealthPanel (2D XY / 3D badge), EventConsole, ArmedDroneGuardModal
+    ├── fleet/                  # DroneFleetSection (Adaptive Cards <=4 / Table 5..10 + Land/Kill)
+    ├── preflight/              # PreFlightValidatorModal, ContinuousTelemetryGraphModal, PipelineHealthStrip, MotorTestWorkbench, TagVerificationCard, PreFlightOverrideModal
+    ├── drawers/                # ConfigMapperDrawer (7 sections), AllTopicsInspectorDrawer, PostFlightSummaryModal
+    └── tour/                   # OnboardingTour (evenodd frosted cutouts, 500ms scroll, Quick-Jump)
 ```
 
 ### Three-Tier Real-Time Rendering Pipeline
@@ -286,9 +295,9 @@ For drone index $i \in \{0, 1, \dots, N-1\}$ with angular wave rate $\omega_{\te
   Severity color thresholds: **Emerald** ($< 5.0\text{ cm}$), **Amber** ($5.0\text{--}15.0\text{ cm}$), **Coral Red** ($> 15.0\text{ cm}$).
 - **Fleet RMS Formation Error:**
   $$E_{\text{RMS}} = \sqrt{\frac{1}{N}\sum_{i=0}^{N-1} \|\mathbf{e}_i\|_2^2}$$
-- **Minimum Pairwise 3D Separation:**
-  $$d_{\min} = \min_{0 \le i < j < N} \|\mathbf{p}_i - \mathbf{p}_j\|_2$$
-  Any pair with $d_{ij} < d_{\text{safe}}$ (`0.40 m` default) triggers a pulsing Coral-Red 3D/2D warning beam and logs a `Proximity Violation` alert.
+- **Minimum Pairwise Separation ($d_{\min}$, Mode-Aware `2D XY` vs. `3D`):**
+  $$d_{\min}^{\text{line}} = \min_{0 \le i < j < N} \|\mathbf{p}_i - \mathbf{p}_j\|_2 \quad (\text{Line Wave: 3D}), \qquad d_{\min}^{\text{circle}} = \min_{0 \le i < j < N} \sqrt{(x_i - x_j)^2 + (y_i - y_j)^2} \quad (\text{Circular Wave: 2D XY})$$
+  `SwarmHealthPanel` renders a live **`2D XY`** (Circular) or **`3D`** (Line) pill beside `Min Separation`, excluding drones in `confirmed_grounded_drones`. Any pair with $d_{ij} < d_{\text{safe}}$ (`0.40 m` default) triggers a pulsing Coral-Red 3D/2D warning beam (`OBSTACLE_HOLD` adds vertical hazard cylinders in Circular mode) and logs a `Proximity Violation` alert.
 
 ### 6.3 Mode-Specific Formation Accuracy Metrics
 
@@ -465,13 +474,22 @@ All mode switches (`Task 1: Line Wave` $\leftrightarrow$ `Task 2: Circular Wave`
 Clicking **CSV** in the top bar starts recording synchronized fleet telemetry snapshots at `10 Hz` (`100 ms` intervals). Clicking **Stop** halts recording and opens the **Post-Flight Telemetry & Accuracy Report** modal displaying:
 - Total Flight Duration ($\text{s}$), Total Sample Rows, Overall Fleet RMS Drift ($\text{cm}$), Peak 3D Drift ($\text{cm}$), Minimum Pairwise Separation $d_{\min}$ ($\text{m}$), Localization Uptime ($\%$), and Fault Alerts Logged.
 
-### Exported CSV Schema (`20` Columns — Self-Healing Aware)
-Evicted drones are recorded with `drone_status = EVICTED` and `target_radius_m` reflecting the active ring target (`0.80 -> 0.65 -> 0.50 -> 0.00 m`), while post-flight RMS drift, peak error, minimum separation, and localization uptime exclude intentionally evicted vehicles so active fleet accuracy is never corrupted:
+### Exported CSV Schemas (`44` Columns Synchronized Flight CSV + `19` Columns Live Graph Window CSV)
+Evicted and landed drones are recorded cleanly (`drone_status = EVICTED | LANDED | OBSTACLE_HOLD`) while post-flight RMS drift, peak error, minimum separation, and localization uptime exclude inactive/ground-confirmed vehicles so active fleet accuracy is never corrupted (note: an earlier milestone used 20 columns; the current synchronized recorder emits **44 columns** with strict `'NA'` for unreceived `null` fields and `'0'` preserved for genuine `0` readings):
+
+```csv
+t_sec,mode,fsm_stage,fsm_sh_state,drone_id,drone_status,target_radius_m,target_line_length_m,slot_angle_deg,slot_line_offset_m,wave_phase_deg,x,y,z,tx,ty,tz,dx,dy,dz,err_3d,swarm_rms_drift_cm,vx,vy,vz,speed_mps,roll_deg,pitch_deg,yaw_deg,cmd_vx,cmd_vy,cmd_vz,rc_roll,rc_pitch,rc_throttle,rc_yaw,battery_v,battery_pct,loc_hz,odom_age_ms,min_sep_m,loc_ok,preflight_verdict,preflight_override
+```
+
+Example rows (historical 20-col excerpt format illustrated alongside `t_sec..loc_ok`):
 ```csv
 t_sec,mode,fsm_stage,drone_id,drone_status,target_radius_m,x,y,z,tx,ty,tz,dx,dy,dz,err_3d,yaw_deg,battery_v,min_sep_m,loc_ok
 4.200,circle_wave,RECONFIG_XY,X3_1,ACTIVE,0.650,0.6312,0.3644,1.2988,0.6350,0.3666,1.3000,-0.0038,-0.0022,-0.0012,0.0045,120.00,4.110,1.1260,1
-4.200,circle_wave,RECONFIG_XY,X3_2,EVICTED,0.650,0.0014,0.7992,0.0500,N/A,N/A,N/A,N/A,N/A,N/A,N/A,90.00,4.080,1.1260,0
+4.200,circle_wave,RECONFIG_XY,X3_2,EVICTED,0.650,0.0014,0.7992,0.0500,NA,NA,NA,NA,NA,NA,NA,90.00,4.080,1.1260,0
 ```
+
+Additionally, clicking **`Export Window CSV`** inside `ContinuousTelemetryGraphModal.tsx` exports the `30 s` rolling `10 Hz` ring buffer (`swarm_live_graphs_30s_*.csv`) across `19` columns:
+`t_sec,drone_id,active,x,y,z,tx,ty,tz,drift_cm,roll_deg,pitch_deg,yaw_deg,speed_mps,battery_v,loc_hz,rc_throttle,min_sep_m,swarm_rms_drift_cm`.
 Operators can also download the structured session **Event Log JSON** (`{ summary, events }`) capturing every `FAULT_DETECTED`, `EARLY_PROXIMITY_HOLD`, `DRONE_KILLED`, `STATE_CHANGE` (`LEVEL_Z`, `RECONFIG_XY`), and `WAVE_RESYNC` event with one click.
 
 ---
@@ -542,3 +560,28 @@ python3 -m http.server 4173 --bind 127.0.0.1 --directory src/ground_control/web_
 | Camera panel shows `MJPEG Stream Offline` in `LIVE WS` mode | `video_server` is not running on port `8080` | Run `ros2 run ground_control video_server` (or `ground_control.launch.py`) and check `http://127.0.0.1:8080/health`. |
 | Camera panel shows `Awaiting ROS Frames` banner | `video_server` is running, but no node is publishing to the selected image topic | Select an active camera topic in the Camera Panel dropdown (auto-populated from `/topics`). |
 | Drones show `LOC LOST` in `LIVE WS` mode | Odometry topic template does not match active ROS graph or rate dropped below `4 Hz` (`>250 ms` gap) | Open **Topics** drawer to inspect active odometry topic names, then select the matching preset in **Config**. |
+
+---
+
+## 13. Edge-Case Hardening, 6-Domain Pre-Flight Validator, Continuous Graphs & 13-Step Walkthrough
+
+### 13.1 Edge-Case Hardening Controls & Pure-Hardware `NA` Mode
+1. **Webpage-First `Start Swarm` Gate & `3.5 s` Watchdog (`MissionControlStrip.tsx`, `swarmStore.ts`):**
+   - With `wait_for_start_cmd:=true`, planner and controllers remain grounded/idle in `READY_TO_START` (`d_armed = false`) until the operator clicks **`Start Swarm`** (`START_SWARM`).
+   - `requestStartSwarm()` verifies live transport readiness AND the `GREEN` Pre-Flight gate (opening `PreFlightOverrideModal` if `YELLOW`/`RED`), then enforces a **`3500 ms` closed-loop confirmation watchdog** requiring `/swarm/state` `TAKEOFF` transition or affirmative ACK — surfacing exact Coral-Red banners for **`WS_DISCONNECTED`**, **`ALLOWLIST_LOCKED`**, **`PLANNER_OFFLINE`**, **`WAITING_ODOM`**, **`REJECTED_ACK`**, or **`TIMEOUT_3_5S`**.
+2. **Mid-Wave Live Speed Scaling (`0.25x`–`1.50x`):**
+   - Segmented speed pills (`0.5x | 0.75x | 1.0x | 1.25x`) dispatch `SET_SPEED` (`0.60 s` quintic ramp into trapezoidal phase integrators with live `effective_t_wave` & `effective_t_rot` readouts; note planner callback reads `speed_scale`/`t_wave`/`t_rot` while `mockSimulator.ts` accepts both `scale` and `speed_scale`).
+3. **3-Branch `KILL_AND_CLEAR` (`OBSTACLE_HOLD`) & Solo Soft-Land (`SINGLE_LAND_HOLD`):**
+   - `OBSTACLE_HOLD` surfaces a pulsing Coral banner with **`Land Surviving Drones`** and a 2-step **`Confirm Floor Clear (Visual)`** (`CONFIRM_FLOOR_CLEAR`) button, plus vertical Coral Red hazard cylinders in `Arena3D.tsx` and `Circle2DView.tsx`.
+   - Each drone card/row exposes a 2-step **`Land`** button dispatching `LAND_DRONE` into `SINGLE_LAND_HOLD`, freezing survivors while the descending drone shows live `z -> floor_z_threshold` progress (`0.12 m` sim / `0.15 m` hw).
+4. **Pure-Hardware Strict `NA` Formatting (`utils/format.ts` & `Arena3D.tsx`):**
+   - Live mode initializes unreceived metrics to `null` (`fmtNum` prints `'NA'` while genuine `0` prints `'0.00'`), suppresses `!hasOdom` phantom drone markers in `Arena3D` / `Circle2DView` / `Line2DView`, shows `Awaiting Drone Telemetry (NA)` overlays, and breaks lines cleanly on `null` samples in `ContinuousTelemetryGraphModal`.
+
+### 13.2 Pre-Flight Validator, Continuous Live Graphs & Native-Aspect Camera
+- **Top-Bar 3-Color Readiness Pill (`evaluateTopBarGateSummary`):** Synthesizes backend `preflight_validator` (`4 Hz`) + 4-layer ROS graph/QoS/Hz hops (`2 Hz`) + Primus V5 `M5–M8` (`MSP_SET_MOTOR=214`, `<= 1250/1300 us` disarmed-only) + `4` physical sign-offs into **GREEN** (`PRE-FLIGHT READY`), **YELLOW** (`PRE-FLIGHT CAUTION (k)`), or **RED** (`PRE-FLIGHT WARNING (k)` / `WARMUP %` / `VALIDATION REQUIRED` + `LATCHED`).
+- **5-Tab `30 s` Continuous Telemetry Live Graphs (`ContinuousTelemetryGraphModal.tsx`):** `300`-sample (`10 Hz`) DPR-aware canvas plots with pen-up `null` breaks across **1. IMU Attitude (R/P/Y)**, **2. Position & Alt (Z/X/Y)**, **3. Drift & Separation d_min**, **4. 1S LiPo & Vision Hz**, and **5. Speed & RC Throttle**.
+- **Native-Aspect Overhead Camera (`CameraPanel.tsx`):** Zero-distortion **`Fit / 1:1 Native`** toggle matching profile aspect (`4:3` vs `16:9`) or MJPEG natural dimensions, paired with toggleable **`80% Safe FOV`** floor placement guide.
+
+### 13.3 Strictly Opt-In 13-Step Walkthrough (`OnboardingTour.tsx`, `28` Unique `data-tour` Anchors / `29` JSX Sites)
+- Triggered strictly by operator click on **`? Tour`** in **`MOCK` mode** (`tour-toggle` hidden in `LIVE WS`; auto-exits on `LIVE WS`, `REMOTE E-STOP`, or `z-50` safety modals).
+- Cuts up to 3 `clip-path: path(evenodd, ...)` frosted-blur holes (`resolveNonOverlappingRects()` 2 px trimming), keeping **`REMOTE E-STOP`** and **`Stop Tour`** permanently unblurred and clickable even on Step 13 (`topics-btn` + `remote-estop`), uses `500 ms` `easeInOutCubic` click-scroll + background scroll lock (allowing internal modal/drawer scrolling), Pattern 1 (`bottom-bar` on Step 4) & Pattern 2 (`left-dock` on Step 12), Quick-Jump Gate, and `< 1280px` skip of `fsm-stepper` across all 13 synchronized steps (`source-mode`, `formation-mode`, `fsm-stepper`, `preflight-gate`, `mission-controls`, `fault-sim`, `viz-stage`, `camera-panel`, `health-events`, `fleet-section`, `graphs-csv`, `config-mapper`, `topics-estop`).

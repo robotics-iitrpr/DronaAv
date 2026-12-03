@@ -79,3 +79,13 @@ ros2 service list
 Expect node names `pluto_node_d1` through `pluto_node_d4` and `pluto_server_d1` through `pluto_server_d4`. Per-drone service and topic names should follow the table above.
 
 If a drone connection fails, verify that the computer and drone are on the same network, confirm the drone's current IP address, and check that TCP port `23` is reachable.
+
+---
+
+## Edge-Case Hardening & 4-Drone Safety Extensions (`HEAD`)
+
+On the latest integration baseline (`unified_healing_swarm` `18`-state FSM @ `50 Hz`), 4-drone operations additionally enforce:
+- **Webpage-First Launch (`READY_TO_START`):** Both `circular_wave_live.launch.py` and `line_wave_live.launch.py` default `wait_for_start_cmd:=true`, holding all `4` vehicles disarmed/idle on launch pads until `START_SWARM` is confirmed from the GCS (`3.5 s` UI watchdog).
+- **Mode-Matched Proximity Guards:** 4-drone Circular Wave enforces **`2D XY`** planar cylindrical separation (`d_safe_xy = 0.40 m`, clamp `0.35 m`, `3-tick / 60 ms` debounce, `+0.05 m` hysteresis) excluding `confirmed_grounded_drones`, while 4-drone Line Wave enforces **`3D` Euclidean** separation (`d_safe = 0.40 m`).
+- **Tuned Floor Persistence & Recovery Gates:** mode-auto `floor_z_threshold / floor_vz_threshold / floor_confirm_sec` is `0.12 m / 0.08 m/s / 0.25 s` (Gazebo sim) and `0.15 m / 0.10 m/s / 0.30 s` (hardware). Evictions branch through 3-branch `KILL_AND_CLEAR` (`Auto-Continue`, `GLOBAL_FAILSAFE`, or `OBSTACLE_HOLD` requiring `CONFIRM_FLOOR_CLEAR`), and solo landings pause survivors safely in `SINGLE_LAND_HOLD` (`< 2.5 cm` survivor hold drift verified in E2E).
+- **Live Speed Scaling:** `SET_SPEED` (`[0.25, 1.50]`, `0.60 s` quintic ramp) scales both orbital ($T_{\text{rot}} = 12.0\text{ s}$) and vertical ($T_{\text{wave}} = 6.0\text{ s}$) timing smoothly across $N = 4 \to 3 \to 2 \to 1$.

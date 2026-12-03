@@ -22,8 +22,8 @@ flowchart TD
     end
 
     subgraph L2["Layer 2: Unified Self-Healing Swarm Planner (50 Hz)"]
-        FSM["UnifiedHealingSwarmNode (15-State FSM)<br/>Task 1 Line Wave (3d->2d->1d)<br/>Task 2 Circular Wave (0.80->0.65->0.50 m)"]
-        MON["SwarmFaultMonitor<br/>3.0s Fly-Grace + 3.0s Hover-Wait<br/><0.45m Proximity Guard + 1.5s Infra Guard"]
+        FSM["UnifiedHealingSwarmNode (18-State FSM)<br/>Task 1 Line Wave (3d->2d->1d)<br/>Task 2 Circular Wave (0.80->0.65->0.50 m)<br/>READY_TO_START + OBSTACLE_HOLD + SINGLE_LAND_HOLD"]
+        MON["SwarmFaultMonitor<br/>3.0s Fly-Grace + 3.0s Hover-Wait<br/>2D XY (Circle) / 3D (Line) Guard + 1.5s Infra Guard"]
         ARUCO -->|"/<ns>/odometry, /dN_odom"| FSM
         FSM <--> MON
     end
@@ -181,21 +181,29 @@ guaranteeing $\dot{z}(t) \in [-0.32, 0.0]\text{ m/s}$ and strict monotonicity ($
 ```mermaid
 stateDiagram-v2
     [*] --> WAITING_ODOM
-    WAITING_ODOM --> TAKEOFF
+    WAITING_ODOM --> READY_TO_START : All N odoms fresh (wait_for_start_cmd=true)
+    WAITING_ODOM --> TAKEOFF : wait_for_start_cmd=false
+    READY_TO_START --> WAITING_ODOM : Odom lost
+    READY_TO_START --> TAKEOFF : START_SWARM / /swarm/takeoff
     TAKEOFF --> ALIGN_CIRCLE
     TAKEOFF --> ALIGN_LINE
     ALIGN_CIRCLE --> CIRCULAR_WAVE
     ALIGN_LINE --> LINE_WAVE
+    CIRCULAR_WAVE --> SINGLE_LAND_HOLD : LAND_DRONE(id)
+    LINE_WAVE --> SINGLE_LAND_HOLD : LAND_DRONE(id)
+    SINGLE_LAND_HOLD --> LEVEL_Z : Touchdown latch/floor confirm
     CIRCULAR_WAVE --> FAULT_FLY_GRACE : Odom >250ms or Err >0.40m
     LINE_WAVE --> FAULT_FLY_GRACE : Odom >250ms or Err >0.40m
     FAULT_FLY_GRACE --> CIRCULAR_WAVE : Recovered >=0.50s
     FAULT_FLY_GRACE --> LINE_WAVE : Recovered >=0.50s
-    FAULT_FLY_GRACE --> FAULT_HOVER_WAIT : 3.0s elapsed OR Pairwise <0.45m
+    FAULT_FLY_GRACE --> FAULT_HOVER_WAIT : 3.0s elapsed OR Proximity <0.45m
     FAULT_HOVER_WAIT --> KILL_AND_CLEAR : 3.0s elapsed
-    KILL_AND_CLEAR --> LEVEL_Z : Clear corridor [1.2s..5.0s]
-    LEVEL_Z --> RECONFIG_XY : 1.8s quintic Z-level
-    RECONFIG_XY --> CIRCULAR_WAVE : N>=2 Polar Shrink (2.8s)
-    RECONFIG_XY --> LINE_WAVE : N>=2 Line Shrink (2.8s)
+    KILL_AND_CLEAR --> LEVEL_Z : Branch A Floor / Branch B Tumble (1.50s)
+    KILL_AND_CLEAR --> OBSTACLE_HOLD : Branch C Timeout (>=2.00s)
+    OBSTACLE_HOLD --> LEVEL_Z : CONFIRM_FLOOR_CLEAR or late Branch A drop
+    LEVEL_Z --> RECONFIG_XY : 1.80s quintic/Hermite Z-level
+    RECONFIG_XY --> CIRCULAR_WAVE : N>=2 Polar Shrink (2.80s)
+    RECONFIG_XY --> LINE_WAVE : N>=2 Line Shrink (2.80s)
     RECONFIG_XY --> DEGRADED_HOVER : N==1 Solo Centroid
     CIRCULAR_WAVE --> LAND : /swarm/land
     LINE_WAVE --> LAND : /swarm/land
@@ -204,12 +212,12 @@ stateDiagram-v2
     LINE_WAVE --> GLOBAL_FAILSAFE : Correlated >=2 Drops (1.5s) or E-Stop
 ```
 
-- **Key Safety Guards (`fault_monitor.py`):**
+- **Key Safety Guards (`fault_monitor.py` & `unified_healing_swarm.py`):**
   - **`0.25 s` Odom Watchdog & `0.40 m` Drift Trigger** with **`0.50 s` Recovery Hysteresis** (`err < 0.25 m` continuously for `0.50 s` required to cancel a transient fault).
-  - **`< 0.45 m` Rear-End Proximity Guard:** Immediately short-circuits `FAULT_FLY_GRACE` into `FAULT_HOVER_WAIT` (quintic brake over `0.70 s`) if an orbiting neighbor approaches a stalled drone.
-  - **`0.30 s` ArUco Z-Spike Persistence Filter:** Prevents single-frame monocular Z glitches from prematurely ending `KILL_AND_CLEAR`.
+  - **`< 0.45 m` Rear-End Proximity Guard & Mode-Specific Active Separation:** Immediately short-circuits `FAULT_FLY_GRACE` into `FAULT_HOVER_WAIT` (quintic brake over `0.70 s`). During active wave & reconfiguration, **Circular Wave** enforces a **2D XY planar cylindrical guard** ($d_{xy} < 0.40\text{ m}$ `d_safe_xy`, hard clamp `>= 0.35 m`, `3`-tick / `60 ms` debounce, `+0.05 m` hysteresis, exempting `confirmed_grounded_drones`), while **Line Wave** preserves **3D Euclidean** separation (`d_safe = 0.40 m`).
+  - **Mode-Aware Floor Persistence Filter (`0.25 s` Sim / `0.30 s` HW):** Requires `z <= floor_z_threshold` (`0.12 m` Gazebo / `0.15 m` Pluto hardware — tightened from legacy `0.25 m`) and `|vz| <= floor_vz_threshold` (`0.08` sim / `0.10` hw) continuously to reject transient monocular `solvePnP` Z-glitches.
   - **`1.50 s` Correlated Multi-Drone Drop Guard:** Simultaneous loss of $\ge 2$ drones indicates camera/Wi-Fi infrastructure failure and triggers fleet-wide `GLOBAL_FAILSAFE` instead of sequential single-drone evictions.
-  - **Sim vs. Hardware Eviction Split:** Gazebo cuts `/<ns>/enable = False`; physical Pluto controllers immediately output neutral sticks + `1000 µs` throttle + `AUX4 = 1200` disarm (never commanding a powered `-1.5 m/s` dive).
+  - **Sim vs. Hardware Eviction Split:** Gazebo cuts `/<ns>/enable = False` (or `-1.5 m/s` fallback drop when unbridged); physical Pluto controllers immediately output neutral sticks + `1000 µs` throttle + `AUX4 = 1200` disarm (never commanding a powered `-1.5 m/s` dive).
 
 ---
 
@@ -238,19 +246,19 @@ stateDiagram-v2
 4. **Layer 4 — Continuous vs. Dormant Edge Split:** Enforces live rolling `Hz` and `age_ms` strictly on **Continuous Streaming Edges** (`Vision -> Traj`, `/swarm/state`, `/dN_fc_status`), while **Command / Pre-Launch Dormant Edges** (`/swarm/emergency_stop`, `/swarm/motor_test`, idle Gazebo twist) audit Layers 1–3 + allowlist `publishable: true` with zero false `0 Hz` alarms.
 
 ### 6.3 Advisory Override Governance & Audit Trail
-Validation never permanently locks out flight. If `ARM` or `TAKEOFF` is clicked while `swarm_verdict != FLIGHT_READY`, `PreFlightOverrideModal.tsx` presents all active warnings with measured values vs. limits and requires checking a mandatory risk acknowledgment box before enabling `Proceed Anyway`. Confirming dispatches the command, records `RECORD_OVERRIDE` on `/swarm/preflight_ack`, logs a timestamped `PREFLIGHT_OVERRIDE` entry to the Event Console, and tags recorded CSV flight rows with `preflight_override = 1`.
+Validation never permanently locks out flight. If `ARM`, `Takeoff`, or `Start Swarm` is clicked while `swarm_verdict != FLIGHT_READY` (Pre-Flight Pill $\neq$ `GREEN`), `PreFlightOverrideModal.tsx` presents all active warnings with measured values vs. limits (`Possible Cause` + smart routing back to tab 1/2/3 via `Return to Pre-Flight`) and requires checking a mandatory risk acknowledgment box before enabling `Proceed Anyway`. Confirming dispatches the command, records `RECORD_OVERRIDE` on `/swarm/preflight_ack`, logs a timestamped `PREFLIGHT_OVERRIDE` entry to the Event Console, and tags recorded CSV flight rows with `preflight_override = 1`.
 
 ---
 
 ## 7. Ground Control Station Backend & Offline Web Portal
 
-- **Lane 1 (`websocket_server.py`, `:8765`):** `SingleThreadedExecutor` draining up to `512` callbacks/tick, `asyncio.Queue(2048)` drop-oldest backpressure, `sensor_msgs/msg/{Image,CompressedImage}` exclusion, localhost `Origin` guard, `ping/pong` RTT responder, and explicit `publish_allowlist` + `service_allowlist` enforcement.
+- **Lane 1 (`websocket_server.py`, `:8765`):** `SingleThreadedExecutor` draining up to `512` callbacks/tick (`IDLE_SPIN_SLEEP_SEC = 0.002`), `asyncio.Queue(2048)` drop-oldest backpressure, `sensor_msgs/msg/{Image,CompressedImage}` exclusion, localhost `Origin` guard, `ping/pong` RTT responder, and explicit `publish_allowlist` + `service_allowlist` enforcement.
 - **Lane 2 (`video_server.py`, `:8080`):** Lazy ROS image subscription (`0%` CPU at `0` clients), single-slot $O(1)$ frame buffer, shared JPEG encoding cache across concurrent tabs, and zero-reencode `CompressedImage` passthrough.
 - **4-Layer Frontend (`web_portal/src/`):**
-  1. `config/` (`constants.ts`, `profiles.ts`, `topicConfig.ts`, `validatorConfig.ts`)
-  2. `services/` (`wsClient.ts`, `topicAdapter.ts`, `mockSimulator.ts`, `flightRecorder.ts`)
-  3. `store/` (`telemetryBuffer.ts` 50 Hz `Float32Array` rings, `analytics.ts`, `validatorEngine.ts`, `swarmStore.ts` 10 Hz Zustand store with **Live-ROS `< 2000 ms` precedence** + seamless client dry-run & offline fallback)
-  4. `components/` (`Arena3D.tsx`, `Circle2DView.tsx`, `Line2DView.tsx`, `TopCommandBar.tsx`, `MissionControlStrip.tsx`, `ArmedDroneGuardModal.tsx`, `TransitionOverlay.tsx`, and `preflight/{PreFlightValidatorModal, PipelineHealthStrip, MotorTestWorkbench, TagVerificationCard, PreFlightOverrideModal}.tsx`).
+  1. `config/` (`constants.ts`, `profiles.ts`, `topicConfig.ts`, `validatorConfig.ts`, `tourConfig.ts`)
+  2. `services/` (`wsClient.ts`, `topicAdapter.ts`, `mockSimulator.ts`, `flightRecorder.ts`) + `utils/format.ts` (`fmtNum`)
+  3. `store/` (`telemetryBuffer.ts` 50 Hz `Float32Array` rings, `analytics.ts`, `validatorEngine.ts`, `swarmStore.ts` 10 Hz Zustand store with **Live-ROS `< 2000 ms` precedence**, `3.5 s` `Start Swarm` watchdog, strict `NA` pure-hardware handling & seamless client dry-run fallback)
+  4. `components/` (`Arena3D.tsx`, `Circle2DView.tsx`, `Line2DView.tsx`, `TopCommandBar.tsx`, `MissionControlStrip.tsx`, `CameraPanel.tsx`, `DroneFleetSection.tsx`, `SwarmHealthPanel.tsx`, `EventConsole.tsx`, `ArmedDroneGuardModal.tsx`, `TransitionOverlay.tsx`, `drawers/{ConfigMapperDrawer,AllTopicsInspectorDrawer,PostFlightSummaryModal}.tsx`, `tour/OnboardingTour.tsx`, and `preflight/{PreFlightValidatorModal, ContinuousTelemetryGraphModal, PipelineHealthStrip, MotorTestWorkbench, TagVerificationCard, PreFlightOverrideModal}.tsx`).
 
 ---
 
@@ -314,7 +322,8 @@ Every check object inside `camera_checks`, `swarm_checks`, `algo_validation.chec
 |---|---|---|
 | **Python Compilation & 3.10 AST Audit** | `python3 -m py_compile` + `ast.parse(..., feature_version=(3, 10))` across all 14 created/modified `.py` files | **PASS (14 / 14 files, 0 issues)** |
 | **Pre-Flight Validator Unit Tests** | `pytest src/ground_control/test/test_preflight_validator.py -v` (`512 LSB=1g` vs SI, IMU tilt/frozen/NaN, warmup/hysteresis/latch, wrapped yaw `-175°/+175°`, floor spacing, `16:9` VFOV clipping, Line/Circle `N->N-1->2`, motor interlocks, 4-layer pipeline audit) | **7 / 7 PASS** |
-| **Self-Healing Swarm Unit Tests** | `pytest src/circular_wave_sim/circular_motion/test_self_healing_circular_swarm.py -v` (11 invariants) | **11 / 11 PASS** |
+| **Self-Healing Swarm Unit Tests** | `pytest src/circular_wave_sim/circular_motion/test_self_healing_circular_swarm.py -v` (expanded from initial `11` invariants to **`19` tests** covering `SET_SPEED` `[0.25, 1.50]`, Branch A/B/C `KILL_AND_CLEAR`, `OBSTACLE_HOLD`, `SINGLE_LAND_HOLD`, `READY_TO_START`, Circular 2D XY 3-tick debounce vs Line 3D Euclidean, & grounded pillar off-switch) | **19 / 19 PASS** |
+| **Headless ROS 2 Multi-Node E2E Suite** | `pytest src/circular_wave_sim/circular_motion/test_headless_ros2_e2e.py -v` (`Scenarios 1–5` Circular + `Scenario 6` Line Wave across real `aruco_odometry_bridge`, `unified_healing_swarm`, & `x3_swarm_gazebo_controller` processes) | **2 / 2 Suites (6 Scenarios) PASS** |
 | **CLI Analytical & 2D Frustum Validator** | `ros2 run circular_wave_sim preflight_validator --task both` (`N=4, 3, 2` Line + Circle + Safe Land, `4:3` & `16:9`) | **PASS** |
 | **ROS 2 Workspace Build** | `colcon build --symlink-install` across all 7 workspace packages (`1.95 s`) | **7 / 7 PASS (0 build errors)** |
 | **Headless E2E Test A (`--mock` + ACKs + Motor Test)** | `preflight_validator --mock` $\to$ `/swarm/preflight_status` (`3.99 Hz`, schema `2.0`) + `/swarm/preflight_ack` + `/swarm/motor_test` (`M5` spin + `STOP_ALL`) $\to$ `INITIALIZING` $\to$ `NO_GO` $\to$ `FLIGHT_READY` | **PASS** |
@@ -322,3 +331,107 @@ Every check object inside `camera_checks`, `swarm_checks`, `algo_validation.chec
 | **Frontend Type-Check & Offline Vite Build** | `npx tsc --noEmit && npm run build` (`2,198` modules, `4.50 s`) + `dist/` external CDN URL scan | **PASS (0 TS errors, 0 CDN URLs)** |
 | **README Execution Smoke Suite** | Verified `ros2 pkg executables`, `--show-args` across 4 launch files, live `ground_control.launch.py` HTTP `/health` (`200 OK`) + WS `ping/pong` + `/swarm/preflight_status`, and offline `dist/` static HTTP server | **PASS** |
 | **Anonymity & Hygiene Audit** | Case-insensitive grep across 50 modified/created/manifest files + frozen-boundary check | **PASS (0 identifying strings, 0 stubs)** |
+
+---
+
+## 10. Branch Evolution, Engineering Decisions & Trade-Off Matrix
+
+### 10.1 Cross-Branch Development Evolution (Sanitized Lineage)
+
+Research across the complete development history establishes the exact architectural progression of the stack:
+1. **`feat/swarm-circular-wave` (6 commits ahead of `main`):** Created the standalone Gazebo Harmonic `swarm_four.sdf` world, centered `10 ft` (`3.048 m`) overhead camera model, scalable circular wave trajectory math, `pluto_cascaded_rc_controller.py`, `px4_rpyt_bridge.py`, and initial `/swarm/emergency_stop` support.
+2. **`feat/self-healing-circular-wave` (8 commits ahead of `main`):** Added ROS-independent `ring_geometry.py` & `fault_monitor.py`, the sequential `3s + 3s` self-healing circular swarm (`4 -> 3 -> 2 -> 1`), Gazebo `/enable` true-kill rotor cutoff, monotonic velocity-limited Zero-Bounce Safe Land (`<= 0.32 m/s`), and controller `LANDED` touchdown latching.
+3. **`feat/swarm-gcs` (19 commits ahead of `main`):** Introduced the foundational Pluto 1.2 Wi-Fi STA MSP stack (`plutodrone`, `plutoserver`, `pluto_trajectory_controller`), Two-Lane Localhost GCS (`websocket_server` `:8765`, `video_server` `:8080`), 100% offline Light Studio Web Portal, PCA mode-availability gating, strict `NA` telemetry gating, `ArmedDroneGuardModal`, and atomic `Stop -> Flush -> Restart` `TransitionOverlay`.
+4. **`feat/unified-healing-swarm` (30 commits ahead of `main`):** Unified Task 1 (Collinear Line Wave, Hungarian + 2-opt assignment, $L=(N-1)d$ contraction) and Task 2 (Circular Wave) inside `unified_healing_swarm.py`; added the 6-domain Pre-Flight Validator, 4-layer ROS graph/QoS auditor, Primus V5 `M5–M8` MSP motor bench, `/d{id}_fc_status` (`15 Hz`), 5-tab Continuous Live Graphs, 44-column CSV exporter, native-aspect `CameraPanel`, isotropic `1:1` Algo Dry-Run, and the opt-in 13-step `OnboardingTour`.
+5. **`feat/interactive-gcs-walkthrough` (32 commits ahead of `main`):** Completed QA bug-hunt hardening for the 13-step walkthrough (`evenodd` `resolveNonOverlappingRects()` overlap trimming, Step-13 unshielded `REMOTE E-STOP`, sticky-header upward glide on Steps 10–11, upward Step-4 Quick-Jump menu, README & `tsconfig` cleanup).
+6. **`feat/swarm-edge-case-hardening` $\to$ `swarm-gcs-and-algo-final` (35 commits ahead of `main`):** Implemented full-stack edge-case hardening across ROS 2 planner, controllers, vision bridge, and Web Portal: `READY_TO_START` gate + `3.5 s` `Start Swarm` watchdog (`6` Coral-Red error banners), mid-wave `SET_SPEED` (`0.25x..1.50x`, `0.60 s` ramp, trapezoidal phase integration), 3-branch `KILL_AND_CLEAR` + `OBSTACLE_HOLD` + `CONFIRM_FLOOR_CLEAR`, solo `SINGLE_LAND_HOLD` (`LAND_DRONE`) freezing survivors, Circular-only `2D XY` cylindrical proximity guard (`d_safe_xy >= 0.35 m`, 3-tick debounce, confirmed-grounded pillar off-switch), mode-aware `floor_z_threshold` (`0.12 m` sim / `0.15 m` hw), pure-hardware strict `NA` formatting (`fmtNum`), synchronized 13-step walkthrough, `19` unit tests, and `test_headless_ros2_e2e.py`.
+
+### 10.2 Comprehensive Engineering Decisions & Trade-Offs Matrix
+
+| ID | Subsystem | Problem / Failure Mode Encountered | Rejected Alternative(s) | Selected Architecture & Exact Mechanism | Quantitative / Engineering Rationale | Source Code Evidence |
+|---|---|---|---|---|---|---|
+| **ED-01** | Swarm Architecture | Monolithic planner script coupled kinematics, fault heuristics, and actuator outputs, blocking fast pure-Python testing and hardware reuse. | Keeping one monolithic node or embedding vehicle PID gains in the trajectory generator. | Decoupled 3-tier ROS 2 pipeline: Pure-Python math/fault (`ring_geometry.py`, `fault_monitor.py`) $\to$ Unified Planner (`unified_healing_swarm.py`) $\to$ Sim/Pluto/PX4 controllers via `/target_pose` + `/cmd_vel`. | Enables sub-second pure-Python verification of all math & FSM transitions and seamless Gazebo-to-Pluto backend swaps. | `unified_healing_swarm.py`, `ring_geometry.py`, `fault_monitor.py` |
+| **ED-02** | Wave Kinematics | Multiplying orbital/wave frequency by wall-clock time ($\omega t$) caused discontinuous setpoint jumps whenever speed was scaled mid-wave or resumed from `HOVER_FREEZE`. | Resetting wall-clock phase offsets manually on every speed or pause event. | Independent frequencies ($\omega_{\text{rot}} \neq \omega_{\text{wave}}$) + **incremental trapezoidal phase integration** ($\phi_{k+1} = \text{wrap}_{[-\pi,\pi]}(\phi_k + \frac{\omega_{k-1}+\omega_k}{2}\Delta t)$) driven by `0.60 s` quintic speed ramps. | Guarantees zero positional discontinuity and exact finite-difference velocity continuity across `[0.25, 1.50]x` `SET_SPEED` updates and pauses. | `unified_healing_swarm.py :: _compute_wave_envelopes_and_step` |
+| **ED-03** | Circular Morphing | Cartesian straight-line reconfiguration cut inward across the circle chord, risked central crossings, and wrapped across $\pm180^\circ$ (`340°` spins). | Direct linear XYZ splines or hardcoded namespace indices. | `solve_minimum_displacement_slots` with circular-mean `atan2(sin, cos)` anchor, `wrap_angle_pi`, cyclic order preservation, and `PolarReconfigSpline`. | Eliminates chord-cutting, guarantees zero trajectory crossings, and eliminates branch-cut spin reversals. | `ring_geometry.py :: solve_minimum_displacement_slots` |
+| **ED-04** | Self-Healing Sequence | Morphing XY and Z simultaneously during active wave oscillation risked mid-air downwash coupling and tilted crossings. | Continuous 3D on-the-fly morphing. | Sequential 4-stage recovery: Brake (`0.70 s`) $\to$ `LEVEL_Z` (`1.80 s`) $\to$ `RECONFIG_XY` (`2.80 s`) $\to$ Fresh quintic Wave Ramp-In (`2.0 s`). | Decouples vertical leveling from horizontal contraction; `RECONFIG_XY > 5.0 s` separation deadlock cleanly triggers `GLOBAL_FAILSAFE`. | `unified_healing_swarm.py` |
+| **ED-05** | Fault Filtering | Single-frame ArUco tag dropouts or gust spikes triggered nuisance evictions on healthy drones. | Immediate eviction on first `err > 0.40 m` or single missed frame. | `3.0 s` `FAULT_FLY_GRACE` (`< 0.45 m` rear-end early-hold) + `3.0 s` `FAULT_HOVER_WAIT` + `0.50 s` `recovery_hysteresis_sec` (`< 0.25 m`) + `0.25–0.30 s` floor-Z persistence filter + `1.50 s` correlated-drop `GLOBAL_FAILSAFE`. | Absorbs transient flicker up to `0.50 s` and single-frame Z noise while isolating dead hardware deterministically inside `6.0 s`. | `fault_monitor.py :: SwarmFaultMonitor` |
+| **ED-06** | 3-Branch `KILL_AND_CLEAR` | Legacy blind timers (`1.2–5.0 s`) risked contracting over a drone that ignored disarm, while unconditional floor-Z waiting deadlocked forever if a tumbled drone lost its overhead ArUco tag mid-air. | Fixed timer or unconditional `z <= floor_z` wait. | 3-branch classifier: **Branch A** (fresh odom `age <= 0.30 s` confirms $z \le z_{\text{floor}}$, $|v_z| \le v_{z,\text{floor}}$ for `floor_confirm_sec`), **Branch B** (post-kill odom loss corroborated by `armed==False`, `vz < -0.50 m/s`, or monotone drop `>= 0.12 m` + `1.50 s` ballistic wait), **Branch C** (`>= 2.00 s` $\to$ `OBSTACLE_HOLD` requiring `CONFIRM_FLOOR_CLEAR`). | Eliminates tumbled-tag deadlocks while preventing blind contraction into hovering obstacles. | `unified_healing_swarm.py :: _step_kill_and_clear` |
+| **ED-07** | Deliberate Exclusion: Moving Rogue Evasion | Automated TTC closing-velocity evasion or full-fleet auto-landing during dynamic intrusions causes severe false-positive triggers and prop-wash collapses in light `58 g` fleets during graded runs. | Automated velocity-based rogue evasion or swarm-wide forced landing. | **Explicitly omitted.** Stationary hovering hazards trigger `OBSTACLE_HOLD` + active proximity pillar + operator `Land Surviving Drones` / `Confirm Floor Clear` / single-click `REMOTE E-STOP`. | Preserves baseline graded scoring integrity while retaining immediate human E-Stop authority. | `unified_healing_swarm.py`, `Swarm_Edge_Case_Hardening` |
+| **ED-08** | Circular `2D XY` vs Line `3D` Proximity | With $A = 0.25\text{--}0.30\text{ m}$, opposite wave phases give $\Delta z \approx 0.50\text{--}0.60\text{ m} > 0.40\text{ m}$, allowing two Circular drones to stack vertically ($\Delta_{xy} = 0$) and suffer downwash collapse or dropped-drone impact. | Keeping 3D Euclidean proximity on Circular Wave, or forcing `2D XY` onto stationary-XY Line Wave. | Circular Wave enforces **2D XY planar cylindrical guard** ($d_{xy} < 0.40\text{ m}$, `>= 0.35 m` floor clamp from `0.18 m` rotor span + `0.05 m` latency + `0.09 m` braking = `0.32 m`, `3`-tick / `60 ms` debounce, `+0.05 m` hysteresis, exempting `confirmed_grounded_drones`). Line Wave keeps **3D Euclidean** separation. | Stops vertical stacking and mid-air drop overlaps in Circular Wave while exempting confirmed floor wrecks so $N-1$ rings shrink safely above dead hardware. | `unified_healing_swarm.py :: _min_airborne_separation_xy` |
+| **ED-09** | Solo Soft-Land (`LAND_DRONE`) | Shrinking the swarm while one target drone is descending creates asymmetric spacing and downwash interference. | Continuing wave orbit or shrinking before touchdown. | `SINGLE_LAND_HOLD`: smooth `0.70 s` brake $\to$ freeze surviving $N-1$ in `(X, Y, Z)` while `landing_drone` descends monotonically (`<= 0.32 m/s`, vertical APF zeroed, `0.75 s` arm race guard) $\to$ touchdown latch / floor confirm $\to$ `LEVEL_Z -> RECONFIG_XY`. | Verified `< 2.5 cm` survivor hold drift in headless E2E before ring shrinkage begins. | `unified_healing_swarm.py :: _step_single_land_hold` |
+| **ED-10** | Zero-Bounce Safe Land | Standard position step landing suffered upward `ki_z` windup and vertical APF repulsion bounce near the floor. | Raw `z = 0` step setpoint. | Monotonic Hermite/quintic `eval_safe_land_z_vz` (`<= 0.32 m/s`, `T >= max(2.5, z0/0.30, 1.875*dz/0.32)`) + controller clamping `int_pos[2] <= 0`, zeroing `rep[2]=0`, clipping `vz <= 0`, and latching `LANDED` after `0.25 s` at `z <= 0.12 m`. | Eliminates ground bounce completely and disarms motors deterministically on contact. | `ring_geometry.py`, `x3_swarm_gazebo_controller.py`, `pluto_cascaded_rc_controller.py` |
+| **ED-11** | Webpage Start Gate & Exclusion of Auto-Spawn | Auto-launching on first odometry packet skipped manual arena go/no-go verification; auto-spawning Gazebo from the browser risks orphan daemon conflicts. | Immediate takeoff after `WAITING_ODOM` or browser-managed Gazebo subprocesses. | `wait_for_start_cmd:=true` latches `READY_TO_START` (`d_armed=False`); UI `Start Swarm` dispatches `START_SWARM` under a **`3.5 s` closed-loop watchdog** surfacing 6 diagnostic Coral-Red error codes. | Clean manual launch gate with root-cause feedback; simulation launch stays explicit in CLI. | `swarmStore.ts :: requestStartSwarm`, `unified_healing_swarm.py` |
+| **ED-12** | Two-Lane GCS + `512` Drain | Image pixel payloads over WebSocket congested JSON serialization and delayed E-Stop; `100 msg/s` `spin_once` starved 50 Hz multi-drone feeds. | Single `rosbridge_suite` WebSocket carrying base64 video. | `websocket_server.py` (`:8765`, `MAX_DRAIN_PER_TICK=512`, `Queue(2048)` drop-oldest, skipping `IMAGE_MESSAGE_TYPES`) + `video_server.py` (`:8080` lazy MJPEG). | Sub-`5 ms` command delivery alongside `0%` idle CPU video transport. | `websocket_server.py`, `video_server.py` |
+| **ED-13** | Pure-Hardware `NA` Strictness | Zero-initialized coordinates rendered phantom origin drones and triggered false collision/battery alarms before hardware packets arrived. | Defaulting numeric fields to `0.0`. | Nullable types throughout `telemetryBuffer` / `swarmStore` / `format.ts` (`fmtNum` renders `NA` for `null`/`NaN` vs genuine `0.00`), skipping `!hasOdom` actors in 3D/2D, pen-up `null` graph breaks, and `NA` CSV cells. | Zero false alarms prior to first Pluto/ArUco telemetry arrival. | `format.ts`, `analytics.ts`, `telemetryBuffer.ts` |
+| **ED-14** | Offline UI & `enable_self_healing` Gate | Arena LANs lack internet access, and baseline 4-drone graded flights must not trigger accidental evictions during benign turbulence. | External CDNs or non-toggleable eviction. | 100% offline Vite/React 18/Three.js Light Studio bundle + `enable_self_healing:=false` runtime parameter (retaining start gate, speed scaling, soft land, E-Stop, and proximity safety). | Full arena autonomy offline plus safe toggling between graded baseline and self-healing runs. | `unified_healing_swarm.py`, `package.json` |
+| **ED-15** | Validator & Walkthrough Hardening | Unsigned MSP reads flipped negative tilt; `0.82` camera ratio distorted `4:3`/`16:9`; overlapping tour blur cutouts & shields blocked E-Stop on Step 13. | Fixed constants and naive overlay geometry. | Signed `read_s16`/`read_s32` MSP decoding (`Protocol.py`), `PROFILE_CAMERA_DEFAULTS` (`CameraPanel.tsx`), `resolveNonOverlappingRects()` 2 px trimming + unshielded `remote-estop` & `tour-toggle` (`OnboardingTour.tsx`). | Exact attitude polarity, distortion-free `80% FOV` overlays, and uninterrupted E-Stop reachability during tours. | `Protocol.py`, `CameraPanel.tsx`, `OnboardingTour.tsx` |
+
+---
+
+## 11. Consolidated SSOT Threshold & Parameter Additions (`feat/swarm-edge-case-hardening`)
+
+| Parameter / Constant | Verified Default | Clamp / Rule | Scope & File |
+|---|---|---|---|
+| `wait_for_start_cmd` | `true` | Holds `READY_TO_START` until `START_SWARM` / `/swarm/takeoff` | `unified_healing_swarm.py`, `unified_swarm_live.launch.py` |
+| `d_safe_xy` | `0.40 m` | Clamped `>= 0.35 m`; `3`-tick (`60 ms`) debounce; `+0.05 m` (`0.45 m`) hysteresis | `unified_healing_swarm.py` (`circle_wave` ONLY; `line_wave` uses 3D `d_safe = 0.40 m`) |
+| `floor_z_threshold` / `floor_vz_threshold` / `floor_confirm_sec` | `0.12 m / 0.08 m/s / 0.25 s` (Sim) \| `0.15 m / 0.10 m/s / 0.30 s` (HW) | Mode-auto when `-1.0`; tightened from legacy `0.25 m` | `unified_healing_swarm.py`, `fault_monitor.py`, `pluto_cascaded_rc_controller.py` |
+| `speed_scale` & `speed_ramp_sec` | `1.0` & `0.60 s` | Clamped `[0.25, 1.50]`; `t_wave >= 3.0 s`, `t_rot >= 6.0 s`; UI presets `0.5x, 0.75x, 1.0x, 1.25x` | `unified_healing_swarm.py`, `MissionControlStrip.tsx`, `mockSimulator.ts` |
+| `kill_ballistic_wait_sec` / `kill_airborne_timeout_sec` | `1.50 s` / `2.00 s` | Branch B tumble corroboration (`age > 0.35 s` + disarm or `vz < -0.50 m/s` or `drop >= 0.12 m`) vs Branch C `OBSTACLE_HOLD` | `unified_healing_swarm.py` (`_is_branch_b_tumble_corroborated`) |
+| `SINGLE_LAND_HOLD` braking & arm race guard | `0.70 s` brake / `0.75 s` elapsed before reading `armed==False` | Survivors frozen in `(X, Y, Z)` while `landing_drone` descends `<= 0.32 m/s` | `unified_healing_swarm.py`, `x3_swarm_gazebo_controller.py`, `pluto_cascaded_rc_controller.py` |
+| `Start Swarm` Closed-Loop Watchdog | `3500 ms` (`3.5 s`) | Emits 6 Coral-Red error codes (`WS_DISCONNECTED`, `ALLOWLIST_LOCKED`, `PLANNER_OFFLINE`, `WAITING_ODOM`, `REJECTED_ACK`, `TIMEOUT_3_5S`) | `swarmStore.ts` (`requestStartSwarm`), `MissionControlStrip.tsx` |
+| Updated `/swarm/command` Wire Actions | `START_SWARM`, `SET_SPEED`, `LAND_DRONE`, `CONFIRM_FLOOR_CLEAR`, `KILL_DRONE`, `CANCEL_FAULT`, `LAND_ALL`, `ESTOP`, `RESET_SESSION` | Note: planner reads `speed_scale` / `t_wave` / `t_rot`; mock simulator accepts both `scale` & `speed_scale`; align WS payload key `speed_scale` on future live speed calls | `unified_healing_swarm.py`, `mockSimulator.ts`, `swarmStore.ts` |
+| `/swarm/state` Edge-Case Hardening Fields | `wait_for_start_cmd`, `missing_odom_drones`, `landing_drone`, `landed_drones`, `confirmed_grounded_drones`, `obstacle_hold_drones`, `proximity_mode` (`2d_xy`\|`3d_euclidean`), `d_safe_active_m`, `floor_z_threshold_m`, `speed_scale_current`, `speed_scale_target`, `effective_t_wave`, `effective_t_rot`, `slot_line_offset_m` | Published at `10 Hz` + immediate transition/ACK push | `unified_healing_swarm.py :: build_swarm_state_dict` |
+| `/swarm/mock_fault` Extended Modes | `freeze_pose`, `drop_odom`, `tumble_kill`, `ignore_kill`, `recover` | Simulates Branch B gravity tumble & Branch C hovering zombie in `aruco_odometry_bridge.py` | `aruco_odometry_bridge.py :: _mock_fault_callback` |
+
+---
+
+## 12. Exhaustive Web Portal (GCS Cockpit) Abilities, CSV Schema & Walkthrough Reference
+
+### 12.1 Complete Web Portal UI Capability Inventory
+1. **`TopCommandBar.tsx`:** `LIVE WS / MOCK` source toggle; single-active `Task 1: Line Wave` / `Task 2: Circular Wave` tab toggle; packet-rate/clock/cycle pills (`NA` before telemetry in Live mode); dynamic FSM stepper displaying pulsing `READY TO START`, `LANDING X3_k`, `OBSTACLE HOLD`, or `AWAITING ODOM (N)`; 3-color Pre-Flight Readiness Pill (**GREEN** `PRE-FLIGHT READY`, **YELLOW** `PRE-FLIGHT CAUTION (k)`, **RED** `PRE-FLIGHT WARNING (k)` / `WARMUP %` / `VALIDATION REQUIRED` + `LATCHED` badge); `Live Graphs`, `CSV`, `Topics`, `Config`, Mock-only `? Tour` / `Stop Tour`, and unblocked single-click `REMOTE E-STOP` (`Alt+Shift+X`).
+2. **`MissionControlStrip.tsx`:** Emerald/Royal `Start Swarm` button (`Running` pill once airborne) + `3.5 s` closed-loop watchdog banners; Mid-Wave Speed Scaling pills (`0.5x | 0.75x | 1.0x | 1.25x`) with live `Tw` & `Tr` readout; 2-step `ARM SWARM` (`3.0 s` confirm window); sequential stage buttons (`Takeoff`, `Align`, `Start Wave`, `Land`, `Hover / Freeze`, `Restart Sim`); conditional `OBSTACLE_HOLD` banner (`Land Surviving Drones` + 2-step `Confirm Floor Clear (Visual)`); conditional `SINGLE_LAND_HOLD` descent strip (`z -> floor_z_threshold`); and Mock Fault Sim strip (`Freeze (3s+3s)`, `Drop Odom`, `Instant Kill`, `Tumble Kill (Branch B)`, `Ignore Kill (Branch C)`, `Drift Spike`).
+3. **`VizStage.tsx`, `Arena3D.tsx`, `Circle2DView.tsx`, `Line2DView.tsx`:** Interactive Three.js 3D Arena (`Iso / Side / Top` presets, floor grid, geofence wireframe, 10 ft camera FOV frustum cone, dashed planned trajectories, translucent setpoints, solid quadrotors with yaw arrows, `140`-pt trails, drift tethers, Circular `2D XY` vs Line `3D` breach beams, `OBSTACLE_HOLD` pulsing Coral Red vertical hazard pillars, dimmed `[LANDED]` pads, `!hasOdom` phantom suppression, and `Awaiting Drone Telemetry (NA)` card); plus Circle Orbit Radar (`0.80 -> 0.65 -> 0.50 m`, `Z(t)` strip) and Line Side Elevation view.
+4. **`CameraPanel.tsx`:** Dedicated MJPEG viewer (`video_server :8080`), dynamic topic dropdown, `5..30 FPS` selector, zero-distortion **`Fit / 1:1 Native`** toggle matched to natural/`PROFILE_CAMERA_DEFAULTS` aspect ratio, **`80% Safe FOV`** floor placement guide, and perspective-projected Mock ArUco canvas.
+5. **`SwarmHealthPanel.tsx` & `EventConsole.tsx`:** Live RMS drift, Peak drift, **`Min Separation`** with mode badge (**`2D XY`** in Circular vs **`3D`** in Line), geofence/FOV compliance, ArUco lock %, strict `NA` display before live telemetry, and filterable `250`-entry event log (`ALL / ALERTS / COMMANDS / FSM`).
+6. **`DroneFleetSection.tsx`:** Auto-adapts between Detailed Cards ($N \le 4$) and Compact Table ($N = 5..10$); strict `fmtNum` `NA` vs `0.00`; per-axis `ΔX/ΔY/ΔZ` drift bars; 1S LiPo voltage/timer (`450 s`); localization Hz/age; lifecycle badges (`AWAITING TELEMETRY`, `READY`, `ACTIVE`, `MONITORING`, `KILLING Xs`, `LANDING`, `LANDED`, `OBSTACLE HOLD`, `EVICTED`); and per-drone 2-step `Land`, 2-step `Kill / Disarm`, `Cancel Fault`, and `Confirm Floor Clear`.
+7. **`PreFlightValidatorModal.tsx` & `PreFlightOverrideModal.tsx`:** Profile switcher, 7 Mock scenarios (`all_pass`, `imu_tilt`, `low_battery`, `too_close`, `algo_fov_breach`, `pipeline_broken`, `warmup`), clickable warnings routing straight to failing tabs/hops, `POSSIBLE_CAUSE_CATALOG` hints, JSON Certificate export, Tab 1 (`PipelineHealthStrip` + native-aspect Camera Preview + `TagVerificationCard` + `4` physical sign-offs), Tab 2 (`MotorTestWorkbench` SVG `M5–M8`, PWM `<= 1250/1300 us`, duration `<= 2000 ms`, `STOP ALL MOTORS`, `PASS/FAIL`), Tab 3 (isotropic `1:1` `X-Y` + `X-Z` Algo Dry-Run for $N \to N-1 \to 2$, `Use R_min`, `Use A_max`), plus Advisory Override modal (`Return to Pre-Flight` + `Proceed Anyway`).
+8. **`ContinuousTelemetryGraphModal.tsx`:** `30 s` rolling `300`-sample (`10 Hz`) canvas plotter with pen-up `null` breaks, crosshair hover readout (`NA`), Pause/Resume, drone filter pills, `Export Window CSV` (`19` columns), and **5 exact metric tabs**: (1) `1. IMU Attitude (R/P/Y)`, (2) `2. Position & Alt (Z/X/Y)`, (3) `3. Drift & Separation d_min`, (4) `4. 1S LiPo & Vision Hz`, (5) `5. Speed & RC Throttle`.
+9. **`flightRecorder.ts` & `PostFlightSummaryModal.tsx`:** Exports synchronized **44-column flight CSV** (`swarm_flight_*.csv`, emitting `NA` for `null` cells) + structured event JSON (`swarm_events_*.json`):
+   `t_sec, mode, fsm_stage, fsm_sh_state, drone_id, drone_status, target_radius_m, target_line_length_m, slot_angle_deg, slot_line_offset_m, wave_phase_deg, x, y, z, tx, ty, tz, dx, dy, dz, err_3d, swarm_rms_drift_cm, vx, vy, vz, speed_mps, roll_deg, pitch_deg, yaw_deg, cmd_vx, cmd_vy, cmd_vz, rc_roll, rc_pitch, rc_throttle, rc_yaw, battery_v, battery_pct, loc_hz, odom_age_ms, min_sep_m, loc_ok, preflight_verdict, preflight_override`
+10. **`ConfigMapperDrawer.tsx`, `AllTopicsInspectorDrawer.tsx`, `ArmedDroneGuardModal.tsx`, `TransitionOverlay.tsx`:** 7-section `localStorage` Runtime Config & Topic Mapper; live ROS Topics JSON inspector (`Pause JSON`, search, Hz); Armed-Drone Safety Guard; and `4.2 s`-guarded `TransitionOverlay`.
+11. **`OnboardingTour.tsx` & `tourConfig.ts` (13 Steps, `28` Unique `data-tour` Anchors / `29` JSX Sites):** Mock-only opt-in `? Tour` / `Stop Tour`; 3-cutout `clip-path: path(evenodd, ...)` frosted blur with `resolveNonOverlappingRects()` 2 px gap trimming; unblurred & unshielded `REMOTE E-STOP` + `Stop Tour`; `500 ms` `easeInOutCubic` click-scroll + background scroll hold (with internal scroll passthrough on validator/config/quick-jump menus & sticky-header return-to-top glide); Pattern 1 `bottom-bar` (Step 4) & Pattern 2 `left-dock` (Step 12); `ResizeObserver`; narrow-screen `< 1280px` skip of `fsm-stepper`; and all 13 `cockpit` steps (`source-mode`, `formation-mode`, `fsm-stepper`, `preflight-gate`, `mission-controls`, `fault-sim`, `viz-stage`, `camera-panel`, `health-events`, `fleet-section`, `graphs-csv`, `config-mapper`, `topics-estop`).
+
+---
+
+## 13. Verified Operational Runbook & Team Data / Figure Handoff
+
+### 13.1 Verified Launch Commands (`feat/swarm-edge-case-hardening`)
+
+```bash
+# Mode A — Gazebo + Unified Swarm + Two-Lane GCS + Offline Web Portal
+source /opt/ros/${ROS_DISTRO:-jazzy}/setup.bash && source install/setup.bash
+PYTHONNOUSERSITE=1 ros2 launch circular_wave_sim unified_swarm_live.launch.py \
+  headless:=false task:=circular_wave wait_for_start_cmd:=true d_safe_xy:=0.40 floor_z_threshold:=0.12
+# In Terminal 2:
+cd src/ground_control/web_portal && npm run dev
+
+# Mode B — Baseline Graded 4-Drone Run Protection (disable automatic eviction while preserving Start Gate, Speed, Safe Land, E-Stop)
+PYTHONNOUSERSITE=1 ros2 launch circular_wave_sim unified_swarm_live.launch.py enable_self_healing:=false task:=line_wave
+
+# Mode C — Standalone Offline Mock / Pre-Flight Scenarios (all_pass | imu_tilt | low_battery | too_close | algo_fov_breach | pipeline_broken | warmup)
+PYTHONNOUSERSITE=1 ros2 launch ground_control ground_control.launch.py mock_preflight:=true mock_scenario:=all_pass
+
+# Mode D — Headless ROS 2 Multi-Node End-to-End Integration Suite (Scenarios 1-6)
+PYTHONNOUSERSITE=1 python3 -m pytest src/circular_wave_sim/circular_motion/test_headless_ros2_e2e.py -v
+```
+
+### 13.2 Pending Physical Arena Data & Figure Handoff Index
+
+- **`[TEAM DATA PENDING | ID: DP-01 | Owner: Vision]`:** Physical arena ceiling mount height (`m`), overhead USB camera calibration `.npz` (`camera_matrix`, `dist_coeffs`), and SVD floor-plane RMS fit error (`cm`) / camera tilt (`deg`) from `calibrate_camera.py` & `aruco_localization_node.py`.
+- **`[TEAM DATA PENDING | ID: DP-02 | Owner: Hardware]`:** Physical Pluto 1.2 bench hover throttle PWM (`us`), steady current (`mA`), 1S LiPo voltage-sag discharge curve (`4.20 V -> 3.60 V`), and static STA IP + RSSI logs (`/d{id}_fc_status`).
+- **`[TEAM DATA PENDING | ID: DP-03 | Owner: Controls]`:** Steady-state Gazebo Line & Circular 44-col CSV accuracy scorecard (`err_3d` mean/p95, Z-wave correlation $r$, `min_sep_m`, post-land disarm latency via `evaluate_rubric_metrics.py`).
+- **`[TEAM DATA PENDING | ID: DP-04 | Owner: Controls]`:** Full Gazebo Vision (`localization:=vision`) self-healing transition timings (3s+3s Freeze, Drop-Odom, Branch B Tumble-Kill, `SINGLE_LAND_HOLD`).
+- **`[TEAM DATA PENDING | ID: DP-05 | Owner: Hardware]`:** Physical 1–4 Pluto flight 44-col CSV exports proving localization uptime (`%`), ArUco reprojection (`px`), wave RMS drift (`cm`), hardware self-healing cutover, and touchdown smoothness.
+- **`[FIGURE PENDING | ID: FIG-01..FIG-09]`:** Embedded Mermaid diagrams (`FIG-01..03`), auto-generated PNG plots (`FIG-04` `circular_wave_validation.png`, `FIG-05` `rubric_evaluation_plots.png`), Light Studio GCS Cockpit + Live Graphs screenshot (`FIG-06`), Pre-Flight Validator Tabs 1–3 (`FIG-07`), Gazebo + GCS `OBSTACLE_HOLD` / `SINGLE_LAND_HOLD` side-by-side (`FIG-08`), and physical arena test rig photo (`FIG-09`, free of identifiable signage or personal markers).
+
+*See also [`docs/TECH_DOC_NOTES.md`](TECH_DOC_NOTES.md) for the standalone publication outline mapping every section above into the final 25-page Technical Documentation and 10-page Performance & Testing Report.*

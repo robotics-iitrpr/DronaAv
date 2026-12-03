@@ -197,3 +197,11 @@ This package plugs directly into the existing `plutodrone`, `plutoserver`, and `
 3. **Avoid publisher conflicts**: Do not run `keyHandling` concurrently with `pluto_trajectory_controller`, as both publish to `/dN_drone_command`.
 4. **GCS health & safety supervision**: Monitor `battery` and `rssi` from `/dN_sensor_data` and positions from `/dN_odom` in the GCS to command landing setpoints or publish `False` to `/dN_arm` on low battery or safety violations.
 
+
+---
+
+## Hardware Status, Disarmed Motor Test & Edge-Case Hardening Addendum (`HEAD`)
+
+- **High-Rate FC Status Telemetry (`/d{id}_fc_status` @ `15 Hz`):** Publishes raw `MagisV2` accelerometer (`512 LSB = 1 g`), gyroscope (`16.4 LSB = 1 deg/s`), roll/pitch/yaw tilt, 1S LiPo voltage (`4.20–3.35 V`), and arming state for `preflight_validator` and Web Portal live monitoring (`NA` before first packet arrival).
+- **Disarmed Primus V5 `M5–M8` Motor Bench (`MSP_SET_MOTOR (214)` & `MSP_MOTOR (104)`):** Accepts spin tests only when disarmed and `tilt <= 25°`, capped at UI `1080–1250 us` (`1300 us` backend hard cap) and `300–2000 ms` duration.
+- **Launch Gate & Latched E-Stop Safety:** Honors planner `READY_TO_START` (`d_armed = False` until `START_SWARM`) and responds to `/swarm/emergency_stop` / `/swarm/command ESTOP` by immediately outputting disarmed neutral RC frames (`1500/1500/1000/1500`, `AUX4 = 1200`) with zero downward dive commands.

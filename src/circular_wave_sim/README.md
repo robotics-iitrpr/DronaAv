@@ -38,3 +38,22 @@ PYTHONNOUSERSITE=1 ros2 run circular_wave_sim preflight_validator --task both
 PYTHONNOUSERSITE=1 ros2 launch circular_wave_sim circular_wave_live.launch.py headless:=false
 PYTHONNOUSERSITE=1 ros2 launch circular_wave_sim line_wave_live.launch.py headless:=false
 ```
+
+---
+
+## Edge-Case Hardening & Headless Verification Updates (`HEAD`)
+
+- **New Launch & Safety Parameters (`circular_wave_live.launch.py`, `line_wave_live.launch.py`):**
+  - `wait_for_start_cmd:=true` (default `READY_TO_START` idle gate until `/swarm/command` `START_SWARM`)
+  - `floor_z_threshold:=0.12` (sim default with `0.08 m/s`, `0.25 s`; hardware defaults to `0.15 m / 0.10 m/s / 0.30 s` when `-1.0`)
+  - `d_safe_xy:=0.40` (`2D XY` separation guard for Circular Wave with `0.35 m` clamp and `3-tick / 60 ms` debounce; Line Wave uses `3D` Euclidean)
+  - `port:=8765`, `video_port:=8080`
+- **Extended Planner Commands & States (`18`-State `unified_healing_swarm`):**
+  - `SET_SPEED` (`[0.25, 1.50]` multiplier, `0.60 s` ramp)
+  - `SINGLE_LAND_HOLD` (per-drone `LAND_DRONE` pause + `N -> N-1` contraction)
+  - 3-branch `KILL_AND_CLEAR` (`Auto-Continue`, `GLOBAL_FAILSAFE`, and `OBSTACLE_HOLD` with `CONFIRM_FLOOR_CLEAR`)
+- **Additional Automated Verification (`test_headless_ros2_e2e.py`):**
+  ```bash
+  PYTHONNOUSERSITE=1 python3 -m pytest src/circular_wave_sim/circular_motion/test_self_healing_circular_swarm.py -v
+  PYTHONNOUSERSITE=1 python3 -m pytest src/circular_wave_sim/circular_motion/test_headless_ros2_e2e.py -v
+  ```

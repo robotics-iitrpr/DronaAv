@@ -203,3 +203,15 @@ This service currently demonstrates telemetry transfer and a basic response path
 - Keep the aircraft disarmed while verifying network connectivity and command paths.
 - Test flight behaviour only in an appropriate open area.
 - Do not bypass MagisV2's arming or crash-disarm protections as part of routine ROS 2 integration.
+
+---
+
+## 8. Edge-Case Hardening Hardware FC & GCS Telemetry Addendum (`HEAD`)
+
+To synchronize flight controller diagnostics, motor testing, and pure-hardware UI strictness across the communication stack:
+
+- **High-Rate FC Status Telemetry (`/d{id}_fc_status` @ `15 Hz`):** Each `PlutoNode` (`pluto_trajectory_controller`) publishes structured FC health metrics covering raw `MagisV2` accelerometer (`512 LSB = 1 g`) / gyroscope (`16.4 LSB = 1 deg/s`) streams, orientation tilt, 1S LiPo voltage (`4.20–3.35 V`), arming bitmask, and localization health for direct ingestion by both `preflight_validator_node` and `ground_control`.
+- **Disarmed Primus V5 Motor Test Interlock (`MSP_SET_MOTOR (214)` & `MSP_MOTOR (104)`):** Pre-flight bench verification dispatches MSP motor spin commands strictly under a multi-layer safety interlock: vehicle must report **disarmed**, IMU attitude tilt `<= 25°`, PWM bounded within UI `1080–1250 us` (enforced backend hard cap `<= 1300 us`), and pulse duration `300–2000 ms`, while reading back `MSP_MOTOR (104)` slot telemetry (`M5–M8`).
+- **Safe Disarm & E-Stop Neutralization:** Latched remote E-Stop (`/swarm/emergency_stop` + `/swarm/command ESTOP`) immediately forces Pluto hardware to disarmed neutral frames (`1500/1500/1000/1500`, `AUX4 = 1200`), zeroing integral/velocity terms without issuing downward dive commands.
+- **Strict Pure-Hardware `NA` Handling:** Until live `/d{id}_odom` and `/d{id}_fc_status` packets are received by `websocket_server.py` (`MAX_DRAIN_PER_TICK = 512`), unpopulated numeric fields remain `null` and render strictly as `NA` across the Web Portal and `44`-column CSV logs (preserving genuine `0.00` values separately).
+- **Updated Planner Command Set (`/swarm/command`):** Supports `START_SWARM` (exiting `READY_TO_START`), `SET_SPEED` (`[0.25, 1.50]`), `LAND_DRONE` (`SINGLE_LAND_HOLD`), `LAND_ALL`, `CONFIRM_FLOOR_CLEAR` (exiting 3-branch `KILL_AND_CLEAR` `OBSTACLE_HOLD`), and `ESTOP`.

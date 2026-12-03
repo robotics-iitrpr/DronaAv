@@ -45,3 +45,14 @@ cd src/ground_control/web_portal
 npx tsc --noEmit && npm run build
 npm run dev
 ```
+
+---
+
+## 3. Edge-Case Hardening, Telemetry Export & Interactive Walkthrough (`HEAD`)
+
+- **Closed-Loop `Start Swarm` Gate & `3.5 s` Watchdog:** When `unified_healing_swarm` initializes in `READY_TO_START`, `MissionControlStrip.tsx` highlights `Start Swarm` and enforces a `3500 ms` closed-loop confirmation timer surfacing 6 explicit Coral Red failure banners (`WS_DISCONNECTED`, `ALLOWLIST_LOCKED`, `PLANNER_OFFLINE`, `WAITING_ODOM`, `REJECTED_ACK`, `TIMEOUT_3_5S`).
+- **Mid-Wave Speed Control & Recovery Actions:** Speed pills (`0.5x | 0.75x | 1.0x | 1.25x`) publish `SET_SPEED` (`[0.25, 1.50]`). `OBSTACLE_HOLD` exposes `Land Surviving Drones` and 2-step `Confirm Floor Clear (Visual)` (`4.0 s` confirm window); `SINGLE_LAND_HOLD` renders a live individual-descent progress strip.
+- **Mode-Aligned Proximity & Pure-Hardware `NA` Strictness:** `analytics.ts` aligns `Min Separation` evaluation to **`2D XY`** (`circle_wave`, `d_safe_xy = 0.40 m`) vs. **`3D` Euclidean** (`line_wave`) while excluding `confirmed_grounded_drones`. `fmtNum` renders `NA` strictly when telemetry fields are absent or unreceived, avoiding false `0.00` or spurious red alerts before `/d{id}_odom` and `/d{id}_fc_status` packets arrive.
+- **Native-Aspect Camera Viewport & Multi-Tab Analytics:** `CameraPanel.tsx` locks native aspect ratio (`4:3` / `16:9`, `80°` HFOV) with `Fit` vs. `1:1 Native` toggles. `ContinuousTelemetryGraphModal.tsx` plots 5 tabs over a `300`-sample (`10 Hz`) rolling ring with clean `null` (`NA`) line breaks and `19`-column CSV export; `flightRecorder.ts` records a **44-column** per-tick flight CSV.
+- **Interactive Opt-In Walkthrough (`OnboardingTour.tsx` & `tourConfig.ts`):** Mock-only `? Tour` button launches a **13-step** guided walkthrough across **28 unique `data-tour` anchor IDs** (`29` JSX attribute sites), featuring multi-target frosted `evenodd` clip masks (`resolveNonOverlappingRects()`), `500 ms` `easeInOutCubic` scroll centering, Pattern 1 (`bottom-bar`, Step 4) / Pattern 2 (`left-dock`, Step 12), and permanently unblurred, unshielded **`REMOTE E-STOP`** access.
+- **Production Build Check:** Verify strict compilation with `npx tsc --noEmit && npm run build` (`tsc -b && vite build`).

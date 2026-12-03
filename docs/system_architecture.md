@@ -147,3 +147,18 @@ The autopilot blending code is present in `PlutoNode.py`, but the command callba
 - The service server currently logs telemetry and returns a fixed auxiliary-channel value. It is not currently implementing a closed-loop autonomy algorithm.
 - Extra battery and vertical-speed fields decoded internally by `Protocol.py` are not yet exposed through the current service interface.
 - The keyboard launch file should return its `LaunchDescription` object (`return ld`) for the launch system to use it.
+
+---
+
+## 6. Unified `18`-State Planner, Pure-Hardware Interlocks & GCS Synchronization (`HEAD`)
+
+On the latest integration baseline, the four-layer architecture incorporates full-stack edge-case hardening across both Gazebo simulation and Pluto hardware pipelines:
+
+- **Planner & Safety Determinism (`unified_healing_swarm.py` @ `50 Hz`):**
+  - Upgrades from `15` to **`18` FSM states**, adding `READY_TO_START` (`wait_for_start_cmd:=true`), `SINGLE_LAND_HOLD` (individual `LAND_DRONE` pause + survivor contraction), and **3-branch `KILL_AND_CLEAR`** (`Auto-Continue`, `GLOBAL_FAILSAFE` on correlated drop, and `OBSTACLE_HOLD` requiring explicit operator `CONFIRM_FLOOR_CLEAR` or `LAND_ALL`).
+  - Supports dynamic mid-wave `SET_SPEED` (`[0.25, 1.50]`, `0.60 s` ramp) and differentiates separation metrics by active choreography: **`2D XY`** planar guard (`d_safe_xy = 0.40 m`, floor clamp `0.35 m`, `3-tick / 60 ms` debounce) for Circular Wave vs. **`3D` Euclidean** for Line Wave, excluding `confirmed_grounded_drones`.
+  - Tightens mode-auto floor persistence (`floor_z_threshold / floor_vz_threshold / floor_confirm_sec`) to **`0.12 m / 0.08 m/s / 0.25 s` (sim)** and **`0.15 m / 0.10 m/s / 0.30 s` (hardware)**.
+- **Two-Lane Bridge & Hardware FC Plane:**
+  - `websocket_server.py` (`ws://127.0.0.1:8765`, `MAX_DRAIN_PER_TICK = 512`, `IDLE_SPIN_SLEEP_SEC = 0.002`) pairs with zero-reencode MJPEG `video_server.py` (`http://127.0.0.1:8080`, `16:9` / `4:3`, `80°` HFOV).
+  - Physical Pluto nodes expose `/d{id}_fc_status` (`15 Hz`), `MSP_MOTOR (104)`, and disarmed-only `MSP_SET_MOTOR (214)` bench testing (`<= 1300 us` backend cap, `<= 25°` tilt guard).
+- **Web Portal & Walkthrough Synchronization:** Adds `Start Swarm` `3.5 s` watchdog (`6` explicit failure banners), Speed pills (`0.5x..1.25x`), strict `NA` pure-hardware formatting (`fmtNum`), 5-tab Live Graphs (`19`-col CSV), `44`-column full-flight CSV logging, and the opt-in Mock-only **13-step** Interactive Walkthrough spanning **28 unique `data-tour` anchor IDs** (`29` JSX sites) with permanently unshielded `REMOTE E-STOP`.

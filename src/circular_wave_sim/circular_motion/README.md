@@ -39,3 +39,11 @@ ros2 topic pub --once /swarm/mock_fault std_msgs/msg/String '{data: "{\"drone_id
 ros2 topic pub --once /swarm/land std_msgs/msg/Empty '{}'
 ros2 topic pub --once /swarm/emergency_stop std_msgs/msg/Empty '{}'
 ```
+
+---
+
+## Edge-Case Hardening & Verification Updates (`unified_healing_swarm`)
+
+- **`18`-State Unified FSM (`unified_healing_swarm.py` @ `50 Hz`):** Adds `READY_TO_START` (`wait_for_start_cmd=true`), `SET_SPEED` (`[0.25, 1.50]` smooth `0.60 s` ramp), `SINGLE_LAND_HOLD` (`LAND_DRONE` per-vehicle safe descent), and 3-branch `KILL_AND_CLEAR` (`OBSTACLE_HOLD` requiring `CONFIRM_FLOOR_CLEAR` or `LAND_ALL`).
+- **Tuned Safety Thresholds:** mode-auto `floor_z_threshold / floor_vz_threshold / floor_confirm_sec = 0.12 m / 0.08 m/s / 0.25 s` (sim) | `0.15 m / 0.10 m/s / 0.30 s` (hw); Circular Wave uses `2D XY` separation (`d_safe_xy = 0.40 m`, clamp `0.35 m`, 3-tick / `60 ms` debounce) excluding `confirmed_grounded_drones`, while Line Wave uses `3D` Euclidean.
+- **Full Verification:** `test_self_healing_circular_swarm.py` (`19` unit tests) + `test_headless_ros2_e2e.py` (`2` multi-node DDS E2E suites covering Circular Scenarios 1–5 and Line Scenario 6).

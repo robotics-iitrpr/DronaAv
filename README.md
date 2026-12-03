@@ -33,9 +33,12 @@ All subsystems operate in a single right-handed **ENU (`world`)** coordinate fra
                                               v
   +---------------------------------------------------------------------------------------+
   | 2. UNIFIED SELF-HEALING PLANNER (circular_wave_sim: unified_healing_swarm @ 50 Hz)    |
-  |    - Task 1 Line Wave: L(N) = (N-1)d contraction (3d -> 2d -> 1d -> 0)                |
-  |    - Task 2 Circular Wave: R(N) polar contraction (0.80 -> 0.65 -> 0.50 -> 0.00 m)    |
-  |    - 3.0s Fly-Grace (+ <0.45m proximity hold) + 3.0s Hover-Wait -> Evict & Resync     |
+  |    - 18-State FSM + READY_TO_START Gate & SET_SPEED [0.25, 1.50] Runtime Scaling       |
+  |    - Task 1 Line Wave: L(N) = (N-1)d contraction (3d -> 2d -> 1d -> 0, 3D Guard)      |
+  |    - Task 2 Circular Wave: R(N) polar contraction (0.80 -> 0.65 -> 0.50 -> 0.00 m,    |
+  |      2D XY Guard d_safe_xy=0.40 m, clamp 0.35 m, 3-tick/60 ms debounce)               |
+  |    - 3.0s Fly-Grace (+ <0.45m proximity hold) + 3.0s Hover-Wait -> 3-Branch Evict,    |
+  |      OBSTACLE_HOLD / SINGLE_LAND_HOLD Safety Gates & Eviction Resync                  |
   |    - Zero-Bounce Safe Land (<= 0.32 m/s) & Instant Latched Remote E-Stop              |
   +--------------------+-------------------------------------------+----------------------+
                        | /<ns>/target_pose & /d<k>_trajectory_setpoint    | /swarm/state
@@ -88,7 +91,7 @@ Implemented in `unified_healing_swarm.py` backed by ROS-independent `ring_geomet
 |---|---|---|
 | **Nominal Geometry ($N=4$)** | Centered slots `[-1.5d, -0.5d, +0.5d, +1.5d]`, `d = 0.70 m`, span `L = 2.10 m` | Equispaced CCW ring `R = 0.80 m` (chord `1.131 m`), `T_rot = 12.0 s` |
 | **Self-Healing Contraction ($4 \to 3 \to 2 \to 1$)** | Span contracts $L(N) = (N-1)d$: `2.10 → 1.40 → 0.70 → 0.00 m` (`<= 0.5d` shift, zero crossings) | Radius contracts $R(N)$: `0.80 → 0.65 → 0.50 → 0.00 m` (circular-mean polar splines) |
-| **3s + 3s Fault Isolation** | `250 ms` odom watchdog + `0.40 m` drift trigger $\to$ `3.0 s` `FAULT_FLY_GRACE` (`< 0.45 m` proximity early-hold) $\to$ `3.0 s` `FAULT_HOVER_WAIT` (quintic brake) $\to$ `KILL_AND_CLEAR` $\to$ `LEVEL_Z` $\to$ `RECONFIG_XY` | Identical 15-state FSM + `0.50 s` recovery hysteresis + `0.30 s` ArUco Z-spike filter + `1.50 s` correlated 2-drone drop `GLOBAL_FAILSAFE` |
+| **3s + 3s Fault Isolation** | `250 ms` odom watchdog + `0.40 m` drift trigger $\to$ `3.0 s` `FAULT_FLY_GRACE` (`< 0.45 m` proximity early-hold) $\to$ `3.0 s` `FAULT_HOVER_WAIT` (quintic brake) $\to$ 3-branch `KILL_AND_CLEAR` (`OBSTACLE_HOLD` / auto-continue `LEVEL_Z` / `GLOBAL_FAILSAFE`) $\to$ `RECONFIG_XY` | Identical 18-state FSM (`READY_TO_START`, `SINGLE_LAND_HOLD`, `OBSTACLE_HOLD`) + `0.50 s` recovery hysteresis + `0.12 m / 0.08 m/s / 0.25 s` (sim) \| `0.15 m / 0.10 m/s / 0.30 s` (hw) ArUco Z-spike filter + `1.50 s` correlated 2-drone drop `GLOBAL_FAILSAFE` |
 | **Safe Land & Actuator Split** | Monotonic velocity-limited `/swarm/land` (`<= 0.32 m/s`, zero bounce) + touchdown latch | Gazebo cuts `/enable`; Pluto hardware disarms (`1500/1500/1000/1500`, `AUX4=1200`) with zero dive commands |
 
 ---
@@ -219,7 +222,9 @@ source install/setup.bash
 # 2. Run Pre-Flight Validator unit test suite (normalization, IMU, 16:9 FOV, motor guards, pipeline audit)
 PYTHONNOUSERSITE=1 python3 -m pytest src/ground_control/test/test_preflight_validator.py -v
 
-# 3. Run Self-Healing Line & Circular Wave unit test suite (11 invariants)
+# 3. Run Self-Healing Line & Circular Wave unit test suite (19 test functions) & Headless ROS 2 E2E (2 suites)
+PYTHONNOUSERSITE=1 python3 -m pytest src/circular_wave_sim/circular_motion/test_self_healing_circular_swarm.py -v
+PYTHONNOUSERSITE=1 python3 -m pytest src/circular_wave_sim/circular_motion/test_headless_ros2_e2e.py -v
 PYTHONNOUSERSITE=1 python3 -m pytest src/circular_wave_sim/circular_motion/test_self_healing_circular_swarm.py -v
 
 # 4. Run CLI analytical trajectory & 2D rectangular frustum validator (Line + Circular N=4, 3, 2)
@@ -317,3 +322,18 @@ Switch the top-bar source pill to **`MOCK`** to run synthetic 30 Hz swarm simula
 - **[Ground Control Package Guide (`src/ground_control/README.md`)](src/ground_control/README.md)**
 - **[Simulation & Unified Swarm Guide (`src/circular_wave_sim/README.md`)](src/circular_wave_sim/README.md)**
 - **[Foundational MagisV2 Architecture (`docs/system_architecture.md`)](docs/system_architecture.md)**, **[MSP Control (`docs/drone_communication_and_control.md`)](docs/drone_communication_and_control.md)**, & **[Four-Drone Wi-Fi Setup (`docs/four_drone_configuration.md`)](docs/four_drone_configuration.md)**
+
+---
+
+## 11. Full-Stack Edge-Case Hardening, Walkthrough & Extended Reference Index
+
+The sections below summarize the latest full-stack synchronization and edge-case hardening updates on `HEAD` without altering the upstream architecture overview:
+
+- **GCS Interactive Control & Telemetry Upgrades (Section 5.2 & 9):**
+  - **Closed-Loop `Start Swarm` Gate & `3.5 s` Watchdog:** Both launch files default `wait_for_start_cmd:=true` (`READY_TO_START`), keeping drones idle on pads until an explicit `START_SWARM` command. The UI enforces a `3500 ms` closed-loop ACK watchdog surfacing 6 distinct Coral Red error banners (`WS_DISCONNECTED`, `ALLOWLIST_LOCKED`, `PLANNER_OFFLINE`, `WAITING_ODOM`, `REJECTED_ACK`, `TIMEOUT_3_5S`).
+  - **Mid-Wave Speed Control:** Live speed pills (`0.5x | 0.75x | 1.0x | 1.25x`) dispatch `SET_SPEED` (clamped `[0.25, 1.50]`), smoothly ramping effective periods ($T_{\text{wave}}$ and $T_{\text{rot}}$) over `0.60 s` while keeping finite-difference velocity/acceleration scaling consistent.
+  - **Three-Branch `KILL_AND_CLEAR` (`OBSTACLE_HOLD`) & `SINGLE_LAND_HOLD`:** Eviction splits into auto-continue (Branch A), `GLOBAL_FAILSAFE` (Branch B), and `OBSTACLE_HOLD` (Branch C, mode-auto `floor_z_threshold / floor_vz_threshold / floor_confirm_sec`: `0.12 m / 0.08 m/s / 0.25 s` in sim, `0.15 m / 0.10 m/s / 0.30 s` in hardware), surfacing `Land Surviving Drones` and 2-step `Confirm Floor Clear (Visual)`. Individual soft-land triggers `SINGLE_LAND_HOLD` (progress strip + automatic `LEVEL_Z` $\to$ `RECONFIG_XY` resync on touchdown).
+  - **Mode-Aligned Proximity & Pure-Hardware `NA` Strictness:** Circular Wave enforces `2D XY` separation (`d_safe_xy = 0.40 m`, floor clamp `0.35 m`, 3-tick / `60 ms` debounce) excluding `confirmed_grounded_drones`, while Line Wave evaluates `3D` Euclidean separation. Prior to live packets, `fmtNum` renders strict `NA` values across KPI tiles, fleet cards, `Min Separation`, and `19`-col Live Graphs CSV (alongside the `44`-column full-flight CSV logger).
+  - **Synchronized 13-Step Interactive Walkthrough:** `OnboardingTour` (opt-in Mock-only toggle) orchestrates `13` guided steps across `28` unique `data-tour` anchor IDs (`29` JSX attribute sites) with frosted-blur `evenodd` cutouts, `500 ms` `easeInOutCubic` scrolling, Pattern 1 (`bottom-bar` on Step 4) / Pattern 2 (`left-dock` on Step 12), and permanently unshielded, unblurred `REMOTE E-STOP` access.
+- **Verification Coverage Summary (Section 8):** `19 / 19` pure-Python planner/geometry tests (`test_self_healing_circular_swarm.py`), `2 / 2` live multi-node DDS E2E integrations (`test_headless_ros2_e2e.py`), `7 / 7` Pre-Flight Validator tests (`test_preflight_validator.py`), and zero-error offline Vite TypeScript production builds (`npx tsc --noEmit && npm run build`).
+- **Additional Documentation Reference (Section 10):** See [`docs/TECH_DOC_NOTES.md`](docs/TECH_DOC_NOTES.md), [`docs/TECHNICAL_DOCUMENTATION.md`](docs/TECHNICAL_DOCUMENTATION.md), [`docs/swarm_gcs_documentation.md`](docs/swarm_gcs_documentation.md), [`src/ground_control/README.md`](src/ground_control/README.md), and [`src/circular_wave_sim/circular_motion/OVERVIEW_FOR_REVIEW.md`](src/circular_wave_sim/circular_motion/OVERVIEW_FOR_REVIEW.md).
