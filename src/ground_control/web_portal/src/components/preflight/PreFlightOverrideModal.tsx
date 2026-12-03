@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   AlertTriangle,
   OctagonAlert,
@@ -28,15 +28,12 @@ export const PreFlightOverrideModal: React.FC = () => {
     (s) => s.openPreFlightToFirstFailure
   );
 
-  const [riskAccepted, setRiskAccepted] = useState(false);
   const returnBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!overrideModal.open) {
-      setRiskAccepted(false);
       return;
     }
-    setRiskAccepted(false);
     returnBtnRef.current?.focus();
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -167,20 +164,6 @@ export const PreFlightOverrideModal: React.FC = () => {
             )}
           </div>
 
-          {/* Mandatory Risk Confirmation Checkbox */}
-          <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border-2 border-rose-300 bg-rose-50/70 p-3 transition hover:bg-rose-50">
-            <input
-              type="checkbox"
-              checked={riskAccepted}
-              onChange={(e) => setRiskAccepted(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded accent-[#E11D48]"
-            />
-            <span className="text-[11px] font-bold leading-relaxed text-rose-950">
-              I have verified arena safety, reviewed all active warnings listed
-              above, and accept manual flight override risk (logged to Event
-              Console &amp; CSV audit trail).
-            </span>
-          </label>
         </div>
 
         {/* Footer Actions */}
@@ -205,12 +188,11 @@ export const PreFlightOverrideModal: React.FC = () => {
             </button>
             <button
               type="button"
-              disabled={!riskAccepted}
               onClick={() => void confirmPreFlightOverrideAndProceed()}
-              className="flex items-center gap-1.5 rounded-lg bg-[#E11D48] px-4 py-2 text-xs font-extrabold text-white shadow-sm ring-2 ring-rose-200 hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-45 active:scale-[0.99] transition"
+              className="flex items-center gap-1.5 rounded-lg bg-[#E11D48] px-4 py-2 text-xs font-extrabold text-white shadow-sm ring-2 ring-rose-200 hover:bg-rose-700 active:scale-[0.99] transition"
             >
               <OctagonAlert className="h-3.5 w-3.5" />
-              <span>Proceed Anyway — Acknowledge Risk &amp; {cmdUpper}</span>
+              <span>Proceed Anyway &amp; {cmdUpper}</span>
             </button>
           </div>
         </div>
