@@ -164,7 +164,7 @@ ros2 service call /d1_arm std_srvs/srv/SetBool "{data: false}"
 
 ### Modularity
 * **Per-drone isolation (`drone_id`)**: Every instance is parameterized by `drone_id` (`1..4`), which namespaces all topics and services (`/dN_odom`, `/dN_sensor_data`, `/dN_trajectory_setpoint`, `/dN_arm`, `/dN_drone_command`). Scaling from 1 to $N$ drones requires launching $N$ instances with different `drone_id` values—no code changes are needed.
-* **Swappable localization & planners**: The node only depends on `nav_msgs/msg/Odometry` for `/dN_odom` and `/dN_trajectory_setpoint`, so any localization source (ArUco, WhyCon, Vicon, Gazebo) or trajectory planner (single-drone or swarm) can be plugged in independently.
+* **Swappable localization & planners**: The node only depends on `nav_msgs/msg/Odometry` for `/dN_odom` and `/dN_trajectory_setpoint`, so any localization source (ArUco, WhyCon, Vicon) or trajectory planner (single-drone or swarm) can be plugged in independently.
 * **Hardware abstraction**: Outputs `custom_msgs/msg/PlutoMsg` to `/dN_drone_command`, leaving Wi-Fi/TCP/MSP transport to `PlutoNode`.
 
 ### Integrating into the Whole GCS
