@@ -5,7 +5,6 @@ ROS 2 `ament_python` backend package (compatible with **ROS 2 Humble / Python 3.
 2. **Pre-Flight Readiness, 4-Layer ROS 2 Pipeline Health & Primus V5 `M5–M8` Motor Test Orchestrator** (`preflight_validator`), and
 3. **Daylight-Studio 3D/2D Operations & Advisory Pre-Flight Override Web UI** (`web_portal/`).
 
-For complete mathematical derivations, MSP protocols, and wire contracts, see [`../../docs/TECHNICAL_DOCUMENTATION.md`](../../docs/TECHNICAL_DOCUMENTATION.md).
 
 ---
 
