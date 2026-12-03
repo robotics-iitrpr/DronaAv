@@ -94,7 +94,7 @@ src/pluto_trajectory_controller/
 | `odom_timeout_sec`, `imu_timeout_sec` | `0.30`, `0.50` | Sensor staleness thresholds while armed. |
 | `setpoint_timeout_sec` | `1.00` | Zeroes `vel_d` while holding last `pos_d` if planner stops. |
 | `lost_throttle_offset` | `-60` | Blind hold throttle `rc_hover_eff + lost_throttle_offset` on sensor loss (strictly below hover so it eases down gently). |
-| `enable_failsafe` | `false` | When `true`, sensor loss longer than `failsafe_land_delay_sec` (`1.00 s`) triggers firmware `LAND` (`command_type=2`, `rc_aux3=1500`) and disarms after `failsafe_land_timeout_sec` (`6.0 s`). When `false`, holds level at `rc_hover_eff + lost_throttle_offset` and resumes automatically when data returns. |
+| `enable_failsafe` | `true` | When `true`, sensor loss longer than `failsafe_land_delay_sec` (`1.00 s`) triggers firmware `LAND` (`command_type=2`, `rc_aux3=1500`) and disarms after `failsafe_land_timeout_sec` (`6.0 s`). When `false`, holds level at `rc_hover_eff + lost_throttle_offset` and resumes automatically when data returns. |
 
 ---
 

@@ -110,8 +110,8 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('require_takeoff_to_fly', False)  # True under swarm_hardware_gcs: hold idle_arm_throttle_pwm until /swarm/takeoff
         self.declare_parameter('idle_arm_throttle_pwm', 1150)    # Low-spin ground idle throttle (us) while armed & waiting for Takeoff (no flight)
         self.declare_parameter('lost_throttle_offset', -45)       # blind hold (tag/IMU lost): throttle = hover + this, so it eases down instead of climbing
-        self.declare_parameter('enable_failsafe', False)          # False: never auto-LAND/disarm; hold level on sensor loss, resume when data returns
-        self.declare_parameter('failsafe_land_delay_sec', 1.00)   # (only if enable_failsafe) hold hover this long before LAND
+        self.declare_parameter('enable_failsafe', True)           # True: on sensor loss > failsafe_land_delay_sec, trigger BARO LAND and disarm
+        self.declare_parameter('failsafe_land_delay_sec', 1.00)   # hold blind trim this long before firmware LAND
         self.declare_parameter('failsafe_land_timeout_sec', 6.0)
         # +1: rc_roll = 1500 + phi*rc_per_deg (standard RC: roll right = >1500). -1: original mapping.
         self.declare_parameter('roll_sign', 1.0)
