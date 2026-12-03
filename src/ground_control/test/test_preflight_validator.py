@@ -444,6 +444,53 @@ class TestPreFlightValidatorSuite(unittest.TestCase):
             [4, 3, 2],
         )
 
+        # Gazebo sim_circular_x3 (4:3, camera_wide_axis='Y', narrow X-VFOV = 64.37 deg):
+        # Old d=0.70 m along X (half_x=1.05 m > usable_x=0.864 m) MUST trigger CRITICAL camera_frustum!
+        res_gz_clip = evaluate_formation_algorithm(
+            task_mode='line_wave',
+            params={
+                'num_drones': 4,
+                'line_spacing': 0.70,
+                'line_axis': 'X',
+                'z_base': 1.30,
+                'amplitude': 0.25,
+                'ceiling_height': 3.05,
+                'camera_hfov_deg': 80.0,
+                'camera_aspect_ratio': 4.0 / 3.0,
+                'camera_wide_axis': 'Y',
+                'fov_margin_m': 0.08,
+            },
+            algo_thresholds=algo_cfg,
+        )
+        self.assertEqual(
+            res_gz_clip['checks']['camera_frustum']['status'],
+            CheckStatus.CRITICAL.value,
+        )
+        self.assertIn('X (VFOV)', res_gz_clip['checks']['camera_frustum']['reason'])
+
+        # Fixed d=0.56 m along X (half_x=0.840 m) fits Gazebo 4:3 X-VFOV (0.944 m raw, +0.104 m raw clearance)!
+        res_gz_ok = evaluate_formation_algorithm(
+            task_mode='line_wave',
+            params={
+                'num_drones': 4,
+                'line_spacing': 0.56,
+                'line_axis': 'X',
+                'z_base': 1.30,
+                'amplitude': 0.25,
+                'ceiling_height': 3.05,
+                'camera_hfov_deg': 80.0,
+                'camera_aspect_ratio': 4.0 / 3.0,
+                'camera_wide_axis': 'Y',
+                'fov_margin_m': 0.0,
+            },
+            algo_thresholds=algo_cfg,
+        )
+        self.assertEqual(
+            res_gz_ok['checks']['camera_frustum']['status'],
+            CheckStatus.NOMINAL.value,
+        )
+        self.assertGreater(res_gz_ok['metrics']['fov_margin_x_m'], 0.10)
+
     def test_motor_test_interlocks_msp_packet_and_tilt_invalidation(self) -> None:
         # 1. Reject when ARMED
         ok_arm, reason_arm, pwms_arm, _ = build_safe_motor_pulse(

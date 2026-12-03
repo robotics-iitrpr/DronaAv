@@ -37,13 +37,18 @@ def generate_launch_description() -> LaunchDescription:
         ),
         DeclareLaunchArgument(
             'line_spacing',
-            default_value='0.70',
-            description='Inter-drone spacing d (m) for Task 1 Line Wave (total span = (N-1)*d)',
+            default_value='0.56',
+            description='Inter-drone spacing d (m) for Task 1 Line Wave along X-axis (total span = (N-1)*d)',
         ),
         DeclareLaunchArgument(
             'line_axis_deg',
             default_value='0.0',
             description='Line Wave orientation angle in degrees (0.0 = +X, 90.0 = +Y)',
+        ),
+        DeclareLaunchArgument(
+            'camera_wide_axis',
+            default_value='Y',
+            description="World axis mapped to camera image width HFOV ('Y' for Gazebo)",
         ),
         DeclareLaunchArgument(
             'z_base',
@@ -97,6 +102,7 @@ def generate_launch_description() -> LaunchDescription:
                 'task': LaunchConfiguration('task'),
                 'line_spacing': LaunchConfiguration('line_spacing'),
                 'line_axis_deg': LaunchConfiguration('line_axis_deg'),
+                'camera_wide_axis': LaunchConfiguration('camera_wide_axis'),
                 'z_base': LaunchConfiguration('z_base'),
                 'amplitude': LaunchConfiguration('amplitude'),
                 'wave_cycles': LaunchConfiguration('wave_cycles'),

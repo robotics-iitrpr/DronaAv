@@ -39,10 +39,13 @@ import rclpy  # noqa: E402
 from rclpy.executors import ExternalShutdownException  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from ring_geometry import (  # noqa: E402
+    DEFAULT_FOUR_DRONE_LINE_SPACING,
     LevelZSpline,
     LineReconfigSpline,
     PolarReconfigSpline,
     check_line_camera_fov,
+    compute_camera_fov_half_spans,
+    compute_fov_clamped_line_spacing,
     compute_line_spacing,
     compute_line_unit_vectors,
     compute_max_camera_fov_radius,
@@ -104,6 +107,18 @@ def _yaw_to_quat_zw(yaw_rad: float) -> Tuple[float, float]:
 class UnifiedHealingSwarmNode(Node):
     """Unified 50 Hz self-healing Line Wave & Circular Wave trajectory generator."""
 
+    ALLOWED_SPEED_STATES = (
+        SwarmState.READY_TO_START,
+        SwarmState.TAKEOFF,
+        SwarmState.ALIGN_CIRCLE,
+        SwarmState.ALIGN_LINE,
+        SwarmState.CIRCULAR_WAVE,
+        SwarmState.LINE_WAVE,
+        SwarmState.FAULT_FLY_GRACE,
+        SwarmState.FAULT_HOVER_WAIT,
+        SwarmState.DEGRADED_HOVER,
+    )
+
     def __init__(
         self,
         default_task: str = 'circular_wave',
@@ -125,7 +140,8 @@ class UnifiedHealingSwarmNode(Node):
 
         self.declare_parameter('radius', float(overrides.get('radius', 0.0)))
         self.declare_parameter(
-            'line_spacing', float(overrides.get('line_spacing', 0.70))
+            'line_spacing',
+            float(overrides.get('line_spacing', DEFAULT_FOUR_DRONE_LINE_SPACING)),
         )
         self.declare_parameter(
             'line_axis_deg', float(overrides.get('line_axis_deg', 0.0))
@@ -174,6 +190,12 @@ class UnifiedHealingSwarmNode(Node):
 
         self.declare_parameter('ceiling_height', 3.05)
         self.declare_parameter('camera_hfov_deg', 80.0)
+        self.declare_parameter(
+            'camera_aspect_ratio', float(overrides.get('camera_aspect_ratio', 0.0))
+        )
+        self.declare_parameter(
+            'camera_wide_axis', str(overrides.get('camera_wide_axis', ''))
+        )
         self.declare_parameter(
             'camera_offset_x', float(overrides.get('camera_offset_x', 0.30))
         )
@@ -318,8 +340,24 @@ class UnifiedHealingSwarmNode(Node):
         self.camera_hfov_deg: float = float(
             self.get_parameter('camera_hfov_deg').value
         )
+        raw_aspect = float(self.get_parameter('camera_aspect_ratio').value)
+        raw_wide = str(self.get_parameter('camera_wide_axis').value).strip().upper()
+        is_hw_pluto = self.localization_source in ('pluto', 'hardware')
+        self.camera_aspect_ratio: float = (
+            max(0.5, raw_aspect)
+            if raw_aspect > 0.2
+            else (16.0 / 9.0 if is_hw_pluto else 4.0 / 3.0)
+        )
+        self.camera_wide_axis: str = (
+            raw_wide
+            if raw_wide in ('X', 'Y')
+            else ('X' if is_hw_pluto else 'Y')
+        )
         self.camera_offset_x: float = abs(
             float(self.get_parameter('camera_offset_x').value)
+        )
+        self.dual_camera_offset_x: float = (
+            self.camera_offset_x if self.num_drones >= 5 else 0.0
         )
 
         self.enable_self_healing: bool = bool(
@@ -409,6 +447,30 @@ class UnifiedHealingSwarmNode(Node):
                 f'Amplitude {self.amplitude:.2f}m reduced to {max_safe_amp:.2f}m for floor safety.'
             )
             self.amplitude = max_safe_amp
+
+        clamped_line_sp = compute_fov_clamped_line_spacing(
+            n_active=self.num_drones,
+            requested_spacing=self.line_spacing,
+            d_safe=self.d_safe,
+            line_axis_deg=self.line_axis_deg,
+            ceiling_height=self.ceiling_height,
+            z_base=self.z_base,
+            amplitude=self.amplitude,
+            camera_hfov_deg=self.camera_hfov_deg,
+            camera_aspect_ratio=self.camera_aspect_ratio,
+            camera_wide_axis=self.camera_wide_axis,
+            dual_camera_offset_x=self.dual_camera_offset_x,
+            margin_m=0.08,
+        )
+        if clamped_line_sp < self.line_spacing - 1e-6:
+            min_safe_sp = max(0.46, 1.15 * max(0.05, float(self.d_safe)))
+            self.get_logger().warn(
+                f'Line Wave spacing {self.line_spacing:.2f}m exceeds directional crest FOV '
+                f'(axis={self.line_axis_deg:.1f}deg, wide_axis={self.camera_wide_axis}, '
+                f'AR={self.camera_aspect_ratio:.2f}) -> clamped to {clamped_line_sp:.2f}m '
+                f'(d_safe floor={min_safe_sp:.2f}m).'
+            )
+            self.line_spacing = clamped_line_sp
 
         self._refresh_target_geometry(self.num_drones)
         self.current_radius: float = self.target_radius
@@ -738,14 +800,18 @@ class UnifiedHealingSwarmNode(Node):
                 z_base=self.z_base,
                 amplitude=self.amplitude,
                 camera_hfov_deg=self.camera_hfov_deg,
-                margin=0.20,
+                margin=0.08,
                 d_safe=self.d_safe,
+                line_axis_deg=self.line_axis_deg,
+                camera_aspect_ratio=self.camera_aspect_ratio,
+                camera_wide_axis=self.camera_wide_axis,
+                dual_camera_offset_x=self.dual_camera_offset_x,
             )
             if not fits:
                 self.get_logger().warn(
                     f'Overhead FOV advisory (Line Wave): half-span L/2={half_len:.2f}m exceeds '
-                    f'single 10ft camera limit {max_half:.2f}m at crest z={crest_z:.2f}m; '
-                    'multi-camera simulation or lower spacing/altitude recommended.'
+                    f'crest camera limit {max_half:.2f}m at crest z={crest_z:.2f}m '
+                    f'(axis={self.line_axis_deg:.1f}deg, wide_axis={self.camera_wide_axis}, AR={self.camera_aspect_ratio:.2f}).'
                 )
             else:
                 self.get_logger().info(
@@ -753,13 +819,16 @@ class UnifiedHealingSwarmNode(Node):
                     f'{max_half:.2f}m at crest z={crest_z:.2f}m.'
                 )
         else:
-            r_max = compute_max_camera_fov_radius(
+            usable_x, usable_y = compute_camera_fov_half_spans(
                 ceiling_height=self.ceiling_height,
-                z_base=self.z_base,
-                amplitude=self.amplitude,
+                z_eval=crest_z,
                 camera_hfov_deg=self.camera_hfov_deg,
-                margin=0.20,
+                camera_aspect_ratio=self.camera_aspect_ratio,
+                camera_wide_axis=self.camera_wide_axis,
+                dual_camera_offset_x=self.dual_camera_offset_x,
+                margin_m=0.08,
             )
+            r_max = min(usable_x, usable_y)
             if self.target_radius > r_max:
                 self.get_logger().warn(
                     f'Overhead FOV warning (Circular Wave): R={self.target_radius:.2f}m exceeds '
@@ -1141,18 +1210,7 @@ class UnifiedHealingSwarmNode(Node):
                     cmd_id, action, False, 'Cannot adjust speed while Remote E-Stop is latched', now_sec
                 )
                 return
-            allowed_speed_states = (
-                SwarmState.READY_TO_START,
-                SwarmState.TAKEOFF,
-                SwarmState.ALIGN_CIRCLE,
-                SwarmState.ALIGN_LINE,
-                SwarmState.CIRCULAR_WAVE,
-                SwarmState.LINE_WAVE,
-                SwarmState.FAULT_FLY_GRACE,
-                SwarmState.FAULT_HOVER_WAIT,
-                SwarmState.DEGRADED_HOVER,
-            )
-            if self.state not in allowed_speed_states:
+            if self.state not in self.ALLOWED_SPEED_STATES:
                 self._set_cmd_ack(
                     cmd_id,
                     action,
@@ -1161,7 +1219,11 @@ class UnifiedHealingSwarmNode(Node):
                     now_sec,
                 )
                 return
-            raw_scale = payload.get('speed_scale')
+            raw_scale = (
+                payload.get('speed_scale')
+                if 'speed_scale' in payload
+                else payload.get('scale')
+            )
             raw_tw = payload.get('t_wave')
             raw_tr = payload.get('t_rot')
 
@@ -2435,6 +2497,10 @@ class UnifiedHealingSwarmNode(Node):
                     f'{self.state.value} -> GLOBAL_FAILSAFE (correlated fault)',
                 )
 
+        # Advance mid-wave speed scale ramp once per tick in all allowed states (even if frozen)
+        if self.state in self.ALLOWED_SPEED_STATES:
+            self._advance_speed_ramp(dt_step)
+
         # 5. Dispatch active FSM state
         if self.state == SwarmState.WAITING_ODOM:
             self._step_waiting_odom(now_sec)
@@ -2747,7 +2813,6 @@ class UnifiedHealingSwarmNode(Node):
             self._prev_eff_omega_rot = None
             self._prev_eff_omega_wave = None
         else:
-            self._advance_speed_ramp(dt_step)
             eff_omega_rot = (
                 0.0
                 if self.is_line_mode
@@ -2979,8 +3044,6 @@ class UnifiedHealingSwarmNode(Node):
                 self.suspect_drone, f'{base_reason}_6s', now_sec
             )
             return
-
-        self._advance_speed_ramp(dt_step)
 
         # Constant-alpha smooth deceleration over brake_ramp_sec (zero altitude snap!)
         if hover_elapsed < self.brake_ramp_sec:

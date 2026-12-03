@@ -27,6 +27,7 @@ from ring_geometry import (  # noqa: E402
     PolarReconfigSpline,
     _segments_cross_2d,
     check_line_camera_fov,
+    compute_fov_clamped_line_spacing,
     compute_line_slot_offsets,
     compute_line_spacing,
     compute_max_camera_fov_radius,
@@ -602,8 +603,11 @@ class TestSelfHealingCircularSwarm(unittest.TestCase):
     # 10. Task 1 Line Wave Contraction (4 -> 3 -> 2 -> 1), <= 0.5d Shift & Spacing >= d
     # ------------------------------------------------------------------
     def test_line_wave_contraction_outer_and_inner_kills_and_fov(self) -> None:
-        d = compute_line_spacing(0.70, d_safe=0.40)
-        self.assertAlmostEqual(d, 0.70, places=6)
+        # Default N=4 Gazebo X-axis line spacing is 0.56 m (fits 4:3 X-VFOV & > 0.55 m APF)
+        d_def = compute_line_spacing(0.0, d_safe=0.40)
+        self.assertAlmostEqual(d_def, 0.56, places=6)
+        d = compute_line_spacing(0.56, d_safe=0.40)
+        self.assertAlmostEqual(d, 0.56, places=6)
         # Unsafe small spacing must clamp >= max(0.46, 1.15 * d_safe)
         self.assertGreaterEqual(compute_line_spacing(0.20, d_safe=0.40), 0.46 - 1e-9)
 
@@ -619,17 +623,55 @@ class TestSelfHealingCircularSwarm(unittest.TestCase):
         for got, exp in zip(slots_4, [-1.5 * d, -0.5 * d, +0.5 * d, +1.5 * d]):
             self.assertAlmostEqual(got, exp, places=7)
 
-        # 10 ft (3.05 m) single-camera FOV check: PASS for d=0.70, z=1.30, A=0.25, HFOV=80 deg
+        # 10 ft (3.05 m) Gazebo single-camera directional X-VFOV check (4:3, wide_axis='Y'):
+        # d=0.56 m along X (L/2=0.840 m <= usable_x=0.864 m) MUST PASS
         fits_nom, half_nom, max_half_nom = check_line_camera_fov(
+            n_active=4,
+            line_spacing=0.56,
+            ceiling_height=3.05,
+            z_base=1.30,
+            amplitude=0.25,
+            camera_hfov_deg=80.0,
+            margin=0.08,
+            line_axis_deg=0.0,
+            camera_aspect_ratio=4.0 / 3.0,
+            camera_wide_axis='Y',
+        )
+        self.assertTrue(fits_nom)
+        self.assertLessEqual(half_nom, max_half_nom)
+
+        # Old d=0.70 m along X (L/2=1.050 m > 0.864 m) MUST FAIL directional X-VFOV check!
+        fits_old_x, half_old_x, max_old_x = check_line_camera_fov(
             n_active=4,
             line_spacing=0.70,
             ceiling_height=3.05,
             z_base=1.30,
             amplitude=0.25,
             camera_hfov_deg=80.0,
+            margin=0.08,
+            line_axis_deg=0.0,
+            camera_aspect_ratio=4.0 / 3.0,
+            camera_wide_axis='Y',
         )
-        self.assertTrue(fits_nom)
-        self.assertLessEqual(half_nom, max_half_nom)
+        self.assertFalse(fits_old_x)
+        self.assertGreater(half_old_x, max_old_x)
+
+        # Directional FOV clamping shrinks d=0.70 m safely inside X-VFOV while keeping >= 0.46 m
+        d_clamped = compute_fov_clamped_line_spacing(
+            n_active=4,
+            requested_spacing=0.70,
+            d_safe=0.40,
+            line_axis_deg=0.0,
+            ceiling_height=3.05,
+            z_base=1.30,
+            amplitude=0.25,
+            camera_hfov_deg=80.0,
+            camera_aspect_ratio=4.0 / 3.0,
+            camera_wide_axis='Y',
+            margin_m=0.08,
+        )
+        self.assertLessEqual(d_clamped, 0.58)
+        self.assertGreaterEqual(d_clamped, 0.46)
 
         # Wide Gazebo override (d=1.00, z=1.50, A=0.35) flags single-camera advisory cleanly
         fits_wide, _, _ = check_line_camera_fov(
@@ -990,13 +1032,45 @@ class TestUnifiedSwarmNodeEdgeCases(unittest.TestCase):
         self._boot_to_active_wave(node, clock, dt=0.02)
         self.assertEqual(node.state, SwarmState.CIRCULAR_WAVE)
 
-        # Clamping checks via SET_SPEED
+        # Clamping checks via SET_SPEED (accepts BOTH 'speed_scale' and legacy 'scale')
         self._send_cmd(node, {'cmd_id': 's-low', 'action': 'SET_SPEED', 'speed_scale': 0.05})
         self.assertAlmostEqual(node.speed_scale_target, 0.25, places=6)
         self.assertTrue(node.last_cmd_ack is not None and node.last_cmd_ack['ok'])
 
+        self._send_cmd(node, {'cmd_id': 's-alias', 'action': 'SET_SPEED', 'scale': 0.75})
+        self.assertAlmostEqual(node.speed_scale_target, 0.75, places=6)
+        self.assertTrue(node.last_cmd_ack is not None and node.last_cmd_ack['ok'])
+
         self._send_cmd(node, {'cmd_id': 's-high', 'action': 'SET_SPEED', 'speed_scale': 4.00})
         self.assertAlmostEqual(node.speed_scale_target, 1.50, places=6)
+
+        # Pre-wave READY_TO_START speed preset ramps cleanly without waiting for active wave
+        node_pre, clock_pre = self._make_node(task='line_wave', wait_for_start_cmd=True)
+        for idx, ns in enumerate(node_pre.drone_namespaces):
+            self._feed_odom(node_pre, ns, (idx - 1.5) * 0.56, 0.0, 0.05)
+        node_pre._control_loop()
+        self.assertEqual(node_pre.state, SwarmState.READY_TO_START)
+        self._send_cmd(node_pre, {'cmd_id': 's-pre', 'action': 'SET_SPEED', 'speed_scale': 0.50})
+        self.assertTrue(node_pre.last_cmd_ack is not None and node_pre.last_cmd_ack['ok'])
+        for _ in range(35):
+            clock_pre[0] = round(clock_pre[0] + 0.02, 6)
+            for idx, ns in enumerate(node_pre.active_drones):
+                rec = node_pre.fault_monitor.records[ns]
+                self._feed_odom(node_pre, ns, rec.x, rec.y, 0.05)
+            node_pre._control_loop()
+        self.assertAlmostEqual(node_pre.speed_scale_current, 0.50, places=3)
+
+        # Also verify ramp advances while hover_frozen == True during wave
+        node.hover_frozen = True
+        self._send_cmd(node, {'cmd_id': 's-frozen', 'action': 'SET_SPEED', 'speed_scale': 0.50})
+        for _ in range(35):
+            clock[0] = round(clock[0] + 0.02, 6)
+            for ns in node.active_drones:
+                p = node.last_commanded_poses[ns]
+                self._feed_odom(node, ns, p[0], p[1], p[2])
+            node._control_loop()
+        self.assertAlmostEqual(node.speed_scale_current, 0.50, places=3)
+        node.hover_frozen = False
 
         # Reset cleanly back to 1.0x
         node._begin_speed_ramp(1.0, 1.0, 1.0)
@@ -1330,6 +1404,12 @@ class TestUnifiedSwarmNodeEdgeCases(unittest.TestCase):
 
         # Line Wave: delta_xy = 0.30 m, delta_z = 0.50 m -> d_3d = 0.583 m >= 0.40 m -> MUST NOT freeze!
         node_l, clock_l = self._make_node(task='line_wave')
+        self.assertAlmostEqual(node_l.line_axis_deg, 0.0, places=6)
+        self.assertAlmostEqual(node_l.line_spacing, 0.56, places=6)
+        node_clamp, _ = self._make_node(task='line_wave', extra_overrides={'line_spacing': 0.70})
+        self.assertAlmostEqual(node_clamp.line_axis_deg, 0.0, places=6)
+        self.assertLessEqual(node_clamp.line_spacing, 0.58)
+        self.assertGreaterEqual(node_clamp.line_spacing, 0.46)
         self._boot_to_active_wave(node_l, clock_l, dt=0.02)
         pa = node_l.last_commanded_poses['X3_1']
         for _ in range(5):

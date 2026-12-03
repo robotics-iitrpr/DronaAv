@@ -338,6 +338,7 @@ def compute_rectangular_fov_half_spans(
     num_drones: int = 4,
     dual_cam_min_drones: int = 5,
     dual_cam_half_offset_m: float = 0.30,
+    camera_wide_axis: str = 'X',
 ) -> Dict[str, float]:
     """Compute 2D rectangular overhead camera frustum (HFOV + VFOV) at z_eval_m."""
     clearance = max(0.0, float(ceiling_height_m) - float(z_eval_m))
@@ -347,14 +348,19 @@ def compute_rectangular_fov_half_spans(
     tan_v = tan_h / aspect
     vfov_deg = 2.0 * math.degrees(math.atan(tan_v))
 
-    raw_x = clearance * tan_h
-    raw_y = clearance * tan_v
+    wide_axis = 'Y' if str(camera_wide_axis).strip().upper() == 'Y' else 'X'
     dual_x_bonus = (
         float(dual_cam_half_offset_m)
         if int(num_drones) >= int(dual_cam_min_drones)
         else 0.0
     )
-    usable_x = max(0.0, raw_x + dual_x_bonus - max(0.0, float(fov_margin_m)))
+    if wide_axis == 'Y':
+        raw_x = clearance * tan_v + dual_x_bonus
+        raw_y = clearance * tan_h
+    else:
+        raw_x = clearance * tan_h + dual_x_bonus
+        raw_y = clearance * tan_v
+    usable_x = max(0.0, raw_x - max(0.0, float(fov_margin_m)))
     usable_y = max(0.0, raw_y - max(0.0, float(fov_margin_m)))
 
     return {
@@ -362,7 +368,8 @@ def compute_rectangular_fov_half_spans(
         'hfov_deg': round(hfov_clamped, 2),
         'vfov_deg': round(vfov_deg, 2),
         'aspect_ratio': round(aspect, 4),
-        'raw_half_x_m': round(raw_x + dual_x_bonus, 4),
+        'camera_wide_axis': wide_axis,
+        'raw_half_x_m': round(raw_x, 4),
         'raw_half_y_m': round(raw_y, 4),
         'usable_half_x_m': round(usable_x, 4),
         'usable_half_y_m': round(usable_y, 4),
@@ -395,6 +402,7 @@ def evaluate_formation_algorithm(
     ceiling_h = float(params.get('ceiling_height', algo_thresholds.get('ceiling_height_m', 3.05)))
     hfov_deg = float(params.get('camera_hfov_deg', 80.0))
     aspect_ratio = float(params.get('camera_aspect_ratio', params.get('aspect_ratio', 16.0 / 9.0)))
+    wide_axis = 'Y' if str(params.get('camera_wide_axis', algo_thresholds.get('camera_wide_axis', 'X'))).strip().upper() == 'Y' else 'X'
     fov_margin = float(params.get('fov_margin_m', algo_thresholds.get('fov_margin_m', 0.10)))
     dual_min_n = int(algo_thresholds.get('dual_cam_min_drones', 5))
     dual_offset = float(algo_thresholds.get('dual_cam_half_offset_m', 0.30))
@@ -575,11 +583,15 @@ def evaluate_formation_algorithm(
         num_drones=n_nom,
         dual_cam_min_drones=dual_min_n,
         dual_cam_half_offset_m=dual_offset,
+        camera_wide_axis=wide_axis,
     )
     margin_x = fov['usable_half_x_m'] - max_abs_x
     margin_y = fov['usable_half_y_m'] - max_abs_y
     worst_fov_margin = min(margin_x, margin_y)
-    clipped_axis = 'Y (VFOV)' if margin_y < margin_x else 'X (HFOV)'
+    if wide_axis == 'Y':
+        clipped_axis = 'Y (HFOV)' if margin_y < margin_x else 'X (VFOV)'
+    else:
+        clipped_axis = 'Y (VFOV)' if margin_y < margin_x else 'X (HFOV)'
 
     if z_max >= ceiling_h - 0.15 or worst_fov_margin < 0.0:
         fov_check = make_check(
@@ -1121,11 +1133,12 @@ class PreFlightValidatorCore:
             't_wave': thresh.get('algo', {}).get('t_wave_s', 6.0),
             't_rot': thresh.get('algo', {}).get('t_rot_s', 12.0),
             'circle_radius': thresh.get('algo', {}).get('circle_radius_m', 0.80),
-            'line_spacing': thresh.get('algo', {}).get('line_spacing_m', 0.70),
-            'line_axis': thresh.get('algo', {}).get('line_axis', 'X'),
+            'line_spacing': float(prof.get('line_spacing', thresh.get('algo', {}).get('line_spacing_m', 0.56))),
+            'line_axis': str(prof.get('line_axis', thresh.get('algo', {}).get('line_axis', 'X'))),
             'ceiling_height': thresh.get('algo', {}).get('ceiling_height_m', 3.05),
             'camera_hfov_deg': float(prof.get('camera_hfov_deg', 80.0)),
             'camera_aspect_ratio': float(prof.get('camera_aspect_ratio', 1.3333)),
+            'camera_wide_axis': str(prof.get('camera_wide_axis', 'X')),
             'geofence_half_x': thresh.get('algo', {}).get('geofence_half_x_m', 2.0),
             'geofence_half_y': thresh.get('algo', {}).get('geofence_half_y_m', 2.0),
             'geofence_max_z': thresh.get('algo', {}).get('geofence_max_z_m', 2.5),
@@ -1187,6 +1200,7 @@ class PreFlightValidatorCore:
         self.algo_params['camera_aspect_ratio'] = float(
             prof.get('camera_aspect_ratio', 1.3333)
         )
+        self.algo_params['camera_wide_axis'] = str(prof.get('camera_wide_axis', 'X'))
         self.drone_ids = build_drone_namespaces(prof, self.num_drones)
         self.reset_for_next_flight(now_sec=now_sec, preserve_physical=False)
 
@@ -1860,6 +1874,7 @@ class PreFlightValidatorCore:
                 aspect_ratio=float(self.algo_params['camera_aspect_ratio']),
                 fov_margin_m=0.0,
                 num_drones=self.num_drones,
+                camera_wide_axis=str(self.algo_params.get('camera_wide_axis', 'X')),
             )
             rx = abs(float(od['x'])) / max(1e-3, fov_floor['raw_half_x_m'])
             ry = abs(float(od['y'])) / max(1e-3, fov_floor['raw_half_y_m'])

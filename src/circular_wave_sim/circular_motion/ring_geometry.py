@@ -11,6 +11,9 @@ import math
 from typing import Dict, List, Optional, Tuple
 
 
+DEFAULT_FOUR_DRONE_LINE_SPACING = 0.56
+
+
 def compute_target_radius(
     n_active: int,
     d_safe: float = 0.40,
@@ -566,20 +569,94 @@ def eval_safe_land_z_vz(
 # ======================================================================
 
 
+def normalize_camera_wide_axis(camera_wide_axis: str = 'Y') -> str:
+    """Normalize camera horizontal (HFOV) world axis selector ('X' or 'Y')."""
+    axis = str(camera_wide_axis).strip().upper()
+    return 'X' if axis == 'X' else 'Y'
+
+
+def compute_camera_fov_half_spans(
+    ceiling_height: float = 3.05,
+    z_eval: float = 1.55,
+    camera_hfov_deg: float = 80.0,
+    camera_aspect_ratio: float = 4.0 / 3.0,
+    camera_wide_axis: str = 'Y',
+    dual_camera_offset_x: float = 0.0,
+    margin_m: float = 0.08,
+) -> Tuple[float, float]:
+    """Compute usable rectangular (half_x, half_y) FOV bounds at height z_eval.
+
+    In Gazebo's overhead camera (pitch=+90 deg, yaw=0), image width (HFOV) maps to
+    World Y and image height (VFOV = atan(tan(HFOV/2)/AR)*2) maps to World X, so
+    camera_wide_axis='Y' assigns HFOV to Y and VFOV to X. Dual-camera X offset is
+    added to half_x when non-zero.
+    """
+    clearance = max(0.0, float(ceiling_height) - float(z_eval))
+    hfov = float(camera_hfov_deg)
+    if clearance <= 0.0 or hfov <= 0.0 or hfov >= 179.0:
+        return 0.0, 0.0
+
+    aspect = max(0.5, float(camera_aspect_ratio))
+    tan_h = math.tan(math.radians(hfov * 0.5))
+    tan_v = tan_h / aspect
+    wide = normalize_camera_wide_axis(camera_wide_axis)
+    dual_x = abs(float(dual_camera_offset_x))
+
+    if wide == 'X':
+        raw_x = clearance * tan_h + dual_x
+        raw_y = clearance * tan_v
+    else:
+        raw_x = clearance * tan_v + dual_x
+        raw_y = clearance * tan_h
+
+    margin = max(0.0, float(margin_m))
+    return max(0.0, raw_x - margin), max(0.0, raw_y - margin)
+
+
 def compute_line_spacing(
-    requested_spacing: float = 0.70,
+    requested_spacing: float = DEFAULT_FOUR_DRONE_LINE_SPACING,
     d_safe: float = 0.40,
+    *,
+    n_active: Optional[int] = None,
+    line_axis_deg: float = 0.0,
+    ceiling_height: float = 3.05,
+    z_base: float = 1.30,
+    amplitude: float = 0.25,
+    camera_hfov_deg: float = 80.0,
+    camera_aspect_ratio: float = 4.0 / 3.0,
+    camera_wide_axis: str = 'Y',
+    dual_camera_offset_x: float = 0.0,
+    margin_m: float = 0.08,
 ) -> float:
     """Compute safe adjacent inter-drone spacing d for Task 1 Line Wave.
 
-    Defaults to 0.70 m (10 ft ceiling camera FOV-safe for N=4: 3*0.70 = 2.10 m
-    span at z_base=1.30 m, amplitude=0.25 m) and clamps >= max(0.46, 1.15*d_safe).
+    Defaults to 0.56 m (along World X with Gazebo 4:3 64.37 deg VFOV at z=1.55 m:
+    L(4) = 3*0.56 = 1.68 m -> +/-0.84 m fits cleanly inside +/-0.943 m with
+    ArUco tag margin and exceeds x3_swarm_gazebo_controller repulsion_radius=0.55 m)
+    and clamps >= max(0.46, 1.15*d_safe). When n_active is supplied, also clamps
+    downward within the directional crest FOV cap while preserving min_safe.
     """
     min_safe = max(0.46, 1.15 * max(0.05, float(d_safe)))
     req = float(requested_spacing)
     if req <= 0.0:
-        req = 0.70
-    return max(min_safe, req)
+        req = DEFAULT_FOUR_DRONE_LINE_SPACING
+    base = max(min_safe, req)
+    if n_active is None:
+        return base
+    return compute_fov_clamped_line_spacing(
+        n_active=int(n_active),
+        requested_spacing=base,
+        d_safe=d_safe,
+        line_axis_deg=line_axis_deg,
+        ceiling_height=ceiling_height,
+        z_base=z_base,
+        amplitude=amplitude,
+        camera_hfov_deg=camera_hfov_deg,
+        camera_aspect_ratio=camera_aspect_ratio,
+        camera_wide_axis=camera_wide_axis,
+        dual_camera_offset_x=dual_camera_offset_x,
+        margin_m=margin_m,
+    )
 
 
 def compute_line_unit_vectors(
@@ -594,7 +671,7 @@ def compute_line_unit_vectors(
 
 def compute_target_line_length(
     n_active: int,
-    line_spacing: float = 0.70,
+    line_spacing: float = DEFAULT_FOUR_DRONE_LINE_SPACING,
     d_safe: float = 0.40,
 ) -> float:
     """Compute total line length L(N) = (N - 1) * d (0.0 when N <= 1)."""
@@ -606,7 +683,7 @@ def compute_target_line_length(
 
 def compute_line_slot_offsets(
     n_active: int,
-    line_spacing: float = 0.70,
+    line_spacing: float = DEFAULT_FOUR_DRONE_LINE_SPACING,
     d_safe: float = 0.40,
 ) -> List[float]:
     """Compute centered signed offsets s_k along u_line for k = 0 .. N-1.
@@ -632,32 +709,91 @@ def compute_max_camera_fov_line_half_span(
     z_base: float = 1.30,
     amplitude: float = 0.25,
     camera_hfov_deg: float = 80.0,
-    margin: float = 0.20,
+    margin: float = 0.08,
+    *,
+    line_axis_deg: float = 0.0,
+    camera_aspect_ratio: float = 4.0 / 3.0,
+    camera_wide_axis: str = 'Y',
+    dual_camera_offset_x: float = 0.0,
 ) -> float:
-    """Compute maximum visible half-line span at wave crest inside 10 ft camera FOV."""
-    return compute_max_camera_fov_radius(
+    """Compute usable half-line span at wave crest projected along line_axis_deg."""
+    z_crest = float(z_base) + abs(float(amplitude))
+    usable_x, usable_y = compute_camera_fov_half_spans(
         ceiling_height=ceiling_height,
-        z_base=z_base,
-        amplitude=amplitude,
+        z_eval=z_crest,
         camera_hfov_deg=camera_hfov_deg,
-        margin=margin,
+        camera_aspect_ratio=camera_aspect_ratio,
+        camera_wide_axis=camera_wide_axis,
+        dual_camera_offset_x=dual_camera_offset_x,
+        margin_m=margin,
     )
+    (u_x, u_y), _ = compute_line_unit_vectors(line_axis_deg)
+    abs_x = abs(u_x)
+    abs_y = abs(u_y)
+    if abs_x > 1e-9 and abs_y > 1e-9:
+        return min(usable_x / abs_x, usable_y / abs_y)
+    if abs_x >= abs_y:
+        return usable_x
+    return usable_y
 
 
-def check_line_camera_fov(
+def compute_fov_clamped_line_spacing(
     n_active: int,
-    line_spacing: float = 0.70,
+    requested_spacing: float = DEFAULT_FOUR_DRONE_LINE_SPACING,
+    d_safe: float = 0.40,
+    *,
+    line_axis_deg: float = 0.0,
     ceiling_height: float = 3.05,
     z_base: float = 1.30,
     amplitude: float = 0.25,
     camera_hfov_deg: float = 80.0,
-    margin: float = 0.20,
+    camera_aspect_ratio: float = 4.0 / 3.0,
+    camera_wide_axis: str = 'Y',
+    dual_camera_offset_x: float = 0.0,
+    margin_m: float = 0.08,
+) -> float:
+    """Clamp line spacing inside directional crest FOV without violating 1.15 * d_safe."""
+    min_safe = max(0.46, 1.15 * max(0.05, float(d_safe)))
+    base = compute_line_spacing(requested_spacing, d_safe)
+    n = int(n_active)
+    if n <= 1:
+        return base
+    max_half = compute_max_camera_fov_line_half_span(
+        ceiling_height=ceiling_height,
+        z_base=z_base,
+        amplitude=amplitude,
+        camera_hfov_deg=camera_hfov_deg,
+        margin=margin_m,
+        line_axis_deg=line_axis_deg,
+        camera_aspect_ratio=camera_aspect_ratio,
+        camera_wide_axis=camera_wide_axis,
+        dual_camera_offset_x=dual_camera_offset_x,
+    )
+    d_fov_cap = (2.0 * max_half) / float(n - 1)
+    if base <= d_fov_cap + 1e-9:
+        return base
+    return max(min_safe, d_fov_cap)
+
+
+def check_line_camera_fov(
+    n_active: int,
+    line_spacing: float = DEFAULT_FOUR_DRONE_LINE_SPACING,
+    ceiling_height: float = 3.05,
+    z_base: float = 1.30,
+    amplitude: float = 0.25,
+    camera_hfov_deg: float = 80.0,
+    margin: float = 0.08,
     d_safe: float = 0.40,
+    *,
+    line_axis_deg: float = 0.0,
+    camera_aspect_ratio: float = 4.0 / 3.0,
+    camera_wide_axis: str = 'Y',
+    dual_camera_offset_x: float = 0.0,
 ) -> Tuple[bool, float, float]:
-    """Verify L(N)/2 <= (ceiling_height - (z_base + |A|))*tan(hfov/2) - margin.
+    """Verify directional half-span L(N)/2 <= usable camera crest bound along line_axis_deg.
 
     Returns:
-      (fits_single_camera, half_line_length_m, max_half_span_m)
+      (fits_camera, half_line_length_m, max_half_span_m)
     """
     half_len = 0.5 * compute_target_line_length(n_active, line_spacing, d_safe)
     max_half = compute_max_camera_fov_line_half_span(
@@ -666,6 +802,10 @@ def check_line_camera_fov(
         amplitude=amplitude,
         camera_hfov_deg=camera_hfov_deg,
         margin=margin,
+        line_axis_deg=line_axis_deg,
+        camera_aspect_ratio=camera_aspect_ratio,
+        camera_wide_axis=camera_wide_axis,
+        dual_camera_offset_x=dual_camera_offset_x,
     )
     return (half_len <= max_half + 1e-9), half_len, max_half
 

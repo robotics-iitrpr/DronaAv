@@ -238,7 +238,15 @@ class TestHeadlessROS2EndToEnd(unittest.TestCase):
         )
         self.assertEqual(len(st_wave.get('active_drones', [])), 4)
 
-        # Scenario 2: Mid-wave SET_SPEED (0.75x) smooth progression
+        # Scenario 2: Pre/mid-wave SET_SPEED ('scale' alias -> 0.50x, then 'speed_scale' -> 0.75x)
+        obs.send_cmd({'cmd_id': 'e2e-spd-alias', 'action': 'SET_SPEED', 'scale': 0.50})
+        st_spd_half = obs.wait_for(
+            lambda s: abs(float(s.get('formation', {}).get('speed_scale_current', 1.0)) - 0.50) < 0.02,
+            timeout_sec=4.0,
+            desc='speed_scale_current == 0.50 via scale alias',
+        )
+        self.assertAlmostEqual(float(st_spd_half['formation']['effective_t_wave']), 12.0, delta=0.2)
+
         obs.send_cmd({'cmd_id': 'e2e-spd', 'action': 'SET_SPEED', 'speed_scale': 0.75})
         st_spd = obs.wait_for(
             lambda s: abs(float(s.get('formation', {}).get('speed_scale_current', 1.0)) - 0.75) < 0.01,
@@ -330,6 +338,17 @@ class TestHeadlessROS2EndToEnd(unittest.TestCase):
             desc='LINE_WAVE READY_TO_START',
         )
         self.assertEqual(st_ready.get('proximity_mode'), '3d_euclidean')
+        self.assertAlmostEqual(float(st_ready['formation']['line_axis_deg']), 0.0, delta=0.1)
+        self.assertAlmostEqual(float(st_ready['formation']['line_spacing_m']), 0.56, delta=0.01)
+
+        # Verify SET_SPEED also ramps during READY_TO_START (before takeoff)
+        obs.send_cmd({'cmd_id': 'lw-pre-spd', 'action': 'SET_SPEED', 'speed_scale': 0.75})
+        obs.wait_for(
+            lambda s: abs(float(s.get('formation', {}).get('speed_scale_current', 1.0)) - 0.75) < 0.02,
+            timeout_sec=4.0,
+            desc='LINE_WAVE READY_TO_START speed ramp -> 0.75',
+        )
+        obs.send_cmd({'cmd_id': 'lw-rst-spd', 'action': 'SET_SPEED', 'speed_scale': 1.0})
 
         obs.send_cmd({'cmd_id': 'lw-start', 'action': 'START_SWARM'})
         st_line = obs.wait_for(
@@ -339,6 +358,10 @@ class TestHeadlessROS2EndToEnd(unittest.TestCase):
             desc='LINE_WAVE active',
         )
         self.assertEqual(st_line.get('proximity_mode'), '3d_euclidean')
+        for ns in st_line.get('active_drones', []):
+            if ns in obs.latest_odom:
+                self.assertLessEqual(abs(obs.latest_odom[ns][0]), 0.86)
+                self.assertLessEqual(abs(obs.latest_odom[ns][1]), 0.05)
 
         obs.send_cmd({'cmd_id': 'lw-land1', 'action': 'LAND_DRONE', 'drone_id': 'X3_4'})
         st_line3 = obs.wait_for(

@@ -32,6 +32,7 @@ from ring_geometry import (  # noqa: E402
     LineReconfigSpline,
     PolarReconfigSpline,
     check_line_camera_fov,
+    compute_camera_fov_half_spans,
     compute_line_slot_offsets,
     compute_line_spacing,
     compute_line_unit_vectors,
@@ -40,6 +41,7 @@ from ring_geometry import (  # noqa: E402
     compute_target_line_length,
     compute_target_radius,
     eval_safe_land_z_vz,
+    normalize_camera_wide_axis,
     solve_line_contraction_slots,
     solve_minimum_displacement_slots,
 )
@@ -52,7 +54,7 @@ class UnifiedSwarmPreFlightValidator:
         self,
         num_drones: int = 4,
         radius: float = 0.0,
-        line_spacing: float = 0.70,
+        line_spacing: float = 0.56,
         line_axis_deg: float = 0.0,
         z_base: float = 1.30,
         amplitude: float = 0.25,
@@ -66,7 +68,8 @@ class UnifiedSwarmPreFlightValidator:
         ceiling_height: float = 3.05,
         camera_hfov_deg: float = 80.0,
         camera_aspect_ratio: float = 4.0 / 3.0,
-        fov_margin: float = 0.10,
+        camera_wide_axis: str = 'Y',
+        fov_margin: float = 0.08,
         geofence_half_x: float = 2.00,
         geofence_half_y: float = 2.00,
         geofence_max_z: float = 2.50,
@@ -90,6 +93,7 @@ class UnifiedSwarmPreFlightValidator:
         self.ceiling_height = float(ceiling_height)
         self.camera_hfov_deg = float(camera_hfov_deg)
         self.camera_aspect_ratio = max(0.5, float(camera_aspect_ratio))
+        self.camera_wide_axis = normalize_camera_wide_axis(camera_wide_axis)
         self.fov_margin = max(0.0, float(fov_margin))
         self.geofence_half_x = float(geofence_half_x)
         self.geofence_half_y = float(geofence_half_y)
@@ -99,13 +103,19 @@ class UnifiedSwarmPreFlightValidator:
     def compute_rectangular_fov_bounds(self, n_active: int) -> Tuple[float, float, float]:
         """Return (usable_half_x_m, usable_half_y_m, vfov_deg) at wave crest z_base + |A|."""
         z_crest = self.z_base + self.amplitude
-        clearance = max(0.0, self.ceiling_height - z_crest)
         tan_h = math.tan(math.radians(self.camera_hfov_deg * 0.5))
         tan_v = tan_h / self.camera_aspect_ratio
         vfov_deg = 2.0 * math.degrees(math.atan(tan_v))
         dual_x_bonus = 0.30 if n_active >= 5 else 0.0
-        usable_x = max(0.0, clearance * tan_h + dual_x_bonus - self.fov_margin)
-        usable_y = max(0.0, clearance * tan_v - self.fov_margin)
+        usable_x, usable_y = compute_camera_fov_half_spans(
+            ceiling_height=self.ceiling_height,
+            z_eval=z_crest,
+            camera_hfov_deg=self.camera_hfov_deg,
+            camera_aspect_ratio=self.camera_aspect_ratio,
+            camera_wide_axis=self.camera_wide_axis,
+            dual_camera_offset_x=dual_x_bonus,
+            margin_m=self.fov_margin,
+        )
         return usable_x, usable_y, vfov_deg
 
     def radius_for_count(self, n_active: int) -> float:
@@ -626,7 +636,7 @@ def main() -> None:
     parser.add_argument('--task', type=str, default='both', choices=['both', 'line_wave', 'circular_wave', 'circle_wave'])
     parser.add_argument('--num-drones', type=int, default=4)
     parser.add_argument('--radius', type=float, default=0.0)
-    parser.add_argument('--line-spacing', type=float, default=0.70)
+    parser.add_argument('--line-spacing', type=float, default=0.56)
     parser.add_argument('--line-axis-deg', type=float, default=0.0)
     parser.add_argument('--z-base', type=float, default=1.30)
     parser.add_argument('--amplitude', type=float, default=0.25)
@@ -634,7 +644,8 @@ def main() -> None:
     parser.add_argument('--t-wave', type=float, default=6.0)
     parser.add_argument('--camera-hfov-deg', type=float, default=80.0)
     parser.add_argument('--aspect-ratio', type=float, default=4.0 / 3.0)
-    parser.add_argument('--fov-margin', type=float, default=0.10)
+    parser.add_argument('--camera-wide-axis', type=str, default='Y')
+    parser.add_argument('--fov-margin', type=float, default=0.08)
     parser.add_argument('--output', type=Path, default=default_plot)
     args = parser.parse_args()
 
@@ -649,6 +660,7 @@ def main() -> None:
         t_wave=args.t_wave,
         camera_hfov_deg=args.camera_hfov_deg,
         camera_aspect_ratio=args.aspect_ratio,
+        camera_wide_axis=args.camera_wide_axis,
         fov_margin=args.fov_margin,
     )
     validator.run_checks(args.output, task_filter=args.task)

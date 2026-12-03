@@ -62,8 +62,33 @@ def generate_launch_description() -> LaunchDescription:
     )
     line_spacing_arg = DeclareLaunchArgument(
         'line_spacing',
-        default_value='0.70',
-        description='Inter-drone spacing d (m) for Task 1 Line Wave',
+        default_value='0.56',
+        description='Inter-drone spacing d (m) for Task 1 Line Wave along X-axis (0.56 m fits Gazebo 4:3 X-VFOV)',
+    )
+    line_axis_deg_arg = DeclareLaunchArgument(
+        'line_axis_deg',
+        default_value='0.0',
+        description='Line Wave orientation angle in degrees (0.0 = +X, 90.0 = +Y)',
+    )
+    z_base_arg = DeclareLaunchArgument(
+        'z_base',
+        default_value='1.30',
+        description='Nominal formation altitude z_base (m)',
+    )
+    amplitude_arg = DeclareLaunchArgument(
+        'amplitude',
+        default_value='0.25',
+        description='Vertical traveling wave amplitude A (m)',
+    )
+    camera_wide_axis_arg = DeclareLaunchArgument(
+        'camera_wide_axis',
+        default_value='Y',
+        description="World axis mapped to camera image width HFOV ('Y' for Gazebo pitch=+90 camera)",
+    )
+    camera_aspect_ratio_arg = DeclareLaunchArgument(
+        'camera_aspect_ratio',
+        default_value='1.3333333333',
+        description='Camera width/height aspect ratio (4/3 = 1.3333 for swarm_four.sdf)',
     )
     wait_for_start_cmd_arg = DeclareLaunchArgument(
         'wait_for_start_cmd',
@@ -114,7 +139,12 @@ def generate_launch_description() -> LaunchDescription:
             'task': LaunchConfiguration('task'),
             'task_mode': LaunchConfiguration('task_mode'),
             'enable_line_wave': LaunchConfiguration('enable_line_wave'),
-            'line_spacing': LaunchConfiguration('line_spacing'),
+            'line_spacing': ParameterValue(LaunchConfiguration('line_spacing'), value_type=float),
+            'line_axis_deg': ParameterValue(LaunchConfiguration('line_axis_deg'), value_type=float),
+            'z_base': ParameterValue(LaunchConfiguration('z_base'), value_type=float),
+            'amplitude': ParameterValue(LaunchConfiguration('amplitude'), value_type=float),
+            'camera_wide_axis': LaunchConfiguration('camera_wide_axis'),
+            'camera_aspect_ratio': ParameterValue(LaunchConfiguration('camera_aspect_ratio'), value_type=float),
             'wait_for_start_cmd': ParameterValue(LaunchConfiguration('wait_for_start_cmd'), value_type=bool),
             'floor_z_threshold': ParameterValue(LaunchConfiguration('floor_z_threshold'), value_type=float),
             'd_safe_xy': ParameterValue(LaunchConfiguration('d_safe_xy'), value_type=float),
@@ -142,6 +172,11 @@ def generate_launch_description() -> LaunchDescription:
         task_mode_arg,
         enable_line_wave_arg,
         line_spacing_arg,
+        line_axis_deg_arg,
+        z_base_arg,
+        amplitude_arg,
+        camera_wide_axis_arg,
+        camera_aspect_ratio_arg,
         wait_for_start_cmd_arg,
         floor_z_threshold_arg,
         d_safe_xy_arg,

@@ -14,7 +14,10 @@ profiles:
     num_drones: 4
     unit_mode: "gazebo_si"
     camera_hfov_deg: 80.0
-    camera_aspect_ratio: 1.3333     # 1280x960 (4:3) in swarm_four.sdf
+    camera_aspect_ratio: 1.3333333333     # 1280x960 (4:3) in swarm_four.sdf
+    camera_wide_axis: "Y"                 # Gazebo pitch=+90 yaw=0 maps image width (HFOV) to World Y
+    line_axis: "X"
+    line_spacing: 0.56
     drone_tag_size_m: 0.095319
     origin_tag_size_m: 0.100
     origin_tag_id: 100
@@ -46,7 +49,9 @@ profiles:
     num_drones: 4
     unit_mode: "magis_v2"
     camera_hfov_deg: 80.0
-    camera_aspect_ratio: 1.7778     # 1280x720 (16:9) USB overhead camera
+    camera_aspect_ratio: 1.7777777778     # 1280x720 (16:9) USB overhead camera (controller_node)
+    camera_wide_axis: "X"                 # fit_plane() maps +X_cam (image width) -> World +X
+    line_axis: "X"
     drone_tag_size_m: 0.070
     origin_tag_size_m: 0.100
     origin_tag_id: 100
@@ -223,10 +228,10 @@ thresholds:
     t_wave_s: 6.0
     t_rot_s: 12.0
     circle_radius_m: 0.80
-    line_spacing_m: 0.70
+    line_spacing_m: 0.56
     line_axis: "X"
     ceiling_height_m: 3.05
-    fov_margin_m: 0.10
+    fov_margin_m: 0.08
     dual_cam_half_offset_m: 0.30
     dual_cam_min_drones: 5
     min_floor_z_m: 0.35

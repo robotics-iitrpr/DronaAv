@@ -47,8 +47,8 @@ def generate_launch_description() -> LaunchDescription:
         ),
         DeclareLaunchArgument(
             'line_spacing',
-            default_value='0.70',
-            description='Inter-drone spacing d (m) for Task 1 Line Wave',
+            default_value='0.56',
+            description='Inter-drone spacing d (m) for Task 1 Line Wave along X-axis',
         ),
         DeclareLaunchArgument(
             'wait_for_start_cmd',
