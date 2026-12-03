@@ -12,7 +12,7 @@ from sensor_msgs.msg import CameraInfo, Image
 class ArucoLocalizer(Node):
     CAMERA_HEIGHT = 5.0
     HORIZONTAL_FOV = 1.1
-    MARKER_SIZE = 0.07
+    MARKER_SIZE = 0.14
     MARKER_TO_BASE_Z = 0.052
     R_WORLD_OPTICAL = np.array(
         [[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],

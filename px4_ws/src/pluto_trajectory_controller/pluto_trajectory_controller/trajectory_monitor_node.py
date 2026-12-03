@@ -115,8 +115,9 @@ class TrajectoryMonitor(Node):
             )
 
         self._plt = self._create_plot()
-        self._figure, self._axes, self._lines = self._create_graphs()
-        self._figure.show()
+        self._graphs = self._create_graphs()
+        for figure, _, _ in self._graphs.values():
+            figure.show()
         self._plt.pause(0.001)
         self.timer = self.create_timer(
             1.0 / plot_rate_hz, self._update_graph, clock=self._steady_clock
@@ -140,21 +141,16 @@ class TrajectoryMonitor(Node):
 
     def _create_graphs(self):
         plt = self._plt
-        drone_count = len(self.traces)
-        figure, axes = plt.subplots(
-            drone_count * 2,
-            1,
-            figsize=(11, max(5, 4 * drone_count)),
-            squeeze=False,
-        )
-        figure.suptitle("Trajectory tracking monitor")
-        figure.subplots_adjust(hspace=0.75, top=0.93)
-        graph_axes = {}
-        graph_lines = {}
+        graphs = {}
 
-        for index, trace in enumerate(self.traces.values()):
-            position_axis = axes[index * 2][0]
-            error_axis = axes[index * 2 + 1][0]
+        for trace in self.traces.values():
+            figure, axes = plt.subplots(2, 1, figsize=(10, 7))
+            figure.suptitle(f"{trace.name}: trajectory tracking monitor")
+            figure.subplots_adjust(hspace=0.55, top=0.90)
+            figure.canvas.manager.set_window_title(
+                f"Trajectory monitor - {trace.name}"
+            )
+            position_axis, error_axis = axes
             position_axis.set_title(
                 f"{trace.name}: desired and measured position"
             )
@@ -192,14 +188,13 @@ class TrajectoryMonitor(Node):
             for axis in (position_axis, error_axis):
                 axis.grid(True, alpha=0.3)
                 axis.legend(loc="upper left", ncol=3, fontsize="small")
-            graph_axes[trace.name] = (position_axis, error_axis)
-            graph_lines[trace.name] = (
-                desired_lines,
-                measured_lines,
-                error_lines,
+            graphs[trace.name] = (
+                figure,
+                (position_axis, error_axis),
+                (desired_lines, measured_lines, error_lines),
             )
 
-        return figure, graph_axes, graph_lines
+        return graphs
 
     def _now(self) -> float:
         return self._steady_clock.now().nanoseconds * 1e-9
@@ -256,7 +251,8 @@ class TrajectoryMonitor(Node):
 
             samples = tuple(trace.samples)
             times = [sample[0] for sample in samples]
-            desired_lines, measured_lines, error_lines = self._lines[name]
+            figure, axes, lines = self._graphs[name]
+            desired_lines, measured_lines, error_lines = lines
             for axis_index in range(3):
                 desired_values = [sample[1][axis_index] for sample in samples]
                 measured_values = [sample[2][axis_index] for sample in samples]
@@ -265,7 +261,7 @@ class TrajectoryMonitor(Node):
                 measured_lines[axis_index].set_data(times, measured_values)
                 error_lines[axis_index].set_data(times, error_values)
 
-            for axis in self._axes[name]:
+            for axis in axes:
                 axis.relim()
                 axis.autoscale_view(scalex=False)
                 axis.set_xlim(
@@ -273,8 +269,8 @@ class TrajectoryMonitor(Node):
                     max(self.history_sec, elapsed),
                 )
 
-        self._figure.canvas.draw_idle()
-        self._figure.canvas.flush_events()
+            figure.canvas.draw_idle()
+            figure.canvas.flush_events()
 
 
 def main(args=None):
@@ -287,7 +283,8 @@ def main(args=None):
         pass
     finally:
         if node is not None:
-            node._plt.close(node._figure)
+            for figure, _, _ in node._graphs.values():
+                node._plt.close(figure)
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

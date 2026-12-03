@@ -6,6 +6,9 @@ import re
 import cv2
 
 
+MARKER_SIZE = 0.14
+
+
 def marker_visuals(marker_id, dictionary):
     if hasattr(cv2.aruco, "generateImageMarker"):
         marker = cv2.aruco.generateImageMarker(
@@ -14,13 +17,14 @@ def marker_visuals(marker_id, dictionary):
     else:
         marker = cv2.aruco.drawMarker(dictionary, marker_id, 512, borderBits=1)
 
-    marker_size = 0.07
+    marker_size = MARKER_SIZE
+    backing_size = marker_size + 0.01
     cell_size = marker_size / 6.0
     visuals = [
-        """      <visual name="aruco_backing">
+        f"""      <visual name="aruco_backing">
         <geometry>
           <box>
-            <size>0.075 0.075 0.0004</size>
+            <size>{backing_size:.3f} {backing_size:.3f} 0.0004</size>
           </box>
         </geometry>
         <material>
@@ -71,19 +75,26 @@ def main():
     insert_at = text.index(link_end)
 
     dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
-    for marker_id in range(4):
-        model_name = f"x500_aruco_{marker_id}"
+    config_text = config_template.read_text()
+    model_specs = [("x500_aruco", 0)] + [
+        (f"x500_aruco_{marker_id}", marker_id) for marker_id in range(4)
+    ]
+    for model_name, marker_id in model_specs:
         visuals = marker_visuals(marker_id, dictionary) + "\n"
         model_text = (
             text[:insert_at]
             + visuals
             + text[insert_at:]
-        ).replace("name=\"x500_aruco\"", f'name="{model_name}"', 1)
+        )
+        if model_name != "x500_aruco":
+            model_text = model_text.replace(
+                'name="x500_aruco"', f'name="{model_name}"', 1
+            )
         model_dir = package_dir / "models" / model_name
         model_dir.mkdir(parents=True, exist_ok=True)
         (model_dir / "model.sdf").write_text(model_text)
         config = (
-            config_template.read_text()
+            config_text
             .replace("x500_aruco", model_name)
             .replace("ID 0.", f"ID {marker_id}.")
         )

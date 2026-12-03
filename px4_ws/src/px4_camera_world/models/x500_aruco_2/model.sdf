@@ -28,7 +28,7 @@
       <visual name="aruco_backing">
         <geometry>
           <box>
-            <size>0.075 0.075 0.0004</size>
+            <size>0.150 0.150 0.0004</size>
           </box>
         </geometry>
         <material>
@@ -38,170 +38,170 @@
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_0_0">
-        <pose>-0.02916667 0.02916667 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.05833333 0.05833333 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_0_1">
-        <pose>-0.01750000 0.02916667 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.03500000 0.05833333 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_0_2">
-        <pose>-0.00583333 0.02916667 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.01166667 0.05833333 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_0_3">
-        <pose>0.00583333 0.02916667 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>0.01166667 0.05833333 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_0_4">
-        <pose>0.01750000 0.02916667 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>0.03500000 0.05833333 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_0_5">
-        <pose>0.02916667 0.02916667 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>0.05833333 0.05833333 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_1_0">
-        <pose>-0.02916667 0.01750000 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.05833333 0.03500000 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_1_1">
-        <pose>-0.01750000 0.01750000 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.03500000 0.03500000 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_1_2">
-        <pose>-0.00583333 0.01750000 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.01166667 0.03500000 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_1_5">
-        <pose>0.02916667 0.01750000 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>0.05833333 0.03500000 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_2_0">
-        <pose>-0.02916667 0.00583333 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.05833333 0.01166667 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_2_1">
-        <pose>-0.01750000 0.00583333 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.03500000 0.01166667 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_2_2">
-        <pose>-0.00583333 0.00583333 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.01166667 0.01166667 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_2_5">
-        <pose>0.02916667 0.00583333 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>0.05833333 0.01166667 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_3_0">
-        <pose>-0.02916667 -0.00583333 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.05833333 -0.01166667 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_3_1">
-        <pose>-0.01750000 -0.00583333 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.03500000 -0.01166667 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_3_2">
-        <pose>-0.00583333 -0.00583333 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.01166667 -0.01166667 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_3_4">
-        <pose>0.01750000 -0.00583333 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>0.03500000 -0.01166667 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_3_5">
-        <pose>0.02916667 -0.00583333 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>0.05833333 -0.01166667 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_4_0">
-        <pose>-0.02916667 -0.01750000 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.05833333 -0.03500000 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_4_3">
-        <pose>0.00583333 -0.01750000 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>0.01166667 -0.03500000 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_4_5">
-        <pose>0.02916667 -0.01750000 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>0.05833333 -0.03500000 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_5_0">
-        <pose>-0.02916667 -0.02916667 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.05833333 -0.05833333 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_5_1">
-        <pose>-0.01750000 -0.02916667 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.03500000 -0.05833333 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_5_2">
-        <pose>-0.00583333 -0.02916667 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>-0.01166667 -0.05833333 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_5_3">
-        <pose>0.00583333 -0.02916667 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>0.01166667 -0.05833333 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_5_4">
-        <pose>0.01750000 -0.02916667 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>0.03500000 -0.05833333 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>
       <visual name="aruco_2_cell_5_5">
-        <pose>0.02916667 -0.02916667 0.00035 0 0 0</pose>
-        <geometry><box><size>0.01166667 0.01166667 0.0002</size></box></geometry>
+        <pose>0.05833333 -0.05833333 0.00035 0 0 0</pose>
+        <geometry><box><size>0.02333333 0.02333333 0.0002</size></box></geometry>
         <material><ambient>0 0 0 1</ambient><diffuse>0 0 0 1</diffuse></material>
         <cast_shadows>false</cast_shadows>
       </visual>

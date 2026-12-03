@@ -67,7 +67,7 @@ def generate_launch_description():
             default_value="0.0",
             description="Line translation distance along +Y in meters",
         ),
-        DeclareLaunchArgument("wave_amp", default_value="0.15"),
+        DeclareLaunchArgument("wave_amp", default_value="0.3"),
         DeclareLaunchArgument("wave_period", default_value="6.0"),
         DeclareLaunchArgument("wave_cycles", default_value="20"),
         DeclareLaunchArgument("t_lift", default_value="2.5"),
