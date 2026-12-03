@@ -1774,11 +1774,13 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         }
       }
 
-      // Hardware Pluto fan-out: if /swarm/arm is not subscribed or per-drone /d{id}_arm SetBool services exist
-      if (
-        cur.topicConfig.profileId === 'hardware_pluto' &&
-        (action === 'arm' || action === 'disarm')
-      ) {
+      // Hardware Pluto fan-out: trigger per-drone /d{id}_arm SetBool services whenever configured
+      // (preserve even if user customized fleet size/tag IDs in ConfigMapperDrawer).
+      const usesSetBoolArm =
+        cur.topicConfig.profileId === 'hardware_pluto' ||
+        (cur.topicConfig.commands.per_drone_arm?.transport === 'service' &&
+          cur.topicConfig.commands.per_drone_arm?.interfaceType === 'std_srvs/srv/SetBool');
+      if (usesSetBoolArm && (action === 'arm' || action === 'disarm')) {
         const wantArm = action === 'arm';
         const targetSlots = wantArm
           ? cur.topicConfig.drones
@@ -1786,8 +1788,10 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
               const liveD = cur.drones[idx];
               return !liveD || liveD.selfHealingStatus !== 'EVICTED';
             });
+        const srvTemplate =
+          cur.topicConfig.commands.per_drone_arm?.targetTemplate || '/{ns}_arm';
         const srvTargets = targetSlots
-          .map((s) => `/${s.namespace}_arm`)
+          .map((s, idx) => resolveTopicTemplate(srvTemplate, s, idx))
           .filter((srvName) =>
             cur.discoveredServices.some(
               (srv) => srv.name === srvName && srv.callable
@@ -2045,12 +2049,12 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
       const idx = cur.topicConfig.drones.findIndex(
         (d) => d.namespace === droneNamespace
       );
-      // On physical Pluto hardware, always send direct /dN_arm SetBool(false) to trajectory_controller
-      if (
-        cur.sourceMode === 'live' &&
-        cur.topicConfig.profileId === 'hardware_pluto' &&
-        idx >= 0
-      ) {
+      // On physical Pluto hardware (or custom SetBool arm mapping), send direct /dN_arm SetBool(false)
+      const usesSetBoolDisarm =
+        cur.topicConfig.profileId === 'hardware_pluto' ||
+        (cur.topicConfig.commands.per_drone_disarm?.transport === 'service' &&
+          cur.topicConfig.commands.per_drone_disarm?.interfaceType === 'std_srvs/srv/SetBool');
+      if (cur.sourceMode === 'live' && usesSetBoolDisarm && idx >= 0) {
         await get().executeCommand('per_drone_disarm', idx);
       }
       const cmdTopic = cur.topicConfig.swarmCommandTopic || '/swarm/command';

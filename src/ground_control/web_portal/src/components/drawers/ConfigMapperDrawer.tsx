@@ -57,7 +57,6 @@ export const ConfigMapperDrawer: React.FC = () => {
           : `X3_${id1}`;
     setDraft((d) => ({
       ...d,
-      profileId: 'custom',
       drones: [
         ...d.drones,
         {
@@ -75,7 +74,6 @@ export const ConfigMapperDrawer: React.FC = () => {
     if (draft.drones.length <= 1) return;
     setDraft((d) => ({
       ...d,
-      profileId: 'custom',
       drones: d.drones.filter((_, i) => i !== idx),
     }));
   };
@@ -282,7 +280,6 @@ export const ConfigMapperDrawer: React.FC = () => {
                       const val = e.target.value;
                       setDraft((d) => ({
                         ...d,
-                        profileId: 'custom',
                         drones: d.drones.map((item, i) =>
                           i === idx ? { ...item, namespace: val } : item
                         ),
@@ -301,7 +298,6 @@ export const ConfigMapperDrawer: React.FC = () => {
                       const tag = Number(e.target.value);
                       setDraft((d) => ({
                         ...d,
-                        profileId: 'custom',
                         drones: d.drones.map((item, i) =>
                           i === idx ? { ...item, arucoId: tag } : item
                         ),
