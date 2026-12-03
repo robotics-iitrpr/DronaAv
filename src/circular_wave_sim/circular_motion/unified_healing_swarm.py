@@ -1982,12 +1982,9 @@ class UnifiedHealingSwarmNode(Node):
             return
 
         if not self.center_locked:
-            self.center_x = sum(
-                self.fault_monitor.records[ns].x for ns in self.active_drones
-            ) / float(len(self.active_drones))
-            self.center_y = sum(
-                self.fault_monitor.records[ns].y for ns in self.active_drones
-            ) / float(len(self.active_drones))
+            # Always anchor formation center at world origin (0.0, 0.0) regardless of where drones arm
+            self.center_x = 0.0
+            self.center_y = 0.0
             self.center_locked = True
 
         for ns in self.active_drones:
