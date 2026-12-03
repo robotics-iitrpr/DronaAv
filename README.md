@@ -126,7 +126,7 @@ Open **`http://127.0.0.1:5173/`** in your browser (mode **`LIVE WS`**, profile *
 3. **Bench Arming vs. Live Flight Arming:**
    * Keep **props off** for initial bench tests. Click **`Cal ACC`** while level if needed.
    * **No-cam bench arm test:** Toggle **`Bypass Localization`** ON to bypass missing `/d1_odom` and test **`ARM SWARM`** / per-drone **`Arm`** + **`REMOTE E-STOP`**.
-   * **With camera localization active (`/d1_odom` streaming):** Click **`ARM SWARM`** (2-step confirm calls `/d1_arm` `SetBool` + `/swarm/arm`) -> click **`Takeoff`** (`/swarm/takeoff`). `unified_healing_swarm` stays on the ground until armed + takeoff, then climbs to `HOVER` (`z_base=0.80 m`).
+   * **With camera localization active (`/d1_odom` streaming):** Click **`ARM SWARM`** (2-step confirm syncs `/swarm/set_task` and calls `/d1_arm` `SetBool` + `/swarm/arm`), which immediately launches `WAITING_ODOM -> TAKEOFF` (`z_base=0.80 m`) into the active task. The tuned C270 exposure/gain/brightness settings in [`config/camera_settings.yaml`](config/camera_settings.yaml) are applied automatically on `/dev/video<camera_index>`.
 
 4. **Zero-Terminal Trajectory Switcher (`Hover` <-> `Move +X` <-> `Line Wave` <-> `Circular Wave`):**
    * Use the top-bar mode tabs (**`Hover`**, **`Move +X`**, **`Line Wave`**, **`Circular Wave`**) and the **Live Trajectory Config** bar (`z_base`, `ΔX`, `ΔY`, `Radius`, `Spacing`, `Amp` + **`Apply / Sync Task Live`**) to switch trajectories cleanly mid-flight via JSON `/swarm/set_task` without E-Stopping or opening extra terminals.
@@ -141,24 +141,79 @@ Open **`http://127.0.0.1:5173/`** in your browser (mode **`LIVE WS`**, profile *
 
 ---
 
-## 6. Multi-Drone Swarming (`1..4` Drones)
+## 6. Running `N` Drones (`1..4` Drones) & Testing Formations
 
-`swarm_hardware_gcs.launch.py` scales identically from `num_drones:=1` up to `4`:
+`swarm_hardware_gcs.launch.py` scales from `num_drones:=1` up to `num_drones:=4`. All drones and the ground laptop must be connected to the **same external 2.4 GHz Wi-Fi router/hotspot** (see Section 4).
 
+### A. One-Time Network Provisioning for `N` Drones
+
+1. Connect your laptop one by one to each Pluto drone's `192.168.4.1` AP and run `ros2 run plutodrone pluto_config_wifi` with the **same** router/hotspot SSID (no spaces) and password, then power-cycle each drone.
+2. Connect your laptop back to that shared router/hotspot and note each drone's DHCP IP (`<IP_1>`, `<IP_2>`, ..., `<IP_N>`). Verify reachability for every drone before launching:
+   ```bash
+   for ip in <IP_1> <IP_2>; do ping -c 2 "$ip" && nc -zv "$ip" 23; done
+   ```
+
+### B. Drone ID <-> ArUco Marker Mapping (`N` Drones)
+
+Pass matching counts in `num_drones:=N` and comma-separated `marker_ids`:
+* `num_drones:=2` with `marker_ids:=0,1` maps **Marker `0` -> `d1` (`drone1_ip_address`, `/d1_odom`)** and **Marker `1` -> `d2` (`drone2_ip_address`, `/d2_odom`)**.
+* `num_drones:=3` with `marker_ids:=0,1,2` adds **Marker `2` -> `d3`**, and `num_drones:=4` with `marker_ids:=0,1,2,3` adds **Marker `3` -> `d4`**.
+* Place drones on the floor inside the calibrated area separated by at least **0.5 m**. Minimum collision-safe formation geometry enforced by `ring_geometry.py` (`d_safe = 0.40 m`):
+  * **`circular_wave`** (requires `N >= 2`; `N = 1` falls back to centroid hover): `R = 0.50 m` (`N=2`), `R = 0.65 m` (`N=3`), `R = 0.80 m` (`N=4`).
+  * **`line_wave`** (requires `N >= 2`): equidistant slots spaced by `line_spacing >= 0.70 m`.
+
+### C. Launch Commands for `N` Drones (Example: `N=2` and `N=4`)
+
+First source ROS 2 and the workspace:
 ```bash
-ros2 launch bringup swarm_hardware_gcs.launch.py \
-  num_drones:=4 \
-  drone1_ip_address:=192.168.1.101 \
-  drone2_ip_address:=192.168.1.102 \
-  drone3_ip_address:=192.168.1.103 \
-  drone4_ip_address:=192.168.1.104 \
-  marker_ids:=0,1,2,3 \
-  task:=hover \
-  z_base:=0.80
+cd ~/DronaAv
+source /opt/ros/jazzy/setup.zsh   # or setup.bash
+source install/setup.zsh
 ```
 
-* Per-drone comms (`plutonode`, `plutoserver`) and controllers (`pluto_trajectory_controller_d1..d4`) run independently per `drone_id`.
-* Single overhead `aruco_localization` tracks `marker_ids` into `/d1_odom .. /d4_odom`.
+* **2 Drones (`N=2`, set `task:=hover | move_x | line_wave | circular_wave`):**
+  ```bash
+  ros2 launch bringup swarm_hardware_gcs.launch.py \
+    num_drones:=2 \
+    drone1_ip_address:=<IP_1> \
+    drone2_ip_address:=<IP_2> \
+    marker_ids:=0,1 \
+    camera_index:=2 \
+    calibration_file:=/home/yash/DronaAv/config/camera_calibration.npz \
+    north_angle_deg:=171.0 \
+    z_base:=0.80 \
+    task:=hover
+  ```
+
+* **4 Drones (`N=4`):**
+  ```bash
+  ros2 launch bringup swarm_hardware_gcs.launch.py \
+    num_drones:=4 \
+    drone1_ip_address:=192.168.1.101 \
+    drone2_ip_address:=192.168.1.102 \
+    drone3_ip_address:=192.168.1.103 \
+    drone4_ip_address:=192.168.1.104 \
+    marker_ids:=0,1,2,3 \
+    camera_index:=2 \
+    calibration_file:=/home/yash/DronaAv/config/camera_calibration.npz \
+    north_angle_deg:=171.0 \
+    z_base:=0.80 \
+    task:=circular_wave
+  ```
+
+### D. Pre-Flight Check, Arming & Formation Switching
+
+1. Open **`http://127.0.0.1:5173/`** (`LIVE WS` -> `hardware_pluto`) and verify all `N` drones show live `/d1_odom .. /dN_odom` updates and `CONNECTED`.
+2. Click **`ARM SWARM`** — all `N` drones arm together and immediately climb (`TAKEOFF`) into the selected formation (`Hover`, `Move +X`, `Line Wave`, or `Circular Wave`).
+3. Switch formations live in the top bar without relaunching, or from a second terminal:
+   ```bash
+   ros2 topic echo /swarm/state --once
+   ros2 topic pub --once /swarm/set_task std_msgs/msg/String '{data: "{\"task\": \"line_wave\", \"z_base\": 0.80, \"line_spacing\": 0.70, \"amplitude\": 0.20, \"t_wave\": 6.0}"}'
+   ros2 topic pub --once /swarm/set_task std_msgs/msg/String '{data: "{\"task\": \"circular_wave\", \"z_base\": 0.80, \"radius\": 0.50, \"amplitude\": 0.20, \"t_rot\": 12.0, \"t_wave\": 6.0}"}'
+   ```
+
+* Per-drone comms (`plutonode`, `plutoserver`) and controllers (`pluto_trajectory_controller_d1..dN`) run independently per `drone_id`.
+* Single overhead `aruco_localization` tracks `marker_ids` into `/d1_odom .. /dN_odom`.
 * `unified_healing_swarm` locks formation centroid `(center_x, center_y)`, enforces `d_safe >= 0.40 m` (`compute_target_radius` / `compute_line_spacing` + Hungarian non-crossing slot assignment in `ring_geometry.py`), runs phase-shifted wave coordination, and performs `3.0s FAULT_FLY_GRACE -> 3.0s FAULT_HOVER_WAIT -> KILL_AND_CLEAR -> LEVEL_Z -> RECONFIG_XY` self-healing if any single drone drops out.
 
 For offline UI/trajectory dry-runs without hardware, open `http://127.0.0.1:5173/` (or run `npm run dev` in `src/ground_control/web_portal`) and select **`MOCK`**.
