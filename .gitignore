@@ -18,8 +18,8 @@ TRIM_MAX:
 *.csv
 *.csv.*
 *.zip
-src/ground_control/web_portal/node_modules/
-src/ground_control/web_portal/dist/
+# src/ground_control/web_portal/node_modules/
+# src/ground_control/web_portal/dist/
 preflight_logs/
 
 # Local calibration backups
