@@ -231,6 +231,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 interface FloatingPos {
   left: number;
   top: number;
+  maxHeight?: number;
 }
 
 function computeFloatingCardPosition(
@@ -245,13 +246,13 @@ function computeFloatingCardPosition(
   const gap = 14;
   const minX = margin;
   const maxX = Math.max(minX, vw - cardW - margin);
-  const minY = headerH + margin;
-  const maxY = Math.max(minY, vh - cardH - margin);
+  const headerMinY = headerH + margin;
+  const maxY = Math.max(headerMinY, vh - cardH - margin);
 
   if (anchorRects.length === 0) {
     return {
       left: Math.round(Math.max(minX, Math.min(maxX, (vw - cardW) / 2))),
-      top: Math.round(Math.max(minY, Math.min(maxY, (vh - cardH) / 2))),
+      top: Math.round(Math.max(headerMinY, Math.min(maxY, (vh - cardH) / 2))),
     };
   }
 
@@ -267,7 +268,8 @@ function computeFloatingCardPosition(
   }
 
   const clampX = (x: number) => Math.round(Math.max(minX, Math.min(maxX, x)));
-  const clampY = (y: number) => Math.round(Math.max(minY, Math.min(maxY, y)));
+  const clampYHeader = (y: number) =>
+    Math.round(Math.max(headerMinY, Math.min(maxY, y)));
   const centerX = (minLeft + maxRight) / 2 - cardW / 2;
   const centerY = (minTop + maxBottom) / 2 - cardH / 2;
 
@@ -275,40 +277,48 @@ function computeFloatingCardPosition(
   if (vh - maxBottom - margin >= cardH + gap) {
     return {
       left: clampX(centerX),
-      top: clampY(maxBottom + gap),
+      top: clampYHeader(maxBottom + gap),
     };
   }
-  // 2. Above
-  if (minTop - minY >= cardH + gap) {
+  // 2. Above (preferring below sticky header first)
+  if (minTop - headerMinY >= cardH + gap) {
     return {
       left: clampX(centerX),
-      top: clampY(minTop - cardH - gap),
+      top: Math.round(minTop - cardH - gap),
     };
   }
   // 3. Right
   if (vw - maxRight - margin >= cardW + gap) {
     return {
       left: clampX(maxRight + gap),
-      top: clampY(centerY),
+      top: clampYHeader(centerY),
     };
   }
   // 4. Left
   if (minLeft - margin >= cardW + gap) {
     return {
       left: clampX(minLeft - cardW - gap),
-      top: clampY(centerY),
+      top: clampYHeader(centerY),
     };
   }
 
-  // 5. Fallback: pick side with most vertical clearance and clamp strictly inside safe bounds
-  const spaceBelow = Math.max(0, vh - maxBottom - margin);
-  const spaceAbove = Math.max(0, minTop - minY);
+  // 5. Above up to top viewport margin (fixed z-[46] card clears target with 0 px overlap)
+  const availAbove = Math.floor(minTop - gap - margin);
+  const availBelow = Math.floor(vh - (maxBottom + gap) - margin);
+  if (availAbove >= availBelow) {
+    const capH = Math.max(200, availAbove);
+    const usedH = Math.min(cardH, capH);
+    return {
+      left: clampX(centerX),
+      top: Math.max(margin, Math.round(minTop - gap - usedH)),
+      ...(cardH > availAbove ? { maxHeight: capH } : {}),
+    };
+  }
+  const capH = Math.max(200, availBelow);
   return {
     left: clampX(centerX),
-    top:
-      spaceBelow >= spaceAbove
-        ? clampY(maxBottom + gap)
-        : clampY(minTop - cardH - gap),
+    top: Math.round(maxBottom + gap),
+    ...(cardH > availBelow ? { maxHeight: capH } : {}),
   };
 }
 
@@ -355,6 +365,7 @@ export const OnboardingTour: React.FC = () => {
     left: 24,
     top: 84,
   });
+  const [cardSizeTick, setCardSizeTick] = useState(0);
 
   const scrollRafRef = useRef<number | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -677,6 +688,15 @@ export const OnboardingTour: React.FC = () => {
     };
   }, [tour.active]);
 
+  // Observe floating card size changes so multi-line cards never drift onto target cutouts
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!tour.active || !el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => setCardSizeTick((t) => t + 1));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [tour.active, step?.id]);
+
   // Auto-position floating card relative to step target rects whenever card size or target rects update
   useLayoutEffect(() => {
     if (!tour.active || !step || step.cardPlacement !== 'auto') return;
@@ -690,17 +710,22 @@ export const OnboardingTour: React.FC = () => {
         (r.kind === 'estop' && step.anchors.includes('remote-estop')) ||
         (r.kind === 'toggle' && step.anchors.includes('tour-toggle'))
     );
-    setFloatingPos(
-      computeFloatingCardPosition(
-        anchorBoxes,
-        cw,
-        ch,
-        viewport.w,
-        viewport.h,
-        viewport.headerH
-      )
+    const nextPos = computeFloatingCardPosition(
+      anchorBoxes,
+      cw,
+      ch,
+      viewport.w,
+      viewport.h,
+      viewport.headerH
     );
-  }, [tour.active, step, rects, viewport, quickJumpOpen]);
+    setFloatingPos((prev) =>
+      prev.left === nextPos.left &&
+      prev.top === nextPos.top &&
+      prev.maxHeight === nextPos.maxHeight
+        ? prev
+        : nextPos
+    );
+  }, [tour.active, step, rects, viewport, quickJumpOpen, cardSizeTick]);
 
   if (!tour.active || !step) return null;
 
@@ -1102,8 +1127,14 @@ export const OnboardingTour: React.FC = () => {
       {step.cardPlacement === 'auto' && (
         <div
           ref={cardRef}
-          style={{ left: floatingPos.left, top: floatingPos.top }}
-          className="pointer-events-auto fixed z-[46] w-[380px] max-w-[calc(100vw-24px)] rounded-2xl border-2 border-[#0284C7] bg-white shadow-2xl transition-[left,top] duration-150"
+          style={{
+            left: floatingPos.left,
+            top: floatingPos.top,
+            ...(floatingPos.maxHeight
+              ? { maxHeight: floatingPos.maxHeight }
+              : {}),
+          }}
+          className="pointer-events-auto fixed z-[46] flex w-[380px] max-w-[calc(100vw-24px)] flex-col rounded-2xl border-2 border-[#0284C7] bg-white shadow-2xl transition-[left,top] duration-150"
         >
           {/* Card Header */}
           <div className="flex items-center justify-between gap-2 rounded-t-2xl border-b border-[#D6E6F7] bg-[#F8FBFF] px-4 py-2.5">
@@ -1138,7 +1169,11 @@ export const OnboardingTour: React.FC = () => {
           </div>
 
           {/* Card Body */}
-          <div className="max-h-[calc(100vh-220px)] overflow-y-auto p-4">
+          <div
+            className={`min-h-0 flex-1 overflow-y-auto p-4 ${
+              floatingPos.maxHeight ? '' : 'max-h-[calc(100vh-220px)]'
+            }`}
+          >
             <h3 className="text-sm font-extrabold text-[#0F172A]">
               {step.title}
             </h3>

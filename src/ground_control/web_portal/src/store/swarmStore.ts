@@ -909,7 +909,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
           if (typeof snap.hover_frozen === 'boolean') {
             set({ hoverFrozen: snap.hover_frozen });
           }
-          if (snap.formation) {
+          if (snap.formation && !get().preFlightOpen) {
             const curForm = get().formationParams;
             const formPatch: Partial<FormationParams> = {};
             if (typeof snap.formation.line_axis_deg === 'number') {

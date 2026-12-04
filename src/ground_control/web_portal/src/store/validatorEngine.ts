@@ -351,14 +351,14 @@ export function evaluateClientAlgoValidation(
       `Crest footprint (±${maxAbsX.toFixed(2)}x${maxAbsY.toFixed(2)} m) clips ${clippedAxis} of ${hfovDeg.toFixed(0)}°/${vfovDeg.toFixed(1)}° rectangular frustum!`,
       `Reduce radius/spacing <= ${Math.min(usableHalfX, usableHalfY).toFixed(2)} m or lower z_base + A.`
     );
-  } else if (worstFovMargin < 0.1) {
+  } else if (worstFovMargin < 0.015) {
     fovCheck = makeCheck(
       'ADVISORY',
       Number(worstFovMargin.toFixed(3)),
       'm',
-      '>= 0.10 m margin',
+      '>= 0.015 m margin',
       'algo',
-      `Crest footprint leaves ${worstFovMargin.toFixed(2)} m optical margin on ${clippedAxis}.`,
+      `Crest footprint leaves ${worstFovMargin.toFixed(3)} m optical margin on ${clippedAxis}.`,
       'Reduce radius or amplitude slightly to avoid lens-border corner jitter.'
     );
   } else {
@@ -651,8 +651,13 @@ export function evaluateTopBarGateSummary(
       item.importance ?? getCheckImportance(key, profDef, item.status, isPipe);
     if (imp === 'REQUIRED') {
       requiredTotal += 1;
-      if (item.status === 'NOMINAL') {
+      const isAlgoAdvisory = bucket === 'algo' && item.status === 'ADVISORY';
+      if (item.status === 'NOMINAL' || isAlgoAdvisory) {
         requiredPassed += 1;
+        if (isAlgoAdvisory) {
+          optionalIssues += 1;
+          hasAlgoOptionalIssue = true;
+        }
       } else {
         requiredIssues += 1;
         if (bucket === 'sensors') hasSensorsRequiredIssue = true;

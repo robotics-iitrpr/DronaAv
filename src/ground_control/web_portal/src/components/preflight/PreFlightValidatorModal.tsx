@@ -323,10 +323,14 @@ export const PreFlightValidatorModal: React.FC = () => {
       : { cls: 'bg-[#E11D48] text-white', label: 'PENDING' };
 
   const algoChecksArr = Object.values(algo.checks);
-  const algoReqIssues = algoChecksArr.filter(
+  const algoReqCrit = algoChecksArr.filter(
     (c) =>
-      c.status !== 'NOMINAL' &&
-      c.status !== 'N/A' &&
+      (c.status === 'CRITICAL' || c.status === 'PENDING') &&
+      (c.importance ?? 'REQUIRED') === 'REQUIRED'
+  ).length;
+  const algoReqAdv = algoChecksArr.filter(
+    (c) =>
+      c.status === 'ADVISORY' &&
       (c.importance ?? 'REQUIRED') === 'REQUIRED'
   ).length;
   const algoOptIssues = algoChecksArr.filter(
@@ -336,11 +340,13 @@ export const PreFlightValidatorModal: React.FC = () => {
       c.importance === 'OPTIONAL'
   ).length;
   const algoBadge =
-    algoReqIssues > 0
-      ? { cls: 'bg-[#E11D48] text-white', label: `CRIT (${algoReqIssues})` }
-      : algoOptIssues > 0
-        ? { cls: 'bg-amber-500 text-white', label: `OPT (${algoOptIssues})` }
-        : { cls: 'bg-emerald-600 text-white', label: 'OK' };
+    algoReqCrit > 0
+      ? { cls: 'bg-[#E11D48] text-white', label: `CRIT (${algoReqCrit})` }
+      : algoReqAdv > 0
+        ? { cls: 'bg-amber-500 text-white', label: `WARN (${algoReqAdv})` }
+        : algoOptIssues > 0
+          ? { cls: 'bg-amber-500 text-white', label: `OPT (${algoOptIssues})` }
+          : { cls: 'bg-emerald-600 text-white', label: 'OK' };
 
   const handleWarningClick = (w: ValidatorWarningEntry) => {
     const hopKeys = Object.keys(snapshot.pipeline_health?.hops ?? {});
