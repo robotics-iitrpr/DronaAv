@@ -4,8 +4,8 @@ Launches:
   - plutodrone + plutoserver (d1..dN) with unified /dN_fc_status, safe motor test & ACC cal
   - pluto_localization (single-node multi-marker ArUco tracking -> /d1..dN_odom + /overhead_camera/aruco_debug + /aruco/diagnostics)
   - pluto_trajectory_controller (d1..dN) using flight-validated controller_node PID & battery-comp rc_hover
-  - circular_wave_sim/unified_healing_swarm (Task 1 Line Wave & Task 2 Circular Wave -> /d1..dN_trajectory_setpoint)
-  - ground_control (WebSocket :8765, MJPEG :8080, Pre-Flight Validator profile:=hardware_pluto)
+  - pluto_trajectory_controller/unified_healing_swarm (Task 1 Line Wave & Task 2 Circular Wave -> /d1..dN_trajectory_setpoint)
+  - ground_control (WebSocket :8765, MJPEG :8080, static Web UI :5173, Pre-Flight Validator profile:=hardware_pluto)
 """
 
 import os
@@ -48,24 +48,12 @@ def _build_nodes(context):
     headless = LaunchConfiguration('headless').perform(context).lower() == 'true'
     use_odom_yaw = LaunchConfiguration('use_odom_yaw').perform(context).lower() == 'true'
     telemetry_poll_divider = int(LaunchConfiguration('telemetry_poll_divider').perform(context))
-    use_camera_bridge = LaunchConfiguration('use_camera_bridge').perform(context).lower() == 'true'
     enable_planner = LaunchConfiguration('enable_planner').perform(context).lower() == 'true'
     serve_static_ui = LaunchConfiguration('serve_static_ui').perform(context)
     ui_port = LaunchConfiguration('ui_port').perform(context)
     pid_params = _resolve_pid_config_list()
 
     actions = []
-
-    if use_camera_bridge:
-        actions.append(
-            Node(
-                package='camera_bridge',
-                executable='camera_server',
-                name='camera_bridge',
-                parameters=[{'port': 8082}],
-                output='screen',
-            )
-        )
 
     for did in range(1, num_drones + 1):
         ip = LaunchConfiguration(f'drone{did}_ip_address').perform(context)
@@ -115,7 +103,7 @@ def _build_nodes(context):
                 'marker_size_cm': marker_size_cm,
                 'camera_index': camera_index,
                 'camera_device': camera_device,
-                'camera_topic': '/camera/image_raw' if (use_camera_bridge and not camera_topic) else camera_topic,
+                'camera_topic': camera_topic,
                 'calibration_file': calibration_file,
                 'floor_calibration_file': floor_calibration_file,
                 'north_angle_deg': north_angle_deg,
@@ -132,7 +120,7 @@ def _build_nodes(context):
     if enable_planner:
         actions.append(
             Node(
-                package='circular_wave_sim',
+                package='pluto_trajectory_controller',
                 executable='unified_healing_swarm',
                 name='unified_healing_swarm',
                 parameters=[{
@@ -193,7 +181,6 @@ def generate_launch_description():
         DeclareLaunchArgument('headless', default_value='true'),
         DeclareLaunchArgument('use_odom_yaw', default_value='true'),
         DeclareLaunchArgument('telemetry_poll_divider', default_value='3'),
-        DeclareLaunchArgument('use_camera_bridge', default_value='false'),
         DeclareLaunchArgument('enable_planner', default_value='true'),
         DeclareLaunchArgument('serve_static_ui', default_value='true', description='Serve built Web Portal on ui_port'),
         DeclareLaunchArgument('ui_port', default_value='5173', description='HTTP port for static GCS Web Portal'),
