@@ -17,7 +17,47 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from camera_calibration.paths import resolve_project_path
+try:
+    from camera_calibration.paths import resolve_project_path
+except ImportError:
+    def resolve_project_path(path, default_subdir='config'):
+        """Fallback workspace-aware path resolver when camera_calibration.paths is unavailable."""
+        raw = os.path.expanduser(str(path or '').strip())
+        if not raw or os.path.isabs(raw):
+            return raw
+
+        roots = []
+        for var in ('DRONAAV_ROOT', 'DRONAAV_WS', 'DRONAAV_CONFIG_DIR'):
+            val = os.environ.get(var, '').strip()
+            if val:
+                p = os.path.abspath(os.path.expanduser(val))
+                if var == 'DRONAAV_CONFIG_DIR':
+                    roots.append(os.path.dirname(p))
+                roots.append(p)
+        if not roots:
+            for base in (os.path.dirname(os.path.realpath(__file__)), os.getcwd()):
+                cur = os.path.abspath(base)
+                while True:
+                    if os.path.isdir(os.path.join(cur, 'src', 'bringup')) or (
+                        os.path.isdir(os.path.join(cur, 'config')) and os.path.isdir(os.path.join(cur, 'src'))
+                    ):
+                        roots.append(cur)
+                        break
+                    parent = os.path.dirname(cur)
+                    if parent == cur:
+                        break
+                    cur = parent
+            roots.append(os.getcwd())
+
+        for root in roots:
+            cand = os.path.abspath(os.path.join(root, raw))
+            if os.path.isfile(cand):
+                return cand
+        base_root = roots[0] if roots else os.getcwd()
+        if os.path.dirname(raw):
+            return os.path.abspath(os.path.join(base_root, raw))
+        target_dir = os.path.join(base_root, default_subdir) if default_subdir else base_root
+        return os.path.abspath(os.path.join(target_dir, os.path.basename(raw) or raw))
 
 
 def _resolve_pid_config_list():

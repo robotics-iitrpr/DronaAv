@@ -2728,6 +2728,32 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
             700
           );
         }
+        if (!cur.preflightSnapshot.validator_node_online || !canMotorTopic) {
+          const directTargets =
+            req.scope === 'swarm' && (req.mode ?? 'sequential') === 'sequential'
+              ? targetDrones.slice(0, 1)
+              : targetDrones;
+          for (const ns of directTargets) {
+            const droneMotorTopic = `/${ns}_motor_test`;
+            const canDroneMotorTopic = cur.discoveredTopics.some(
+              (t) => t.name === droneMotorTopic && t.publishable
+            );
+            if (!canDroneMotorTopic) continue;
+            await runtimeWsClient.dispatchRawPublish(
+              droneMotorTopic,
+              'std_msgs/msg/String',
+              {
+                data: JSON.stringify({
+                  action: 'SPIN',
+                  motors: targetMotors,
+                  pwm: safePwm,
+                  duration_ms: safeDur,
+                }),
+              },
+              700
+            );
+          }
+        }
       }
 
       pushLog(
@@ -2761,6 +2787,29 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
                 action: 'STOP_ALL',
                 stop: true,
                 pwm: MOTOR_TEST_LIMITS.idlePwm,
+              }),
+            },
+            700
+          );
+        }
+        const droneNamespaces = new Set([
+          ...cur.topicConfig.drones.map((d) => d.namespace),
+          ...cur.drones.map((d) => d.namespace),
+        ]);
+        for (const namespace of droneNamespaces) {
+          const droneMotorTopic = `/${namespace}_motor_test`;
+          const canDroneMotorTopic = cur.discoveredTopics.some(
+            (t) => t.name === droneMotorTopic && t.publishable
+          );
+          if (!canDroneMotorTopic) continue;
+          await runtimeWsClient.dispatchRawPublish(
+            droneMotorTopic,
+            'std_msgs/msg/String',
+            {
+              data: JSON.stringify({
+                action: 'STOP',
+                pwm: MOTOR_TEST_LIMITS.idlePwm,
+                duration_ms: 0,
               }),
             },
             700

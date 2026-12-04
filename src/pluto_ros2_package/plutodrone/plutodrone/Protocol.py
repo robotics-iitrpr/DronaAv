@@ -91,7 +91,7 @@ def build_safe_motor_pulse(
     raw_dur = int(request.get('duration_ms', 1200))
     safe_dur = max(100, min(eff_max_dur, raw_dur))
 
-    slots_map = list(motor_msp_slots) if len(motor_msp_slots) == 4 else [4, 5, 6, 7]
+    slots_map = list(motor_msp_slots) if len(motor_msp_slots) == 4 else [0, 1, 2, 3]
     pwms_8 = [MOTOR_IDLE_PWM] * 8
 
     motor_labels = {'M5': 0, 'M6': 1, 'M7': 2, 'M8': 3}

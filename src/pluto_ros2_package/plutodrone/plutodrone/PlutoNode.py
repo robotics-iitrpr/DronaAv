@@ -72,7 +72,7 @@ class PlutoNode(Node):
         self.declare_parameter('ip_address', '192.168.1.143')
         self.declare_parameter('fc_status_rate_hz', 15.0)
         self.declare_parameter('telemetry_poll_divider', 3)
-        self.declare_parameter('motor_msp_slots', [4, 5, 6, 7])
+        self.declare_parameter('motor_msp_slots', [3, 2, 0, 1])
         self.declare_parameter('motor_test_default_pwm', 1150)
         self.declare_parameter('motor_test_max_pwm', HARD_MAX_MOTOR_TEST_PWM)
         self.declare_parameter(
@@ -90,7 +90,7 @@ class PlutoNode(Node):
         )
         raw_slots = list(self.get_parameter('motor_msp_slots').value)
         self.motor_msp_slots: List[int] = (
-            [int(x) for x in raw_slots] if len(raw_slots) == 4 else [4, 5, 6, 7]
+            [int(x) for x in raw_slots] if len(raw_slots) == 4 else [0, 1, 2, 3]
         )
         self.motor_test_default_pwm: int = int(
             self.get_parameter('motor_test_default_pwm').value
