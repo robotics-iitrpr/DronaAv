@@ -2,7 +2,7 @@
 
 ROS 2 `ament_cmake` package (compatible with **ROS 2 Humble / Python 3.10 Airlink** and **ROS 2 Jazzy**) providing the **Unified Fault-Tolerant Self-Healing Swarm Trajectory Engine** (`4 -> 3 -> 2 -> 1`, scalable to $N = 1\text{--}10$) across **Task 1: Collinear Line Wave** and **Task 2: Circular Rotating Wave**, Gazebo Harmonic multi-quadrotor simulation, `10 ft` overhead ArUco localization & optical diagnostics, cascaded MagisV2 RC & PX4 bridges, and 2D rectangular frustum CLI validation.
 
-For full mathematical derivations and system specifications, see [`../../docs/TECHNICAL_DOCUMENTATION.md`](../../docs/TECHNICAL_DOCUMENTATION.md) and [`circular_motion/OVERVIEW_FOR_REVIEW.md`](circular_motion/OVERVIEW_FOR_REVIEW.md).
+See the [planner overview](circular_motion/OVERVIEW_FOR_REVIEW.md) for formation geometry and fault handling.
 
 ---
 

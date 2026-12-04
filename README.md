@@ -148,9 +148,9 @@ Implemented cleanly across `types/tour.ts`, `config/tourConfig.ts`, `components/
 ├── requirements.txt                          # Python deps (NumPy, OpenCV-ArUco, WebSockets, Matplotlib, PyYAML, Pytest)
 ├── README.md                                 # Full Project Manual (Foundational + Self-Healing + Validator + GCS + Tour)
 ├── docs/
-│   ├── TECHNICAL_DOCUMENTATION.md            # Complete mathematical & systems reference
+│   ├── README.md                             # Cross-package documentation index & reading order
 │   ├── swarm_gcs_documentation.md            # GCS wire protocols, PCA mode gate & UI state machines
-│   ├── system_architecture.md                # MagisV2 MSP <-> ROS 2 hardware data flow
+│   ├── system_architecture.md                # All ROS 2 packages + MagisV2 responsibility split & data flow
 │   ├── drone_communication_and_control.md    # RC PWM scaling & MSP v1 packet specification
 │   └── four_drone_configuration.md           # Multi-drone Wi-Fi STA IP & /d1..d4 hardware setup
 └── src/
@@ -178,9 +178,13 @@ Implemented cleanly across `types/tour.ts`, `config/tourConfig.ts`, `components/
     │               ├── camera/               # CameraPanel (Fit / 1:1 Native + 80% FOV guide)
     │               ├── fleet/                # DroneFleetSection (N=1..10 adaptive layout)
     │               └── safety/               # SwarmHealthPanel, EventConsole, ArmedDroneGuardModal
+    ├── camera_calibration/                   # ChArUco calibration, V4L2 controls & trajectory error logger
     ├── pluto_localization/                   # Physical USB Overhead Camera ArUco Localizer & SVD Calibrator
     ├── pluto_trajectory_controller/          # Per-drone 50 Hz Cascaded Offboard MagisV2 Trajectory Controller
-    └── pluto_ros2_package/                   # custom_msgs, hardened plutodrone MSP driver & plutoserver
+    └── pluto_ros2_package/                   # Pluto ROS 2 interface group: custom_msgs, plutodrone & plutoserver
+        ├── custom_msgs/                      # ROS 2 messages & services (PlutoMsg, PlutoMsgAP, SensorMsg, PlutoPilot.srv)
+        ├── plutodrone/                       # Hardened multi-drone MSP v1 TCP bridge & Wi-Fi STA utility
+        └── plutoserver/                      # Telemetry service server, /dN_sensor_data publisher & keyboard nodes
 ```
 
 ---
@@ -317,11 +321,13 @@ Switch the top-bar source pill to **`MOCK`** to run synthetic 30 Hz swarm simula
 
 ## 10. Documentation Index & Troubleshooting
 
-- **[Master Technical Documentation (`docs/TECHNICAL_DOCUMENTATION.md`)](docs/TECHNICAL_DOCUMENTATION.md)** — Complete 9-chapter engineering reference (architecture, MagisV2 MSP & `MSP_SET_MOTOR=214`, 16:9 optical frustum math, spline & self-healing derivations, 4-layer ROS graph audit, full topic/JSON SSOT, and verification matrix).
+- **[Documentation Index (`docs/README.md`)](docs/README.md)** — Cross-package documentation reading order and package reference map.
 - **[Swarm GCS Wire & UI Specification (`docs/swarm_gcs_documentation.md`)](docs/swarm_gcs_documentation.md)**
 - **[Ground Control Package Guide (`src/ground_control/README.md`)](src/ground_control/README.md)**
 - **[Simulation & Unified Swarm Guide (`src/circular_wave_sim/README.md`)](src/circular_wave_sim/README.md)**
 - **[Foundational MagisV2 Architecture (`docs/system_architecture.md`)](docs/system_architecture.md)**, **[MSP Control (`docs/drone_communication_and_control.md`)](docs/drone_communication_and_control.md)**, & **[Four-Drone Wi-Fi Setup (`docs/four_drone_configuration.md`)](docs/four_drone_configuration.md)**
+
+**Per-package guides:** [`pluto_ros2_package`](src/pluto_ros2_package/README.md), [`custom_msgs`](src/pluto_ros2_package/custom_msgs/README.md), [`plutodrone`](src/pluto_ros2_package/plutodrone/README.md), [`plutoserver`](src/pluto_ros2_package/plutoserver/README.md), [`camera_calibration`](src/camera_calibration/README.md), [`pluto_localization`](src/pluto_localization/README.md), [`pluto_trajectory_controller`](src/pluto_trajectory_controller/README.md).
 
 ---
 
@@ -336,4 +342,4 @@ The sections below summarize the latest full-stack synchronization and edge-case
   - **Mode-Aligned Proximity & Pure-Hardware `NA` Strictness:** Circular Wave enforces `2D XY` separation (`d_safe_xy = 0.40 m`, floor clamp `0.35 m`, 3-tick / `60 ms` debounce) excluding `confirmed_grounded_drones`, while Line Wave evaluates `3D` Euclidean separation. Prior to live packets, `fmtNum` renders strict `NA` values across KPI tiles, fleet cards, `Min Separation`, and `19`-col Live Graphs CSV (alongside the `44`-column full-flight CSV logger).
   - **Synchronized 13-Step Interactive Walkthrough:** `OnboardingTour` (opt-in Mock-only toggle) orchestrates `13` guided steps across `28` unique `data-tour` anchor IDs (`29` JSX attribute sites) with frosted-blur `evenodd` cutouts, `500 ms` `easeInOutCubic` scrolling, Pattern 1 (`bottom-bar` on Step 4) / Pattern 2 (`left-dock` on Step 12), and permanently unshielded, unblurred `REMOTE E-STOP` access.
 - **Verification Coverage Summary (Section 8):** `19 / 19` pure-Python planner/geometry tests (`test_self_healing_circular_swarm.py`), `2 / 2` live multi-node DDS E2E integrations (`test_headless_ros2_e2e.py`), `7 / 7` Pre-Flight Validator tests (`test_preflight_validator.py`), and zero-error offline Vite TypeScript production builds (`npx tsc --noEmit && npm run build`).
-- **Additional Documentation Reference (Section 10):** See [`docs/TECH_DOC_NOTES.md`](docs/TECH_DOC_NOTES.md), [`docs/TECHNICAL_DOCUMENTATION.md`](docs/TECHNICAL_DOCUMENTATION.md), [`docs/swarm_gcs_documentation.md`](docs/swarm_gcs_documentation.md), [`src/ground_control/README.md`](src/ground_control/README.md), and [`src/circular_wave_sim/circular_motion/OVERVIEW_FOR_REVIEW.md`](src/circular_wave_sim/circular_motion/OVERVIEW_FOR_REVIEW.md).
+- **Additional Documentation Reference (Section 10):** See [`docs/swarm_gcs_documentation.md`](docs/swarm_gcs_documentation.md), [`src/ground_control/README.md`](src/ground_control/README.md), and [`src/circular_wave_sim/circular_motion/OVERVIEW_FOR_REVIEW.md`](src/circular_wave_sim/circular_motion/OVERVIEW_FOR_REVIEW.md).
