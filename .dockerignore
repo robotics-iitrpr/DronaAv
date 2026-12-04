@@ -1,9 +1,0 @@
-.git
-build/
-install/
-log/
-__pycache__/
-*.pyc
-src/ground_control/web_portal/node_modules/
-logger.zip
-TRIM_MAX:
