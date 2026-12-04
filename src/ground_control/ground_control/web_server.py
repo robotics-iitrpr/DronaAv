@@ -1,15 +1,17 @@
-"""Zero-Node Static Web Portal Server for ground_control.
+"""Static Web Portal Server for ground_control.
 
-Serves the production React/Three.js bundle from `web_portal/dist/` if built.
-If `web_portal/dist/` is not yet built (e.g. on a machine without Node.js),
-automatically serves a rich zero-dependency `/swarm-gcs` Daylight Studio live
-cockpit connected to `ws://127.0.0.1:8765` and `http://127.0.0.1:8080`.
+Serves the production React/Three.js bundle from `web_portal/dist/` (auto-building
+it via `npm` on startup if `dist/` is missing on a fresh clone or stale after a
+`git pull`). If Node.js/npm is unavailable or offline before `dist/` is built,
+falls back to a minimal zero-dependency live cockpit with an explicit notice.
 """
 
 import argparse
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import shutil
+import subprocess
 from typing import Optional
 
 FALLBACK_HTML = r"""<!DOCTYPE html>
@@ -53,6 +55,7 @@ FALLBACK_HTML = r"""<!DOCTYPE html>
 <header>
   <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
     <strong style="font-size:14px;">Pluto Swarm Mission Control</strong>
+    <span class="pill warn" title="web_portal/dist is not built or npm failed — run: cd src/ground_control/web_portal && npm install && npm run build">FALLBACK UI (Build web_portal/dist for Full GCS)</span>
     <span id="wsBadge" class="pill err">WS DISCONNECTED</span>
     <span id="pfBadge" class="pill warn">PREFLIGHT: PENDING</span>
     <span id="latchBadge" class="pill sky" style="display:none;">IN-FLIGHT LATCH (LOW-BAT LIVE)</span>
@@ -332,6 +335,9 @@ class FallbackPortalHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
+        self.send_header('Pragma', 'no-cache')
+        self.send_header('Expires', '0')
         self.end_headers()
         self.wfile.write(data)
 
@@ -339,11 +345,105 @@ class FallbackPortalHandler(BaseHTTPRequestHandler):
         return
 
 
-def _find_dist_dir(explicit: Optional[str]) -> Optional[Path]:
+class _NoCacheDistHandler(SimpleHTTPRequestHandler):
+    """Serve built Vite bundle while preventing stale browser caching of index.html."""
+
+    def end_headers(self) -> None:
+        path_only = self.path.split('?', 1)[0]
+        if path_only in ('', '/') or path_only.endswith('.html'):
+            self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
+            self.send_header('Pragma', 'no-cache')
+            self.send_header('Expires', '0')
+        super().end_headers()
+
+    def log_message(self, format: str, *args) -> None:
+        return
+
+
+def _find_web_portal_dir(explicit_dist: Optional[str] = None) -> Optional[Path]:
+    if explicit_dist:
+        p = Path(explicit_dist).expanduser().resolve()
+        if (p.parent / 'package.json').is_file():
+            return p.parent
+    here = Path(__file__).resolve()
+    cwd = Path.cwd().resolve()
+    candidates = []
+    for base in (*here.parents, cwd, *cwd.parents):
+        candidates.append(base / 'web_portal')
+        candidates.append(base / 'src' / 'ground_control' / 'web_portal')
+    for cand in candidates:
+        if (cand / 'package.json').is_file():
+            return cand
+    return None
+
+
+def _dist_needs_build(portal_dir: Path) -> bool:
+    dist_index = portal_dir / 'dist' / 'index.html'
+    if not dist_index.is_file():
+        return True
+    dist_mtime = dist_index.stat().st_mtime
+    watch_files = (
+        'package.json',
+        'package-lock.json',
+        'index.html',
+        'vite.config.ts',
+        'tsconfig.json',
+        'tailwind.config.js',
+        'postcss.config.js',
+    )
+    for rel in watch_files:
+        p = portal_dir / rel
+        if p.is_file() and p.stat().st_mtime > dist_mtime:
+            return True
+    src_dir = portal_dir / 'src'
+    if src_dir.is_dir():
+        for f in src_dir.rglob('*'):
+            if f.is_file() and f.stat().st_mtime > dist_mtime:
+                return True
+    return False
+
+
+def _ensure_dist_built(portal_dir: Path) -> bool:
+    """Install dependencies if missing and build `dist/` when missing or stale."""
+    if not _dist_needs_build(portal_dir):
+        return True
+    npm_bin = shutil.which('npm')
+    if not npm_bin:
+        print(
+            '[ground_control.web_server] WARNING: `npm` not found on PATH; cannot auto-build '
+            f'{portal_dir / "dist"}. Install Node.js >= 18 and run `npm install && npm run build`.',
+            flush=True,
+        )
+        return (portal_dir / 'dist' / 'index.html').is_file()
+
+    try:
+        if not (portal_dir / 'node_modules').is_dir():
+            cmd = [npm_bin, 'ci'] if (portal_dir / 'package-lock.json').is_file() else [npm_bin, 'install']
+            print(f'[ground_control.web_server] Installing web_portal dependencies ({cmd[1]})...', flush=True)
+            subprocess.run(cmd, cwd=str(portal_dir), check=True, timeout=180)
+        print(f'[ground_control.web_server] Building React Web Portal bundle in {portal_dir}...', flush=True)
+        subprocess.run([npm_bin, 'run', 'build'], cwd=str(portal_dir), check=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(
+            f'[ground_control.web_server] WARNING: auto-build failed ({exc}); '
+            'falling back if no previous dist exists.',
+            flush=True,
+        )
+    return (portal_dir / 'dist' / 'index.html').is_file()
+
+
+def _find_dist_dir(explicit: Optional[str], auto_build: bool = True) -> Optional[Path]:
     if explicit:
         p = Path(explicit).expanduser().resolve()
         if (p / 'index.html').is_file():
             return p
+    portal_dir = _find_web_portal_dir(explicit)
+    if portal_dir is not None:
+        if auto_build:
+            _ensure_dist_built(portal_dir)
+        dist = portal_dir / 'dist'
+        if (dist / 'index.html').is_file():
+            return dist
     here = Path(__file__).resolve()
     for parent in here.parents:
         cand = parent / 'web_portal' / 'dist'
@@ -360,17 +460,18 @@ def main(argv=None) -> None:
     parser.add_argument('--port', type=int, default=5173)
     parser.add_argument('--host', type=str, default='0.0.0.0')
     parser.add_argument('--dist-dir', type=str, default='')
+    parser.add_argument('--no-auto-build', action='store_true', default=False)
     args, _unknown = parser.parse_known_args(argv)
 
-    dist = _find_dist_dir(args.dist_dir or None)
+    dist = _find_dist_dir(args.dist_dir or None, auto_build=not args.no_auto_build)
     if dist is not None:
-        handler = partial(SimpleHTTPRequestHandler, directory=str(dist))
+        handler = partial(_NoCacheDistHandler, directory=str(dist))
         print(f'[ground_control.web_server] Serving built React Web Portal ({dist}) at http://127.0.0.1:{args.port}/')
     else:
         handler = FallbackPortalHandler
         print(
-            f'[ground_control.web_server] web_portal/dist not built yet -> serving Daylight Studio Live Console '
-            f'at http://127.0.0.1:{args.port}/ (build web_portal/ with npm for full 3D cockpit)'
+            f'[ground_control.web_server] WARNING: web_portal/dist not built -> serving Fallback Cockpit '
+            f'at http://127.0.0.1:{args.port}/ (run: cd src/ground_control/web_portal && npm install && npm run build)'
         )
 
     server = ThreadingHTTPServer((args.host, int(args.port)), handler)

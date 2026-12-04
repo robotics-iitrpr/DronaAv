@@ -134,7 +134,7 @@ class TestPreFlightValidatorSuite(unittest.TestCase):
 
         # Past 2.5 s warmup with single-camera 16:9 compatible radius (0.50m) + non-crossing spawns -> FLIGHT_READY
         core.apply_ack(
-            {'action': 'UPDATE_ALGO_PARAMS', 'params': {'circle_radius': 0.50}}, 13.0
+            {'action': 'UPDATE_ALGO_PARAMS', 'params': {'circle_radius': 0.50, 'z_base': 1.30}}, 13.0
         )
         core.apply_ack({'action': 'SET_PHYSICAL_CHECKS', 'confirm_all': True}, 13.0)
         core.apply_ack(
@@ -616,7 +616,7 @@ class TestPreFlightValidatorSuite(unittest.TestCase):
             config=cfg, profile_id='hardware_pluto', num_drones=2, now_sec=0.0
         )
         core.apply_ack(
-            {'action': 'UPDATE_ALGO_PARAMS', 'params': {'circle_radius': 0.50}}, 0.1
+            {'action': 'UPDATE_ALGO_PARAMS', 'params': {'circle_radius': 0.50, 'z_base': 1.30}}, 0.1
         )
         # Feed healthy hardware drones EXCEPT high i2c_errors (~5200) and conflicting BARO mode on d2
         for t in (0.5, 1.5, 3.0):
@@ -707,6 +707,7 @@ class TestPreFlightValidatorSuite(unittest.TestCase):
             now_sec=0.0,
         )
         core.algo_params['circle_radius'] = 0.50
+        core.algo_params['z_base'] = 1.30
 
         # 1. Single Pluto connected over Wi-Fi WITHOUT camera/odom -> camera checks CRITICAL initially
         for step in range(12):
@@ -820,6 +821,48 @@ class TestPreFlightValidatorSuite(unittest.TestCase):
         self.assertEqual(bat_c['status'], CheckStatus.CRITICAL.value)
         self.assertIn('SAFE LAND', bat_c['action'].upper())
         self.assertEqual(snap_low_bat['drones']['d1']['verdict'], SwarmVerdict.NO_GO.value)
+
+    def test_default_040m_height_across_all_four_formations(self) -> None:
+        cfg = load_preflight_config()
+        algo_cfg = cfg['thresholds']['algo']
+        self.assertAlmostEqual(float(algo_cfg['z_base_m']), 0.40, places=3)
+
+        # Hover & Move +X use static zero-amplitude flight -> 0.40 m clears min_floor_z (0.35 m)
+        for mode in ('hover', 'move_x'):
+            res = evaluate_formation_algorithm(
+                task_mode=mode,
+                params={'num_drones': 4},
+                algo_thresholds=algo_cfg,
+            )
+            self.assertEqual(res['task_mode'], mode)
+            self.assertAlmostEqual(res['metrics']['z_min_m'], 0.40, places=3)
+            self.assertAlmostEqual(res['metrics']['z_max_m'], 0.40, places=3)
+            self.assertNotEqual(
+                res['checks']['vertical_envelope']['status'],
+                CheckStatus.CRITICAL.value,
+            )
+
+        # Line/Circular Wave default to z_base=0.40 m too; default A=0.25 m flags floor margin until reduced
+        for mode in ('line_wave', 'circle_wave'):
+            res_default_amp = evaluate_formation_algorithm(
+                task_mode=mode,
+                params={'num_drones': 4},
+                algo_thresholds=algo_cfg,
+            )
+            self.assertAlmostEqual(res_default_amp['metrics']['z_min_m'], 0.15, places=3)
+            self.assertEqual(
+                res_default_amp['checks']['vertical_envelope']['status'],
+                CheckStatus.CRITICAL.value,
+            )
+            res_safe_amp = evaluate_formation_algorithm(
+                task_mode=mode,
+                params={'num_drones': 4, 'amplitude': 0.05},
+                algo_thresholds=algo_cfg,
+            )
+            self.assertNotEqual(
+                res_safe_amp['checks']['vertical_envelope']['status'],
+                CheckStatus.CRITICAL.value,
+            )
 
 
 if __name__ == '__main__':

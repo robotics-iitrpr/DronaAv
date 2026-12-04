@@ -54,7 +54,7 @@ class UnifiedSwarmPreFlightValidator:
         radius: float = 0.0,
         line_spacing: float = 0.70,
         line_axis_deg: float = 0.0,
-        z_base: float = 1.30,
+        z_base: float = 0.40,
         amplitude: float = 0.25,
         t_rot: float = 12.0,
         t_wave: float = 6.0,

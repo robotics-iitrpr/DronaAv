@@ -60,7 +60,7 @@ export const FSM_STAGE_ORDER: readonly FsmStage[] = [
 
 export const DEFAULT_FORMATION_PARAMS: FormationParams = {
   numDrones: 4,
-  zBase: 1.30,
+  zBase: 0.40,
   amplitude: 0.25,
   tWave: 6.0,
   dSafe: SAFETY_THRESHOLDS.defaultSafeSeparationM,

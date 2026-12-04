@@ -60,6 +60,11 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('kp_vel', [2.3, 2.3, 5.0])
         self.declare_parameter('ki_vel', [0.30, 0.30, 0.60])
         self.declare_parameter('kd_vel', [0.0, 0.0, 0.0])
+        # Soft position box deadband + extra inner-box XY velocity braking (anti-jitter hover)
+        self.declare_parameter('pos_deadband_xy', 0.05)            # m (0 disables XY soft box)
+        self.declare_parameter('pos_deadband_z', 0.025)            # m (0 disables Z soft box; bypassed in landing)
+        self.declare_parameter('pos_deadband_inner_scale', 0.20)   # 0..1 residual position pull at center
+        self.declare_parameter('vel_brake_gain', 1.25)             # >=1.0 extra XY velocity damping inside box
 
         # --- MagisV2 ANGLE mode (BARO_MODE OFF) RC scaling ---
         # MagisV2 passes roll/pitch RC offsets through lookupPitchRollRC (rc_curves.cpp) before
@@ -146,6 +151,12 @@ class PlutoTrajectoryController(Node):
         self.kp_vel = np.array(self.get_parameter('kp_vel').value, dtype=np.float64)
         self.ki_vel = np.array(self.get_parameter('ki_vel').value, dtype=np.float64)
         self.kd_vel = np.array(self.get_parameter('kd_vel').value, dtype=np.float64)
+        self.pos_deadband_xy = max(0.0, float(self.get_parameter('pos_deadband_xy').value))
+        self.pos_deadband_z = max(0.0, float(self.get_parameter('pos_deadband_z').value))
+        self.pos_deadband_inner_scale = float(
+            np.clip(float(self.get_parameter('pos_deadband_inner_scale').value), 0.0, 1.0)
+        )
+        self.vel_brake_gain = max(1.0, float(self.get_parameter('vel_brake_gain').value))
 
         self.rc_per_deg = float(self.get_parameter('rc_per_deg').value)
         self.magis_rc_rate = int(self.get_parameter('magis_rc_rate').value)
@@ -375,7 +386,10 @@ class PlutoTrajectoryController(Node):
                         reason=f'{p.name} must contain three finite X/Y/Z values',
                     )
                 array_updates[p.name] = arr
-            elif p.name in ('kp_yaw', 'int_vel_hold_timeout_sec', 'max_vel_xy', 'max_vel_z'):
+            elif p.name in (
+                'kp_yaw', 'int_vel_hold_timeout_sec', 'max_vel_xy', 'max_vel_z',
+                'pos_deadband_xy', 'pos_deadband_z', 'pos_deadband_inner_scale', 'vel_brake_gain',
+            ):
                 try:
                     val = float(p.value)
                 except (TypeError, ValueError):
@@ -388,6 +402,12 @@ class PlutoTrajectoryController(Node):
                         successful=False,
                         reason=f'{p.name} must be finite',
                     )
+                if p.name in ('pos_deadband_xy', 'pos_deadband_z'):
+                    val = max(0.0, val)
+                elif p.name == 'pos_deadband_inner_scale':
+                    val = float(np.clip(val, 0.0, 1.0))
+                elif p.name == 'vel_brake_gain':
+                    val = max(1.0, val)
                 scalar_updates[p.name] = val
             elif p.name == 'lost_throttle_offset':
                 try:
@@ -681,12 +701,45 @@ class PlutoTrajectoryController(Node):
         thrust_d = self.m * D
         return phi_d, theta_d, thrust_d
 
+    def _apply_soft_deadband(self, err_pos: np.ndarray):
+        """Apply soft box deadband on position error and boost XY velocity braking inside box."""
+        d_xy = max(0.0, float(getattr(self, 'pos_deadband_xy', 0.0)))
+        d_z = (
+            0.0
+            if getattr(self, 'operator_landing', False)
+            else max(0.0, float(getattr(self, 'pos_deadband_z', 0.0)))
+        )
+        boxes = (d_xy, d_xy, d_z)
+        inner_scale = float(np.clip(getattr(self, 'pos_deadband_inner_scale', 0.20), 0.0, 1.0))
+        brake_gain = max(1.0, float(getattr(self, 'vel_brake_gain', 1.25)))
+
+        err_eff = err_pos.copy()
+        err_int = err_pos.copy()
+        vel_scale = np.ones(3, dtype=np.float64)
+
+        for i in range(3):
+            d = boxes[i]
+            if d <= 1e-6:
+                continue
+            ae = abs(float(err_pos[i]))
+            if ae < d:
+                r = ae / d
+                err_eff[i] = err_pos[i] * (inner_scale + (1.0 - inner_scale) * r * r)
+                err_int[i] = 0.0
+                if i < 2 and abs(float(self.vel_d[i])) < 0.05:
+                    vel_scale[i] = 1.0 + (brake_gain - 1.0) * (1.0 - r * r)
+            else:
+                err_int[i] = math.copysign(ae - d, float(err_pos[i]))
+
+        return err_eff, err_int, vel_scale
+
     def _compute_attitude_thrust(self):
-        """Cascaded Position-PI -> Velocity-PID -> 3D thrust-vectoring inversion."""
+        """Cascaded Position-PI (with soft deadband) -> Velocity-PID (with braking) -> thrust-vectoring."""
         # 1. Outer Position PI + Feedforward Velocity (World Frame)
         err_pos = self.pos_d - self.pos_meas
-        self.int_pos = np.clip(self.int_pos + err_pos * self.dt, -0.6, 0.6)
-        v_cmd = self.vel_d + self.kp_pos * err_pos + self.ki_pos * self.int_pos
+        err_pos_eff, err_int_eff, vel_brake_scale = self._apply_soft_deadband(err_pos)
+        self.int_pos = np.clip(self.int_pos + err_int_eff * self.dt, -0.6, 0.6)
+        v_cmd = self.vel_d + self.kp_pos * err_pos_eff + self.ki_pos * self.int_pos
         v_xy = float(np.hypot(v_cmd[0], v_cmd[1]))
         if self.max_vel_xy > 0.0 and v_xy > self.max_vel_xy:
             v_cmd[0] *= self.max_vel_xy / v_xy
@@ -702,7 +755,7 @@ class PlutoTrajectoryController(Node):
         self.prev_err_vel = err_vel
 
         ax, ay, az = (
-            self.kp_vel * err_vel
+            (self.kp_vel * vel_brake_scale) * err_vel
             + self.ki_vel * self.int_vel
             + self.kd_vel * der_vel
         )

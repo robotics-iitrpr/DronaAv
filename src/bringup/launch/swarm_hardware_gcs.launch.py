@@ -173,7 +173,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('num_drones', default_value='4'),
         DeclareLaunchArgument('task', default_value='hover', description='hover | move_x | line_wave | circular_wave'),
-        DeclareLaunchArgument('z_base', default_value='0.80', description='Nominal hover/formation height (m)'),
+        DeclareLaunchArgument('z_base', default_value='0.40', description='Nominal hover/formation height (m)'),
         DeclareLaunchArgument('drone1_ip_address', default_value='192.168.1.101'),
         DeclareLaunchArgument('drone2_ip_address', default_value='192.168.1.102'),
         DeclareLaunchArgument('drone3_ip_address', default_value='192.168.1.103'),

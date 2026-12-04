@@ -139,7 +139,7 @@ class UnifiedHealingSwarmNode(Node):
         )
         self.declare_parameter('line_axis', str(overrides.get('line_axis', '')))
 
-        self.declare_parameter('z_base', float(overrides.get('z_base', 1.30)))
+        self.declare_parameter('z_base', float(overrides.get('z_base', 0.40)))
         self.declare_parameter('amplitude', float(overrides.get('amplitude', 0.25)))
         self.declare_parameter('t_rot', float(overrides.get('t_rot', 12.0)))
         self.declare_parameter('t_wave', float(overrides.get('t_wave', 6.0)))

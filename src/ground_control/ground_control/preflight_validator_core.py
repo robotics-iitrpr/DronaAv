@@ -375,12 +375,20 @@ def evaluate_formation_algorithm(
     algo_thresholds: Dict[str, Any],
     floor_positions_xy: Optional[Dict[str, Tuple[float, float]]] = None,
 ) -> Dict[str, Any]:
-    """Evaluate Line Wave or Circular Wave across nominal N and degraded N -> N-1 -> 2."""
-    is_line = str(task_mode).strip().lower() in ('line_wave', 'line')
+    """Evaluate Hover, Move +X, Line Wave, or Circular Wave across nominal N and degraded N -> N-1 -> 2."""
+    task_norm = str(task_mode).strip().lower()
+    is_static = task_norm in ('hover', 'move_x')
+    is_line = task_norm in ('line_wave', 'line')
     n_nom = max(1, min(10, int(params.get('num_drones', algo_thresholds.get('num_drones', 4)))))
     d_safe = max(0.10, float(params.get('d_safe', algo_thresholds.get('d_safe_m', 0.40))))
-    z_base = float(params.get('z_base', algo_thresholds.get('z_base_m', 1.30)))
-    amplitude = abs(float(params.get('amplitude', algo_thresholds.get('amplitude_m', 0.25))))
+    z_base = float(params.get('z_base', algo_thresholds.get('z_base_m', 0.40)))
+    amplitude = (
+        0.0
+        if is_static
+        else abs(float(params.get('amplitude', algo_thresholds.get('amplitude_m', 0.25))))
+    )
+    delta_x = float(params.get('delta_x', algo_thresholds.get('delta_x_m', 0.40)))
+    delta_y = float(params.get('delta_y', algo_thresholds.get('delta_y_m', 0.0)))
     t_wave = max(0.5, float(params.get('t_wave', algo_thresholds.get('t_wave_s', 6.0))))
     t_rot = max(1.0, float(params.get('t_rot', algo_thresholds.get('t_rot_s', 12.0))))
     req_radius = float(params.get('circle_radius', params.get('radius', algo_thresholds.get('circle_radius_m', 0.80))))
@@ -429,15 +437,20 @@ def evaluate_formation_algorithm(
     max_abs_y = 0.0
 
     for n_k in counts:
-        if is_line:
+        if is_line or is_static:
             eff_sp = line_spacing if n_k == n_nom else max(line_spacing, rec_min_spacing)
             offsets = [
                 (float(i) - 0.5 * float(n_k - 1)) * eff_sp for i in range(n_k)
             ]
+            move_frac = (
+                (t_grid / period)
+                if (task_norm == 'move_x' and period > 0.0)
+                else np.zeros_like(t_grid)
+            )
             pos = np.zeros((n_k, steps, 3), dtype=float)
             for i in range(n_k):
-                pos[i, :, 0] = offsets[i] * ux
-                pos[i, :, 1] = offsets[i] * uy
+                pos[i, :, 0] = offsets[i] * ux + move_frac * delta_x
+                pos[i, :, 1] = offsets[i] * uy + move_frac * delta_y
                 pos[i, :, 2] = z_base + amplitude * np.sin(
                     omega_wave * t_grid - (2.0 * math.pi * float(i)) / float(n_k)
                 )
@@ -654,10 +667,10 @@ def evaluate_formation_algorithm(
         )
 
     # 5. Kinematics & Implied Centripetal Bank Angle
-    eff_r = 0.0 if is_line else (req_radius if req_radius > 0.0 else rec_min_r)
-    peak_vh = 0.0 if is_line else omega_rot * eff_r
+    eff_r = 0.0 if (is_line or is_static) else (req_radius if req_radius > 0.0 else rec_min_r)
+    peak_vh = 0.0 if (is_line or is_static) else omega_rot * eff_r
     peak_vv = omega_wave * amplitude
-    a_cent = 0.0 if is_line else (omega_rot * omega_rot * eff_r)
+    a_cent = 0.0 if (is_line or is_static) else (omega_rot * omega_rot * eff_r)
     a_vert = omega_wave * omega_wave * amplitude
     peak_acc = math.hypot(a_cent, a_vert)
     bank_deg = math.degrees(math.atan2(a_cent, 9.80665))
@@ -818,7 +831,7 @@ def evaluate_formation_algorithm(
 
     return {
         'overall_status': overall,
-        'task_mode': 'line_wave' if is_line else 'circle_wave',
+        'task_mode': 'line_wave' if is_line else (task_norm if is_static else 'circle_wave'),
         'metrics': {
             'num_drones': n_nom,
             'min_separation_m': round(worst_sep, 3) if math.isfinite(worst_sep) else None,
@@ -1121,13 +1134,15 @@ class PreFlightValidatorCore:
         self.algo_params: Dict[str, Any] = {
             'num_drones': self.num_drones,
             'd_safe': thresh.get('algo', {}).get('d_safe_m', 0.40),
-            'z_base': thresh.get('algo', {}).get('z_base_m', 1.30),
+            'z_base': thresh.get('algo', {}).get('z_base_m', 0.40),
             'amplitude': thresh.get('algo', {}).get('amplitude_m', 0.25),
             't_wave': thresh.get('algo', {}).get('t_wave_s', 6.0),
             't_rot': thresh.get('algo', {}).get('t_rot_s', 12.0),
             'circle_radius': thresh.get('algo', {}).get('circle_radius_m', 0.80),
             'line_spacing': thresh.get('algo', {}).get('line_spacing_m', 0.70),
             'line_axis': thresh.get('algo', {}).get('line_axis', 'X'),
+            'delta_x': thresh.get('algo', {}).get('delta_x_m', 0.40),
+            'delta_y': thresh.get('algo', {}).get('delta_y_m', 0.0),
             'ceiling_height': thresh.get('algo', {}).get('ceiling_height_m', 3.05),
             'camera_hfov_deg': float(prof.get('camera_hfov_deg', 80.0)),
             'camera_aspect_ratio': float(prof.get('camera_aspect_ratio', 1.3333)),
@@ -1391,7 +1406,7 @@ class PreFlightValidatorCore:
     def ingest_swarm_state(self, snap: Dict[str, Any]) -> None:
         if 'fsm_state' in snap:
             self.fsm_state = str(snap['fsm_state'])
-        if snap.get('task_mode') in ('line_wave', 'circle_wave'):
+        if snap.get('task_mode') in ('hover', 'move_x', 'line_wave', 'circle_wave'):
             self.task_mode = str(snap['task_mode'])
         ev = snap.get('evicted_drones', [])
         if isinstance(ev, list):
@@ -1447,7 +1462,7 @@ class PreFlightValidatorCore:
             return True, f'Configured drone tag size set to {self.configured_tag_size_m * 1000.0:.1f} mm.'
 
         if action == 'UPDATE_ALGO_PARAMS':
-            if payload.get('task_mode') in ('line_wave', 'circle_wave'):
+            if payload.get('task_mode') in ('hover', 'move_x', 'line_wave', 'circle_wave'):
                 self.task_mode = str(payload['task_mode'])
             params = payload.get('params', {})
             if isinstance(params, dict):

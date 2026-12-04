@@ -233,7 +233,7 @@ thresholds:
 
   algo:
     d_safe_m: 0.40
-    z_base_m: 1.30
+    z_base_m: 0.40
     amplitude_m: 0.25
     t_wave_s: 6.0
     t_rot_s: 12.0

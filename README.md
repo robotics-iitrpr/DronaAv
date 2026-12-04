@@ -125,7 +125,7 @@ ros2 launch bringup swarm_hardware_gcs.launch.py \
   camera_index:=2 \
   calibration_file:=$(pwd)/config/camera_calibration.npz \
   north_angle_deg:=0.0 \
-  z_base:=0.80 \
+  z_base:=0.40 \
   task:=hover
 ```
 *(Testing on a desk with your laptop webcam? Add `camera_index:=0 restore_camera_settings:=false`.)*
@@ -146,7 +146,7 @@ ros2 launch bringup swarm_hardware_gcs.launch.py \
   camera_index:=2 \
   calibration_file:=$(pwd)/config/camera_calibration.npz \
   north_angle_deg:=0.0 \
-  z_base:=0.80 \
+  z_base:=0.40 \
   task:=circular_wave
 ```
 * **OpenCV window alongside Web GCS:** add **`headless:=false`** to open the local OpenCV tracking/telemetry window at the same time.
@@ -252,7 +252,7 @@ Pick whichever mode fits your test:
   ```bash
   ros2 run circular_wave_sim unified_healing_swarm --ros-args \
     -p task:=circular_wave -p num_drones:=3 -p drone_prefix:=d \
-    -p localization_source:=pluto -p require_arm_for_takeoff:=true -p z_base:=0.80
+    -p localization_source:=pluto -p require_arm_for_takeoff:=true -p z_base:=0.40
   ```
 
 ### Terminal 5 (Optional) — Web GCS Bridge (`websocket_server` + `video_server` + `web_server`)

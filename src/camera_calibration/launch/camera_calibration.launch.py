@@ -35,8 +35,8 @@ def generate_launch_description():
         'min_views': ('25', 'Recommended number of captures'),
     }
     float_args = {
-        'square_len': ('0.040', 'Printed checker square side in metres'),
-        'marker_len': ('0.030', 'Printed ArUco marker side in metres'),
+        'square_len': ('0.036', 'Printed checker square side in metres'),
+        'marker_len': ('0.027', 'Printed ArUco marker side in metres'),
         'detect_scale': ('1.0', 'Detection scale (1.0 = full resolution)'),
         'gamma': ('1.0', 'Fallback gamma if plain detection finds nothing'),
     }
