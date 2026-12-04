@@ -1,0 +1,217 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F 3 0 R /B 4 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 3620 >>
+stream
+BT /B 10 Tf 0.04 0.42 0.42 rg 42 793 Td (DRONA AVIATION   /   DOCUMENTATION OUTLINE) Tj ET
+BT /B 25 Tf 0.11 0.18 0.22 rg 42 751 Td (Technical documentation index) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 725 Td (Suggested page allocation, including cover and references. Maximum length: 25 pages.) Tj ET
+BT /B 9 Tf 0.11 0.18 0.22 rg 42 35 Td (PLUTO SWARM   /   CONTENTS AND FIGURE PLACEMENT) Tj ET
+BT /F 9 Tf 0.11 0.18 0.22 rg 530 35 Td (1 / 3) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 685 Td (p1   Cover and contents) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 667 Td (Project title, team identifier, software revisions and chapter index.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 651 Td (pp2-5   1. Objectives and 2. Architecture) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 616 Td (1-2   Objectives and system architecture) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 598 Td (p2: Both formation tasks and evaluation criteria. pp3-5: Hardware, ROS 2, network and timing.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 582 Td (Place the arena sketch, Flow 1 and topic/rate table beside the architecture description.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 547 Td (pp6-8   3. External vision localization) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 529 Td (Camera calibration, marker IDs, pose validation, floor transform and stale observations.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 513 Td (Place Flow 2 before pose estimation. Pair the ID table with an annotated camera frame.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 478 Td (pp9-12   4. Formation and trajectory planning) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 460 Td (Line slots, circle slots, wave phase, smooth transitions, separation and scaling from 4 to 10.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 444 Td (Draw line span and circle chord separately. Place Flow 3 and a phase plot after both tasks.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 409 Td (pp13-15   5. Flight control and hardware) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 391 Td (Position and velocity feedback, attitude, RC mapping, battery compensation and MSP.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 375 Td (Place Flow 4 beside the control law and a labeled Pluto photo beside the interface table.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 340 Td (pp16-17   6. Monitoring and ground control) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 322 Td (Target versus actual position, drift, separation, preflight checks and event logging.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 306 Td (Pair the GCS screenshot with its metrics. Place the check table beside the preflight screen.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 271 Td (pp18-20   7. Safety and fault handling) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 253 Td (Localization loss, link failure, proximity, reconfiguration, safe landing and E-stop.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 237 Td (Place Flow 5 after the hazard table. Add an event timeline for a recorded fault test.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 202 Td (pp21-23   8. Deployment and 9. Verification) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 184 Td (pp21-22: Gazebo and hardware revisions, Docker/Airlink. p23: Test levels and metrics.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 168 Td (Place a deployment comparison in Chapter 8 and Flow 6 with the test matrix in Chapter 9.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 133 Td (pp24-25   10. Traceability, limitations and references) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 115 Td (p24: Map each PS requirement to its section, test and evidence status.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 99 Td (p25: List references, commit IDs, calibration records and evidence paths.) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F 3 0 R /B 4 0 R >> >> /Contents 8 0 R >>
+endobj
+8 0 obj
+<< /Length 6117 >>
+stream
+BT /B 10 Tf 0.04 0.42 0.42 rg 42 793 Td (DRONA AVIATION   /   DOCUMENTATION OUTLINE) Tj ET
+BT /B 25 Tf 0.11 0.18 0.22 rg 42 751 Td (Flowchart placement guide) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 725 Td (Read each path from left to right. Branch labels identify alternative outcomes.) Tj ET
+BT /B 9 Tf 0.11 0.18 0.22 rg 42 35 Td (PLUTO SWARM   /   CONTENTS AND FIGURE PLACEMENT) Tj ET
+BT /F 9 Tf 0.11 0.18 0.22 rg 530 35 Td (2 / 3) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 686 Td (1   System architecture) Tj ET
+BT /B 11 Tf 0.11 0.18 0.22 rg 500 686 Td (Ch. 2) Tj ET
+0.91 0.96 0.96 rg 42 654 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 48 662 Td (Camera + tags) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 152 662 Td (->) Tj ET
+0.91 0.96 0.96 rg 172 654 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 178 662 Td (Localization) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 282 662 Td (->) Tj ET
+0.91 0.96 0.96 rg 302 654 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 308 662 Td (Odometry) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 412 662 Td (->) Tj ET
+0.91 0.96 0.96 rg 432 654 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 438 662 Td (Controller) Tj ET
+BT /F 10.5 Tf 0.11 0.18 0.22 rg 42 636 Td (Planner setpoints also enter the controller. RC/MSP commands go to each Pluto.) Tj ET
+BT /F 10.5 Tf 0.11 0.18 0.22 rg 42 621 Td (Return measured motion through the camera. Send targets and telemetry to the GCS.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 581 Td (2   Vision measurement acceptance) Tj ET
+BT /B 11 Tf 0.11 0.18 0.22 rg 500 581 Td (Ch. 3) Tj ET
+0.91 0.96 0.96 rg 42 549 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 48 557 Td (Camera frame) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 152 557 Td (->) Tj ET
+0.91 0.96 0.96 rg 172 549 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 178 557 Td (Identify tag) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 282 557 Td (->) Tj ET
+0.91 0.96 0.96 rg 302 549 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 308 557 Td (Validate pose) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 412 557 Td (->) Tj ET
+0.91 0.96 0.96 rg 432 549 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 438 557 Td (World odometry) Tj ET
+BT /F 10.5 Tf 0.11 0.18 0.22 rg 42 531 Td (Valid ID and pose: transform into world coordinates and update that drone.) Tj ET
+BT /F 10.5 Tf 0.11 0.18 0.22 rg 42 516 Td (Missing or rejected: track the age of the last valid observation and flag stale data.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 476 Td (3   Formation generation) Tj ET
+BT /B 11 Tf 0.11 0.18 0.22 rg 500 476 Td (Ch. 4) Tj ET
+0.91 0.96 0.96 rg 42 444 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 48 452 Td (Select task) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 152 452 Td (->) Tj ET
+0.91 0.96 0.96 rg 172 444 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 178 452 Td (Compute slots) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 282 452 Td (->) Tj ET
+0.91 0.96 0.96 rg 302 444 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 308 452 Td (Align drones) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 412 452 Td (->) Tj ET
+0.91 0.96 0.96 rg 432 444 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 438 452 Td (Apply wave) Tj ET
+BT /F 10.5 Tf 0.11 0.18 0.22 rg 42 426 Td (Line: space slots along the line axis. Circle: space slots by angle around the center.) Tj ET
+BT /F 10.5 Tf 0.11 0.18 0.22 rg 42 411 Td (Both paths use a shared phase clock. Monitor measured separation during motion.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 371 Td (4   Drift correction) Tj ET
+BT /B 11 Tf 0.11 0.18 0.22 rg 500 371 Td (Ch. 5) Tj ET
+0.91 0.96 0.96 rg 42 339 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 48 347 Td (Target - pose) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 152 347 Td (->) Tj ET
+0.91 0.96 0.96 rg 172 339 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 178 347 Td (Control error) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 282 347 Td (->) Tj ET
+0.91 0.96 0.96 rg 302 339 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 308 347 Td (RC/MSP output) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 412 347 Td (->) Tj ET
+0.91 0.96 0.96 rg 432 339 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 438 347 Td (Drone motion) Tj ET
+BT /F 10.5 Tf 0.11 0.18 0.22 rg 42 321 Td (Feed measured position and velocity back to the controller for the next update.) Tj ET
+BT /F 10.5 Tf 0.11 0.18 0.22 rg 42 306 Td (Show the feedback arrow returning from camera-derived odometry to the error input.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 266 Td (5   Flight safety) Tj ET
+BT /B 11 Tf 0.11 0.18 0.22 rg 500 266 Td (Ch. 7) Tj ET
+0.91 0.96 0.96 rg 42 234 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 48 242 Td (Preflight) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 152 242 Td (->) Tj ET
+0.91 0.96 0.96 rg 172 234 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 178 242 Td (Authorize flight) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 282 242 Td (->) Tj ET
+0.91 0.96 0.96 rg 302 234 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 308 242 Td (Monitor fleet) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 412 242 Td (->) Tj ET
+0.91 0.96 0.96 rg 432 234 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 438 242 Td (Select response) Tj ET
+BT /F 10.5 Tf 0.11 0.18 0.22 rg 42 216 Td (Failed preflight: resolve and repeat. Single-drone fault: assess and reconfigure as applicable.) Tj ET
+BT /F 10.5 Tf 0.11 0.18 0.22 rg 42 201 Td (Show separate endpoints for normal landing, fleet failsafe and operator E-stop.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 161 Td (6   Verification) Tj ET
+BT /B 11 Tf 0.11 0.18 0.22 rg 500 161 Td (Ch. 9) Tj ET
+0.91 0.96 0.96 rg 42 129 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 48 137 Td (Select test ID) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 152 137 Td (->) Tj ET
+0.91 0.96 0.96 rg 172 129 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 178 137 Td (Record setup) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 282 137 Td (->) Tj ET
+0.91 0.96 0.96 rg 302 129 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 308 137 Td (Capture run) Tj ET
+BT /F 13 Tf 0.11 0.18 0.22 rg 412 137 Td (->) Tj ET
+0.91 0.96 0.96 rg 432 129 108 23 re f
+BT /B 10 Tf 0.11 0.18 0.22 rg 438 137 Td (Check coverage) Tj ET
+BT /F 10.5 Tf 0.11 0.18 0.22 rg 42 111 Td (Sufficient coverage: compute metrics and link the evidence to the requirement.) Tj ET
+BT /F 10.5 Tf 0.11 0.18 0.22 rg 42 96 Td (Incomplete coverage: record the gap and identify which metrics remain unavailable.) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F 3 0 R /B 4 0 R >> >> /Contents 10 0 R >>
+endobj
+10 0 obj
+<< /Length 3935 >>
+stream
+BT /B 10 Tf 0.04 0.42 0.42 rg 42 793 Td (DRONA AVIATION   /   DOCUMENTATION OUTLINE) Tj ET
+BT /B 25 Tf 0.11 0.18 0.22 rg 42 751 Td (Performance and testing index) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 725 Td (Suggested allocation: one page per section, including the cover. Maximum length: 10 pages.) Tj ET
+BT /B 9 Tf 0.11 0.18 0.22 rg 42 35 Td (PLUTO SWARM   /   CONTENTS AND FIGURE PLACEMENT) Tj ET
+BT /F 9 Tf 0.11 0.18 0.22 rg 530 35 Td (3 / 3) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 685 Td (1   Cover, index and executive summary) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 667 Td (List both tasks and give separate simulation and physical evidence statuses for each.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 651 Td (Place the two-row task summary immediately below the index.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 624 Td (2   Test setup and measurement method) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 606 Td (Arena, camera, drone IDs, run IDs, revisions, timestamp alignment and metric definitions.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 590 Td (Place the arena sketch beside the run conditions. Identify project-internal targets.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 563 Td (3   Line wave in simulation) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 545 Td (XY tracks, spacing and collinearity error, altitude phase offsets and minimum separation.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 529 Td (Place the top view above the synchronized time histories. Identify simulator and revision.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 502 Td (4   Circular wave in simulation) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 484 Td (XY tracks, radial and angular error, wave phase and minimum separation.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 468 Td (Overlay the target circle. Label analytical geometry separately from simulated motion.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 441 Td (5   Line wave on physical hardware) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 423 Td (Four-drone run ID, overhead frame, measured line geometry, separation and wave timing.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 407 Td (Use a synchronized fleet trace. Mark evidence pending if the run is unavailable.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 380 Td (6   Circular wave on physical hardware) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 362 Td (Four-drone run ID, overhead frame, measured radius, angular spacing and wave timing.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 346 Td (Use the same units and axes as the simulation plots. Record missing evidence explicitly.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 319 Td (7   Single-drone control and localization) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 301 Td (Log selection, armed intervals, tracking RMS, calibration residuals and odometry age.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 285 Td (Use individual flight logs for tracking plots. Give calibration residuals in pixels.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 258 Td (8   Fleet accuracy, synchronization and separation) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 240 Td (Compare task RMS, phase lag, minimum pair distance and duration below the threshold.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 224 Td (Place metrics in a per-task table. Compute fleet metrics from time-aligned observations.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 197 Td (9   Safety and fault-response tests) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 179 Td (Preflight and recovery test outcomes, response timing, E-stop and safe landing.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 163 Td (Place measured event times on a timeline labeled with the test ID and environment.) Tj ET
+BT /B 14 Tf 0.11 0.18 0.22 rg 42 136 Td (10   Compliance, limitations and evidence index) Tj ET
+BT /F 11 Tf 0.11 0.18 0.22 rg 42 118 Td (Map requirements to results, evidence files and open verification items.) Tj ET
+BT /F 11 Tf 0.04 0.37 0.38 rg 42 102 Td (Use run IDs, units and environment labels in every results caption.) Tj ET
+endstream
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000127 00000 n 
+0000000197 00000 n 
+0000000272 00000 n 
+0000000406 00000 n 
+0000004077 00000 n 
+0000004211 00000 n 
+0000010379 00000 n 
+0000010514 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R >>
+startxref
+14501
+%%EOF
