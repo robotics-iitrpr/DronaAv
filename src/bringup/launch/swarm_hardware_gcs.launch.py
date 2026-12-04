@@ -109,7 +109,7 @@ def _build_nodes(context):
                 parameters=pid_params + [{
                     'drone_id': did,
                     'use_odom_yaw': use_odom_yaw,
-                    # GCS arms on the ground and only flies after /swarm/takeoff.
+                    # Optional gate: true holds motors idle until /swarm/takeoff.
                     'require_takeoff_to_fly': require_takeoff_to_fly,
                 }],
                 output='screen',
@@ -219,8 +219,8 @@ def generate_launch_description():
         DeclareLaunchArgument('restore_camera_settings', default_value='true'),
         DeclareLaunchArgument('headless', default_value='true'),
         DeclareLaunchArgument('use_odom_yaw', default_value='true'),
-        DeclareLaunchArgument('require_takeoff_to_fly', default_value='true',
-                              description='Keep motors at idle after ARM until /swarm/takeoff'),
+        DeclareLaunchArgument('require_takeoff_to_fly', default_value='false',
+                              description='Optionally keep motors at idle after ARM until /swarm/takeoff'),
         DeclareLaunchArgument('telemetry_poll_divider', default_value='3'),
         DeclareLaunchArgument('use_camera_bridge', default_value='false'),
         DeclareLaunchArgument('enable_planner', default_value='true'),
