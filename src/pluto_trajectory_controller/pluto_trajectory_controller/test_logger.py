@@ -26,6 +26,8 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import Bool
 
+from pluto_trajectory_controller.pid_config import resolve_output_dir
+
 PREFIX = 'test_logger_'
 _NAME_RE = re.compile(r'^' + re.escape(PREFIX) + r'(\d+)\.csv$')
 
@@ -54,7 +56,7 @@ def open_next_log(log_dir):
     N = (highest existing number in log_dir) + 1, or 1 if there is none.
     Returns (file_object, path).
     """
-    log_dir = os.path.abspath(os.path.expanduser(log_dir))
+    log_dir = resolve_output_dir(log_dir)
     os.makedirs(log_dir, exist_ok=True)
     while True:
         nums = [int(m.group(1)) for m in map(_NAME_RE.match, os.listdir(log_dir)) if m]

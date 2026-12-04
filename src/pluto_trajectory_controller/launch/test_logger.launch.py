@@ -4,6 +4,8 @@ from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
+from pluto_trajectory_controller.pid_config import resolve_output_dir
+
 
 def generate_launch_description():
     """Starts the test logger + the PID tuner GUI. Included by every test launch file (hover, move_x, circular_wave).
@@ -17,8 +19,8 @@ def generate_launch_description():
     )
     log_dir_arg = DeclareLaunchArgument(
         'log_dir',
-        default_value='logger',
-        description='Folder for test logs (relative to where you run ros2 launch)',
+        default_value=resolve_output_dir('logger'),
+        description='Folder for test logs (defaults to <workspace>/logger)',
     )
     pid_gui_arg = DeclareLaunchArgument(
         'pid_gui',

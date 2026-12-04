@@ -4,6 +4,8 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
+from camera_calibration.paths import resolve_project_path
+
 
 def generate_launch_description():
     args = [
@@ -31,20 +33,23 @@ def generate_launch_description():
                               description='Camera pixel format (e.g., MJPG, YUYV)'),
         DeclareLaunchArgument('use_calibration_resolution', default_value='true',
                               description='Use resolution stored in calibration file'),
-        DeclareLaunchArgument('calibration_file', default_value='config/camera_calibration.npz',
-                              description='npz with camera_matrix + dist_coeffs (path or relative to cwd)'),
-        DeclareLaunchArgument('camera_device', default_value='/dev/video1',
-                              description='V4L2 device whose saved controls are restored'),
-        DeclareLaunchArgument('camera_settings_file', default_value='config/camera_settings.yaml',
-                              description='YAML with the tuned V4L2 controls'),
+        DeclareLaunchArgument('calibration_file',
+                              default_value=resolve_project_path('config/camera_calibration.npz'),
+                              description='Absolute npz with camera_matrix + dist_coeffs (defaults to <workspace>/config)'),
+        DeclareLaunchArgument('camera_device', default_value='',
+                              description='V4L2 device whose saved controls are restored; empty derives /dev/video<index>'),
+        DeclareLaunchArgument('camera_settings_file',
+                              default_value=resolve_project_path('config/camera_settings.yaml'),
+                              description='Absolute YAML with the tuned V4L2 controls'),
         DeclareLaunchArgument('restore_camera_settings', default_value='true',
                               description='Apply saved V4L2 controls once at startup'),
         DeclareLaunchArgument('north_angle_deg', default_value='0.0',
                               description='Angle of Magnetic North from the floor +X axis (deg, CCW from above)'),
         DeclareLaunchArgument('marker_nose_deg', default_value='90.0',
                               description='Physical drone nose angle CCW from ArUco +X (90 = tag top +Y is nose)'),
-        DeclareLaunchArgument('floor_calibration_file', default_value='floor_calibration.json',
-                              description='JSON file for persisting floor plane calibration and nose offset'),
+        DeclareLaunchArgument('floor_calibration_file',
+                              default_value=resolve_project_path('floor_calibration.json', default_subdir=''),
+                              description='Absolute JSON for persisting floor plane calibration and nose offset'),
         DeclareLaunchArgument('roi_size_px', default_value='220',
                               description='Kalman-predicted ROI crop size in pixels (<=0 disables ROI)'),
         DeclareLaunchArgument('corner_refine', default_value='apriltag',

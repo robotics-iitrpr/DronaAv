@@ -45,7 +45,8 @@ source install/setup.bash
 
 ## Quick start
 
-Run from `~/DronaAv` so relative calibration paths resolve:
+Calibration and floor files default to absolute paths inside the workspace, so
+the launch works from any directory (`DRONAAV_ROOT` overrides auto-detection):
 
 ```bash
 ros2 launch pluto_localization aruco_localization.launch.py \
@@ -101,12 +102,14 @@ These are exposed by `aruco_localization.launch.py`:
 | `fps` | `30` | Capture frame rate |
 | `image_format` | `MJPG` | Pixel format; MJPG is set before resolution for Linux V4L2 |
 | `use_calibration_resolution` | `true` | Use `image_size` stored in the NPZ |
-| `calibration_file` | `config/camera_calibration.npz` | Camera intrinsics/distortion |
-| `camera_device` | `/dev/video1` | V4L2 device whose saved controls are restored |
-| `camera_settings_file` | `config/camera_settings.yaml` | Saved V4L2 controls |
+| `calibration_file` | `<workspace>/config/camera_calibration.npz` | Camera intrinsics/distortion |
+| `camera_device` | empty | V4L2 device whose saved controls are restored; empty derives `/dev/video<index>` |
+| `camera_settings_file` | `<workspace>/config/camera_settings.yaml` | Saved V4L2 controls |
+| `floor_calibration_file` | `<workspace>/floor_calibration.json` | Saved floor-plane calibration, anchored to the workspace root |
 | `restore_camera_settings` | `true` | Apply saved controls once at startup |
 | `north_angle_deg` | `0.0` | Magnetic North angle measured CCW from floor `+X`, viewed from above |
-| `roi_size_px` | `360` | Kalman-predicted ROI crop; `<= 0` disables ROI |
+| `roi_size_px` | `220` | Kalman-predicted ROI crop; `<= 0` disables ROI |
+| `corner_refine` | `apriltag` | `apriltag` (best Z stability when `detect_scale == 1.0`) or `subpix` |
 
 Additional node parameters (not exposed by the launch file; pass with `--ros-args -p` if running the node directly):
 
@@ -114,8 +117,6 @@ Additional node parameters (not exposed by the launch file; pass with `--ros-arg
 |---|---|---|
 | `detect_scale` | `1.0` | Downsample factor for detection (`0.75`/`0.5` only if needed) |
 | `display_scale` | `0.5` | Preview window scale (`F` toggles fullscreen) |
-| `corner_refine` | `apriltag` | `apriltag` (best Z stability when `detect_scale == 1.0`) or `subpix` |
-| `marker_size_cm` | `7.8` | Node default when launched without the launch file; the launch file sets `8.5` |
 
 Always measure the actual printed marker. `marker_size_cm` directly scales the reported position.
 

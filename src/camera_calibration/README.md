@@ -17,6 +17,7 @@ DronaAv/
     ├── calibrate_charuco.py             # standalone wrapper
     ├── camera_calibration/
     │   ├── calibrate_charuco.py         # ROS 2 calibration node + algorithm
+    │   ├── paths.py                     # workspace-aware config/output paths
     │   ├── trajectory_error_logger.py   # commanded vs measured xyz logger
     │   ├── v4l2_settings.py             # save/restore real camera controls
     │   └── __init__.py
@@ -25,7 +26,12 @@ DronaAv/
     └── README.md
 ```
 
-All calibration files live in the workspace-level `config/` folder. Run the commands below from `~/DronaAv` so the relative paths resolve.
+All calibration files live in the workspace-level `config/` folder. The launch
+file and nodes resolve these paths against the workspace root, so they work from
+any current directory (including `ros2 launch` started outside `~/DronaAv`).
+Set `DRONAAV_ROOT=/path/to/DronaAv` if the workspace lives somewhere unusual.
+Explicit absolute paths (for example a Docker calibration volume) are always
+used unchanged.
 
 ## Dependencies
 
@@ -53,7 +59,7 @@ ros2 launch camera_calibration camera_calibration.launch.py
 This starts `calibrate_charuco` and, after a short delay, opens:
 
 ```bash
-qv4l2 -d /dev/video1
+qv4l2 -d /dev/video2
 ```
 
 **Do not press Start capture (`Ctrl+V`) in qv4l2.** The calibration node already owns the video stream; use qv4l2 only for the control panel. Closing qv4l2 does not stop calibration.
@@ -67,15 +73,15 @@ ros2 launch camera_calibration camera_calibration.launch.py enable_camera_gui:=f
 Direct node launch:
 
 ```bash
-ros2 run camera_calibration calibrate_charuco --ros-args -p camera_index:=1
+ros2 run camera_calibration calibrate_charuco --ros-args -p camera_index:=2
 ```
 
 ## Launch arguments and parameters
 
 | Argument / parameter | Default | Meaning |
 |---|---|---|
-| `camera_index` | `1` | OpenCV camera index (`/dev/video1` is usually index `1`) |
-| `camera_device` | `/dev/video1` | V4L2 device used for settings restore and qv4l2 |
+| `camera_index` | `2` | OpenCV camera index (`/dev/video2` is usually index `2`) |
+| `camera_device` | `/dev/video2` | V4L2 device used for settings restore and qv4l2 |
 | `backend` | `v4l2` | OpenCV capture backend |
 | `image_format` | `MJPG` | Requested pixel format (`MJPG` or `YUYV`) |
 | `width`, `height` | `1280`, `720` | Capture resolution; must match localization |
@@ -84,9 +90,9 @@ ros2 run camera_calibration calibrate_charuco --ros-args -p camera_index:=1
 | `square_len` | `0.040` | Printed checker square side, metres |
 | `marker_len` | `0.030` | Printed ArUco marker side, metres |
 | `min_views` | `25` | Recommended capture count |
-| `output` | `config/camera_calibration.npz` | Calibration output |
-| `log_file` | `config/camera_calibration_log.csv` | Per-view log |
-| `camera_settings_file` | `config/camera_settings.yaml` | Saved V4L2 controls |
+| `output` | `<workspace>/config/camera_calibration.npz` | Calibration output (absolute workspace path) |
+| `log_file` | `<workspace>/config/camera_calibration_log.csv` | Per-view log (absolute workspace path) |
+| `camera_settings_file` | `<workspace>/config/camera_settings.yaml` | Saved V4L2 controls (absolute workspace path) |
 | `restore_camera_settings` | `true` | Apply saved controls once at startup |
 | `save_camera_settings_on_finish` | `false` | Save controls on `q`/Ctrl+C |
 | `detect_scale` | `1.0` | Optional detection downsample factor |
@@ -98,7 +104,7 @@ If your printed board differs, measure it and override `squares_x`, `squares_y`,
 
 ```bash
 ros2 launch camera_calibration camera_calibration.launch.py \
-  camera_index:=1 camera_device:=/dev/video1 \
+  camera_index:=2 camera_device:=/dev/video2 \
   width:=1280 height:=720 fps:=30 image_format:=MJPG \
   squares_x:=5 squares_y:=7 square_len:=0.040 marker_len:=0.030 \
   min_views:=25 output:=config/camera_calibration.npz \
@@ -122,7 +128,7 @@ ros2 launch camera_calibration camera_calibration.launch.py \
 
 ### If the window does not receive key presses
 
-Sometimes clicking another window (for example qv4l2) takes focus away from the OpenCV window, so `c`/`q` stop working. Run one of these from the same directory where you launched the node (`~/DronaAv`):
+Sometimes clicking another window (for example qv4l2) takes focus away from the OpenCV window, so `c`/`q` stop working. Run one of these from the workspace root (`~/DronaAv`); the triggers no longer depend on where the node was launched:
 
 | Goal | Command |
 |---|---|
@@ -143,10 +149,10 @@ The code reads and writes the real camera controls through `v4l2-ctl`; it does n
 
    ```bash
    ros2 run camera_calibration v4l2_camera_settings --save \
-     --device /dev/video1 --output config/camera_settings.yaml
+     --device /dev/video2 --output config/camera_settings.yaml
    ```
 
-**Method 2 — save while calibration is running:**
+**Method 2 — save while calibration is running (from the workspace root):**
 
 ```bash
 touch calib_save_camera_settings_now
@@ -157,10 +163,10 @@ Both methods write the same `config/camera_settings.yaml`. On later launches, `c
 ```bash
 # Restore once
 ros2 run camera_calibration v4l2_camera_settings --restore \
-  --device /dev/video1 --output config/camera_settings.yaml
+  --device /dev/video2 --output config/camera_settings.yaml
 
 # Inspect the current hardware values
-ros2 run camera_calibration v4l2_camera_settings --show --device /dev/video1
+ros2 run camera_calibration v4l2_camera_settings --show --device /dev/video2
 ```
 
 Disable restoration with `restore_camera_settings:=false`.
@@ -218,14 +224,14 @@ Reference = `/dN_trajectory_setpoint`; measured = `/dN_odom`. A systematic Z bia
 ```bash
 # Confirm the camera is visible and not busy
 v4l2-ctl --list-devices
-v4l2-ctl -d /dev/video1 --list-ctrls
+v4l2-ctl -d /dev/video2 --list-ctrls
 
 # Confirm the calibration node is running
 ros2 node list | grep calibrate_charuco
 
 # Direct run with a non-default camera
 ros2 run camera_calibration calibrate_charuco --ros-args \
-  -p camera_index:=2 -p camera_device:=/dev/video2
+  -p camera_index:=1 -p camera_device:=/dev/video1
 ```
 
 Troubleshooting:
@@ -236,7 +242,7 @@ Troubleshooting:
 - **Z error in localization:** board square size or weak tilt diversity is the first suspect.
 - **qv4l2 steals the stream:** do not use Start capture; use the control panel only.
 - **Application cannot open camera:** another process owns `/dev/videoN`; stop it before calibration.
-- **`config/` missing or files written to the wrong place:** run from `~/DronaAv`, or pass absolute paths for `output`, `log_file`, and `camera_settings_file`.
+- **`config/` missing or files written to the wrong place:** relative paths are anchored to the workspace root automatically; set `DRONAAV_ROOT=/path/to/DronaAv` if auto-detection fails, or pass absolute paths for `output`, `log_file`, and `camera_settings_file`.
 
 ## Related documentation
 

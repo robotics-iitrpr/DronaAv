@@ -98,7 +98,7 @@ Both the ground laptop and every Pluto drone must be on the **same 2.4 GHz Wi-Fi
 
 ### B. ArUco Tag Mounting & Pre-Arm Alignment
 
-1. Print `DICT_4X4_50` markers with outer black square size matching `marker_size_cm` (default `8.5` cm; measure yours with a ruler, e.g., `7.8` cm).
+1. Print `DICT_4X4_50` markers with outer black square size matching `marker_size_cm` (default `8.5` cm; measure yours with a ruler and pass the real value if it differs).
 2. Mount markers at the **same height above the drone base** across all drones, with each tag's **top edge (`+Y`) facing that drone's physical nose** (`marker_nose_deg:=90.0`).
 3. **Orientation before arming (`use_odom_yaw:=true`):**
    * You do **not** need to align drones to Magnetic North—XY rotation and heading hold use live ArUco orientation from `/dN_odom` rather than the indoor magnetometer.
@@ -110,7 +110,9 @@ Both the ground laptop and every Pluto drone must be on the **same 2.4 GHz Wi-Fi
 
 ## 5. Method A: Single-Command Full GCS Launch (`swarm_hardware_gcs.launch.py`)
 
-Run everything (`plutonode`, `plutoserver`, `aruco_localization`, `pluto_trajectory_controller`, `unified_healing_swarm`, `websocket_server`, `video_server`, `preflight_validator`, and `web_server`) from **one terminal**. Make sure no stale servers are holding ports `8765`, `8080`, or `5173`.
+Run everything (`plutonode`, `plutoserver`, `aruco_localization`, `pluto_trajectory_controller`, `unified_healing_swarm`, `websocket_server`, `video_server`, `preflight_validator`, and `web_server`) from **one terminal**. Make sure no stale servers are holding ports `8082`, `8765`, `8080`, or `5173`.
+
+> **Calibration paths are automatic.** `calibration_file`, `camera_settings_file` and `floor_calibration_file` default to absolute workspace paths (`config/...` and `floor_calibration.json`), so the launch works from any directory. Pass `calibration_file:=...` only when the NPZ lives outside the repo (e.g. `/workspace/calibration-output/...` in Docker). Set `DRONAAV_ROOT=/path/to/DronaAv` if auto-detection cannot find the workspace. The overhead camera defaults to index `2` (`/dev/video2`); override `camera_index` for a different device.
 
 ### Single Drone (`N = 1`)
 ```bash
@@ -121,9 +123,8 @@ ros2 launch bringup swarm_hardware_gcs.launch.py \
   num_drones:=1 \
   drone1_ip_address:=192.168.1.101 \
   marker_ids:=0 \
-  marker_size_cm:=7.8 \
+  marker_size_cm:=8.5 \
   camera_index:=2 \
-  calibration_file:=$(pwd)/config/camera_calibration.npz \
   north_angle_deg:=0.0 \
   z_base:=0.40 \
   task:=hover
@@ -142,9 +143,8 @@ ros2 launch bringup swarm_hardware_gcs.launch.py \
   drone3_ip_address:=192.168.1.103 \
   drone4_ip_address:=192.168.1.104 \
   marker_ids:=0,1,2,3 \
-  marker_size_cm:=7.8 \
+  marker_size_cm:=8.5 \
   camera_index:=2 \
-  calibration_file:=$(pwd)/config/camera_calibration.npz \
   north_angle_deg:=0.0 \
   z_base:=0.40 \
   task:=circular_wave
@@ -216,9 +216,8 @@ Opens the full OpenCV GUI (`headless:=false` is default here) with live sidebar 
 ```bash
 ros2 launch pluto_localization aruco_localization.launch.py \
   marker_ids:=0,1,2,3 \
-  marker_size_cm:=7.8 \
+  marker_size_cm:=8.5 \
   camera_index:=2 \
-  calibration_file:=$(pwd)/config/camera_calibration.npz \
   north_angle_deg:=0.0 \
   roi_size_px:=220 \
   corner_refine:=apriltag

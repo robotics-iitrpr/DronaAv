@@ -17,6 +17,8 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
+from camera_calibration.paths import resolve_project_path
+
 
 def _resolve_pid_config_list():
     try:
@@ -31,12 +33,17 @@ def _build_nodes(context):
     num_drones = max(1, min(4, int(LaunchConfiguration('num_drones').perform(context))))
     task = LaunchConfiguration('task').perform(context)
     z_base = float(LaunchConfiguration('z_base').perform(context))
+    radius = float(LaunchConfiguration('radius').perform(context))
     camera_topic = LaunchConfiguration('camera_topic').perform(context)
     camera_index = int(LaunchConfiguration('camera_index').perform(context))
     camera_device = LaunchConfiguration('camera_device').perform(context)
-    marker_ids = LaunchConfiguration('marker_ids').perform(context)
+    marker_ids = LaunchConfiguration('marker_ids').perform(context).strip()
+    if not marker_ids:
+        # Keep the marker map consistent with the requested swarm size.
+        marker_ids = ','.join(str(marker_id) for marker_id in range(num_drones))
     marker_size_cm = float(LaunchConfiguration('marker_size_cm').perform(context))
     calibration_file = LaunchConfiguration('calibration_file').perform(context)
+    camera_settings_file = LaunchConfiguration('camera_settings_file').perform(context)
     floor_calibration_file = LaunchConfiguration('floor_calibration_file').perform(context)
     north_angle_deg = float(LaunchConfiguration('north_angle_deg').perform(context))
     marker_nose_deg = float(LaunchConfiguration('marker_nose_deg').perform(context))
@@ -47,6 +54,9 @@ def _build_nodes(context):
     )
     headless = LaunchConfiguration('headless').perform(context).lower() == 'true'
     use_odom_yaw = LaunchConfiguration('use_odom_yaw').perform(context).lower() == 'true'
+    require_takeoff_to_fly = (
+        LaunchConfiguration('require_takeoff_to_fly').perform(context).lower() == 'true'
+    )
     telemetry_poll_divider = int(LaunchConfiguration('telemetry_poll_divider').perform(context))
     use_camera_bridge = LaunchConfiguration('use_camera_bridge').perform(context).lower() == 'true'
     enable_planner = LaunchConfiguration('enable_planner').perform(context).lower() == 'true'
@@ -99,6 +109,8 @@ def _build_nodes(context):
                 parameters=pid_params + [{
                     'drone_id': did,
                     'use_odom_yaw': use_odom_yaw,
+                    # GCS arms on the ground and only flies after /swarm/takeoff.
+                    'require_takeoff_to_fly': require_takeoff_to_fly,
                 }],
                 output='screen',
             )
@@ -117,6 +129,7 @@ def _build_nodes(context):
                 'camera_device': camera_device,
                 'camera_topic': '/camera/image_raw' if (use_camera_bridge and not camera_topic) else camera_topic,
                 'calibration_file': calibration_file,
+                'camera_settings_file': camera_settings_file,
                 'floor_calibration_file': floor_calibration_file,
                 'north_angle_deg': north_angle_deg,
                 'marker_nose_deg': marker_nose_deg,
@@ -142,7 +155,8 @@ def _build_nodes(context):
                     'localization_source': 'pluto',
                     'require_arm_for_takeoff': True,
                     'z_base': z_base,
-                    'radius': 0.55,
+                    # 0 = automatic collision-safe R(N): 0.50 / 0.65 / 0.80 m.
+                    'radius': radius,
                 }],
                 output='screen',
             )
@@ -174,17 +188,30 @@ def generate_launch_description():
         DeclareLaunchArgument('num_drones', default_value='4'),
         DeclareLaunchArgument('task', default_value='hover', description='hover | move_x | line_wave | circular_wave'),
         DeclareLaunchArgument('z_base', default_value='0.40', description='Nominal hover/formation height (m)'),
+        DeclareLaunchArgument('radius', default_value='0.0',
+                              description='Circle radius in m; 0 selects the collision-safe R(N) schedule'),
         DeclareLaunchArgument('drone1_ip_address', default_value='192.168.1.101'),
         DeclareLaunchArgument('drone2_ip_address', default_value='192.168.1.102'),
         DeclareLaunchArgument('drone3_ip_address', default_value='192.168.1.103'),
         DeclareLaunchArgument('drone4_ip_address', default_value='192.168.1.104'),
-        DeclareLaunchArgument('marker_ids', default_value='0,1,2,3'),
+        DeclareLaunchArgument('marker_ids', default_value='',
+                              description='CSV marker IDs for d1..dN; empty derives 0..N-1'),
         DeclareLaunchArgument('marker_size_cm', default_value='8.5'),
         DeclareLaunchArgument('camera_index', default_value='2'),
         DeclareLaunchArgument('camera_device', default_value=''),
         DeclareLaunchArgument('camera_topic', default_value=''),
-        DeclareLaunchArgument('calibration_file', default_value='config/camera_calibration.npz'),
-        DeclareLaunchArgument('floor_calibration_file', default_value='floor_calibration.json'),
+        DeclareLaunchArgument(
+            'calibration_file',
+            default_value=resolve_project_path('config/camera_calibration.npz'),
+            description='Absolute camera calibration NPZ (defaults to <workspace>/config)'),
+        DeclareLaunchArgument(
+            'camera_settings_file',
+            default_value=resolve_project_path('config/camera_settings.yaml'),
+            description='Absolute YAML with saved V4L2 camera controls'),
+        DeclareLaunchArgument(
+            'floor_calibration_file',
+            default_value=resolve_project_path('floor_calibration.json', default_subdir=''),
+            description='Absolute JSON used to persist floor calibration'),
         DeclareLaunchArgument('north_angle_deg', default_value='0.0'),
         DeclareLaunchArgument('marker_nose_deg', default_value='90.0'),
         DeclareLaunchArgument('roi_size_px', default_value='220'),
@@ -192,6 +219,8 @@ def generate_launch_description():
         DeclareLaunchArgument('restore_camera_settings', default_value='true'),
         DeclareLaunchArgument('headless', default_value='true'),
         DeclareLaunchArgument('use_odom_yaw', default_value='true'),
+        DeclareLaunchArgument('require_takeoff_to_fly', default_value='true',
+                              description='Keep motors at idle after ARM until /swarm/takeoff'),
         DeclareLaunchArgument('telemetry_poll_divider', default_value='3'),
         DeclareLaunchArgument('use_camera_bridge', default_value='false'),
         DeclareLaunchArgument('enable_planner', default_value='true'),

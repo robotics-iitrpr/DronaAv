@@ -8,6 +8,8 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
+from pluto_trajectory_controller.pid_config import resolve_output_dir
+
 
 def _launch_setup(context, *args, **kwargs):
     ids_text = context.perform_substitution(LaunchConfiguration('drone_ids')).replace(' ', '')
@@ -111,7 +113,8 @@ def generate_launch_description():
         DeclareLaunchArgument('wave_phase_deg', default_value='0.0',
                               description='Phase lag between neighbouring drones in degrees (0 = automatic 360/N)'),
         DeclareLaunchArgument('logging', default_value='true', description='Start one test_logger per drone'),
-        DeclareLaunchArgument('log_dir', default_value='logger_multidrone', description='Folder for the CSV logs'),
+        DeclareLaunchArgument('log_dir', default_value=resolve_output_dir('logger_multidrone'),
+                              description='Folder for the CSV logs (defaults to <workspace>/logger_multidrone)'),
         DeclareLaunchArgument('pid_gui', default_value='true',
                               description='Open one PID tuner window per drone'),
         OpaqueFunction(function=_launch_setup),

@@ -32,6 +32,8 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profi
 from sensor_msgs.msg import CompressedImage, Image
 from std_msgs.msg import Bool, Empty, String
 
+from camera_calibration.paths import resolve_project_path
+
 try:
     from cv_bridge import CvBridge
 except ImportError:
@@ -72,15 +74,8 @@ def rotation_angle_between(Ra, Rb):
 
 
 def _resolve_repo_config_path(path):
-    """Resolve explicit path or fallback between root and config/ directory."""
-    raw = os.path.expanduser(str(path))
-    if os.path.exists(raw) or os.path.isabs(raw):
-        return raw
-    base = os.path.basename(raw)
-    for cand in (os.path.join('config', base), base):
-        if os.path.exists(cand):
-            return cand
-    return raw
+    """Resolve a calibration/config file independently of the CWD."""
+    return resolve_project_path(path, default_subdir='config')
 
 
 def load_camera_calibration(path):
@@ -98,7 +93,7 @@ def load_camera_calibration(path):
     except (OSError, KeyError) as exc:
         raise RuntimeError(
             f"Cannot load camera calibration '{calib_path}' (cwd: {os.getcwd()}): {exc}. "
-            "Set the 'calibration_file' parameter.") from exc
+            "Set 'calibration_file' explicitly or point DRONAAV_ROOT at the workspace.") from exc
 
     if K.shape != (3, 3):
         raise RuntimeError(f'{calib_path}: camera_matrix must be 3x3, got {K.shape}')
@@ -410,7 +405,7 @@ class ArucoLocalization(Node):
         self.declare_parameter('marker_id', -1)             # -1 = the only marker in view
         self.declare_parameter('drone_ids', '')             # optional CSV e.g. '1,2,3,4' (defaults 1..N if marker_ids set)
         self.declare_parameter('marker_ids', '')            # optional CSV e.g. '0,1,2,3' -> /d1..d4_odom
-        self.declare_parameter('marker_size_cm', 7.8)       # outer black square (mm/cm)
+        self.declare_parameter('marker_size_cm', 8.5)       # outer black square (cm), matches launch/docs
         self.declare_parameter('camera_index', 2)
         self.declare_parameter('camera_topic', '')          # if non-empty (e.g. '/camera/image_raw'), subscribe instead of V4L2
         self.declare_parameter('frame_width', 1280)         # MUST match the calibration resolution
@@ -458,7 +453,8 @@ class ArucoLocalization(Node):
         self.camera_device = (
             raw_camera_device if raw_camera_device else f'/dev/video{self.camera_index}'
         )
-        self.camera_settings_file = str(self.get_parameter('camera_settings_file').value)
+        self.camera_settings_file = _resolve_repo_config_path(
+            str(self.get_parameter('camera_settings_file').value))
         self.restore_camera_settings = bool(
             self.get_parameter('restore_camera_settings').value)
         self.use_calibration_resolution = bool(
@@ -471,8 +467,11 @@ class ArucoLocalization(Node):
         )
         self.debug_image_fps = max(1.0, float(self.get_parameter('debug_image_fps').value))
         self.marker_nose_deg = float(self.get_parameter('marker_nose_deg').value)
-        self.floor_calib_file = os.path.expanduser(
-            str(self.get_parameter('floor_calibration_file').value)
+        # Keep the floor file at the workspace root (where existing installs
+        # already keep it) even when the launch was started elsewhere.
+        self.floor_calib_file = resolve_project_path(
+            str(self.get_parameter('floor_calibration_file').value),
+            default_subdir='',
         )
         phi = math.radians(float(self.get_parameter('north_angle_deg').value))
         self.cphi, self.sphi = math.cos(phi), math.sin(phi)

@@ -192,13 +192,13 @@ source install/setup.bash
    ros2 launch pluto_trajectory_controller hover.launch.py drone_id:=1 z_hover:=0.40
    ```
    - This launch also starts `test_logger` and the PID tuner GUI.
-   - Each run is saved automatically as `logger/test_logger_<N>.csv`, with `N` incrementing on every launch.
+   - Each run is saved automatically as `<workspace>/logger/test_logger_<N>.csv`, with `N` incrementing on every launch.
 
 ### 5. Arm, fly, disarm & analyze
 - **Arm:** press `A` in the `ArUco localization` window (or run `ros2 service call /d1_arm std_srvs/srv/SetBool "{data: true}"`).
 - **Disarm / Emergency Stop:** press `K` or `Space` in the camera window (or `ros2 service call /d1_arm std_srvs/srv/SetBool "{data: false}"`).
 - **Stop logging:** press `Ctrl+C` in Terminal 4 after landing. The CSV is already written; no export step is needed.
-- **Analyze:** open the newest `logger/test_logger_<N>.csv` in your preferred tool (pandas, Excel, etc.). The CSV has one row every 50 ms with setpoint, odometry, RC command, IMU and battery columns.
+- **Analyze:** open the newest `<workspace>/logger/test_logger_<N>.csv` in your preferred tool (pandas, Excel, etc.). The CSV has one row every 50 ms with setpoint, odometry, RC command, IMU and battery columns.
 
 ---
 

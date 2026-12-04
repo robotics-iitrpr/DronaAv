@@ -1,5 +1,6 @@
 services:
   ros2:
+    build: .
     image: dronaav:humble
     container_name: ros2
 
@@ -15,8 +16,14 @@ services:
 
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - dronaav-calibration:/workspace/calibration-output
 
     devices:
-      - /dev/video1:/dev/video1
+      # Host camera -> /dev/video2 inside the container (matches the defaults).
+      # Override on the host with CAMERA_DEVICE=/dev/videoN if needed.
+      - ${CAMERA_DEVICE:-/dev/video2}:/dev/video2
 
     command: sleep infinity
+
+volumes:
+  dronaav-calibration:

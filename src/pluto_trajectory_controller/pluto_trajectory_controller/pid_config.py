@@ -14,6 +14,60 @@ DEFAULT_GAINS = {
 }
 
 
+def workspace_root():
+    """Find the repository/workspace root so output paths do not depend on CWD."""
+    for var in ('DRONAAV_ROOT', 'DRONAAV_WS'):
+        env_root = os.environ.get(var, '').strip()
+        if env_root:
+            return os.path.abspath(os.path.expanduser(env_root))
+
+    candidates = []
+    starts = [os.path.dirname(os.path.realpath(__file__)), os.getcwd()]
+    for start in starts:
+        current = os.path.abspath(start)
+        while True:
+            candidates.append(current)
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
+
+    for var in ('AMENT_PREFIX_PATH', 'COLCON_PREFIX_PATH'):
+        for entry in os.environ.get(var, '').split(os.pathsep):
+            if not entry.strip():
+                continue
+            current = os.path.abspath(entry.strip())
+            while True:
+                candidates.append(current)
+                parent = os.path.dirname(current)
+                if parent == current:
+                    break
+                current = parent
+
+    unique = []
+    for candidate in candidates:
+        if candidate not in unique:
+            unique.append(candidate)
+    for candidate in unique:
+        if os.path.isdir(os.path.join(candidate, 'src', 'bringup')):
+            return candidate
+    for candidate in unique:
+        if (os.path.isdir(os.path.join(candidate, 'logger_multidrone'))
+                or os.path.isdir(os.path.join(candidate, 'config'))):
+            return candidate
+    return unique[0] if unique else os.getcwd()
+
+
+def resolve_output_dir(path):
+    """Resolve a log/output directory below the workspace instead of the CWD."""
+    raw = os.path.expanduser(str(path or '').strip())
+    if not raw:
+        return raw
+    if os.path.isabs(raw):
+        return raw
+    return os.path.join(workspace_root(), raw)
+
+
 def config_path():
     """Return the per-user configuration path, creating its parent directory."""
     path = os.path.expanduser('~/.ros/pluto_trajectory_controller/pid_gains.yaml')

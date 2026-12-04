@@ -26,68 +26,50 @@ installed and running.
 
    ```bash
    xhost +local:root
-   docker compose -f compose.yaml -f compose.linux-gui.yaml up --build -d
+   docker compose -f docker-compose.yml up --build -d
    ```
 
    Docker installs dependencies and builds the ROS workspace into the image.
-   Compose publishes the camera page on port `8080` and creates a persistent
-   volume named `dronaav-calibration` for calibration output.
+   Compose publishes the browser camera page on port `8082`, the GCS MJPEG
+   stream on `8080`, telemetry on `8765` and the Web Portal on `5173`, and
+   creates a persistent volume named `dronaav-calibration` for calibration output.
 
-2. Open a shell in the running container:
+2. Open a shell in the running container (Compose created the persistent
+   `dronaav-calibration` volume on startup):
 
    ```bash
-   docker volume create dronaav-calibration
+   docker exec -it ros2 bash
    ```
 
-3. Start an interactive container and forward port `8080`:
+3. In the container terminal, source ROS and the prebuilt workspace overlay:
 
    ```bash
-   docker run --name dronaav --rm -it \
-     -p 127.0.0.1:8080:8080 \
-     --volume dronaav-calibration:/workspace/calibration-output \
-     dronaav:humble
-   ```
-
-4. In the container terminal, source ROS, build the workspace, and source the
-   workspace overlay:
-
-   ```bash
-   docker compose -f compose.yaml -f compose.linux-gui.yaml down
+   source /opt/ros/humble/setup.bash
+   source /workspace/install/setup.bash
    ```
 
 ## Team: calibrate the camera
 
-Camera frames are supplied by the browser through the camera web server. Save
-the resulting calibration file to
-`/workspace/calibration-output/camera_calibration.npz` so the bringup command
-below can find it.
-
-To make the browser camera stream available during calibration, start the
-camera server in a container terminal:
-
-```bash
-ros2 run camera_bridge camera_server
-```
-
-On the host PC, open [http://localhost:8080](http://localhost:8080), allow
-camera access, and select **Start Camera**. The server publishes the incoming
-frames to `/camera/image_raw`. In another container terminal, launch ChArUco
-calibration and save its output into the persistent volume:
+Camera frames for calibration come from the host camera mapped to
+`/dev/video2` in the container. If the overhead camera is a different device,
+start Compose with `CAMERA_DEVICE` set (for example
+`CAMERA_DEVICE=/dev/video1 docker compose -f docker-compose.yml up --build -d`);
+the container still exposes it as `/dev/video2`. Save the resulting calibration
+file to `/workspace/calibration-output/camera_calibration.npz` so the bringup
+command below can load it:
 
 ```bash
 ros2 launch camera_calibration camera_calibration.launch.py \
-  camera_topic:=/camera/image_raw \
   enable_camera_gui:=false \
   restore_camera_settings:=false \
   output:=/workspace/calibration-output/camera_calibration.npz \
   log_file:=/workspace/calibration-output/camera_calibration_log.csv
 ```
 
-The Linux GUI Compose override forwards the host's X11 display for the
-calibration and localization windows. On hosts without X11, Docker can still
-build the workspace and run the camera bridge, but the OpenCV calibration and
-localization windows are unavailable. When calibration is complete, stop the
-camera server with `Ctrl+C`; the bringup launch starts its own camera server.
+The compose file forwards the host's X11 socket for the calibration and
+localization windows. On hosts without X11, Docker can still build the workspace
+and stream the GCS camera feed, but the OpenCV calibration and localization
+windows are unavailable.
 
 ## Team: launch bringup and open the camera page
 
@@ -103,12 +85,14 @@ ros2 launch bringup bringup.launch.py \
   marker_id:="$MARKER_ID" \
   calibration_file:=/workspace/calibration-output/camera_calibration.npz \
   north_angle_deg:=0.0 \
-  z_hover:=0.80
+  z_hover:=0.40
 ```
 
-On the host PC, open [http://localhost:8080](http://localhost:8080) in a browser,
+On the host PC, open [http://localhost:8082](http://localhost:8082) in a browser,
 allow camera access, and select **Start Camera**. Keep the bringup process
-running while using the page.
+running while using the page. When the full GCS stack is running, the Web
+Portal is at [http://localhost:5173](http://localhost:5173) and its MJPEG feed
+is at `http://localhost:8080`.
 
 Starting bringup does **not** arm the drone. Calibrate the floor and verify
 tracking before any flight.
@@ -117,6 +101,6 @@ When finished, stop the running processes with `Ctrl+C`, then stop the
 container and revoke local X11 access from the host:
 
 ```bash
-docker compose -f compose.yaml -f compose.linux-gui.yaml down
+docker compose -f docker-compose.yml down
 xhost -local:root
 ```

@@ -9,7 +9,7 @@ diversity analysis and warn-only sanity checks.
 
 Run with::
 
-    ros2 run camera_calibration calibrate_charuco --ros-args -p camera_index:=1
+    ros2 run camera_calibration calibrate_charuco --ros-args -p camera_index:=2
 
 or with the launch file (also opens qv4l2 for live hardware tuning)::
 
@@ -30,6 +30,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 
+from camera_calibration.paths import find_workspace_root, resolve_project_path
 from camera_calibration.v4l2_settings import restore_settings, save_settings
 
 GRID_X, GRID_Y = 4, 3      # coverage map cells
@@ -156,9 +157,10 @@ class CalibrateCharucoNode(Node):
             v = self.get_parameter(name).value
             return dtype(v) if dtype is not None else v
 
-        # Camera defaults: /dev/video1, V4L2, MJPG, 1280x720 @ 30 fps.
-        self.camera_index = p('camera_index', 1, int)
-        self.camera_device = p('camera_device', '/dev/video1', str)
+        # Camera defaults: /dev/video2 (same overhead camera as localization),
+        # V4L2, MJPG, 1280x720 @ 30 fps.
+        self.camera_index = p('camera_index', 2, int)
+        self.camera_device = p('camera_device', '/dev/video2', str)
         self.backend = p('backend', 'v4l2', str)
         self.image_format = p('image_format', 'MJPG', str).upper()
         self.width = p('width', 1280, int)
@@ -171,11 +173,22 @@ class CalibrateCharucoNode(Node):
         self.square_len = p('square_len', 0.040, float)
         self.marker_len = p('marker_len', 0.030, float)
         self.min_views = p('min_views', MIN_VIEWS, int)
-        self.output = p('output', 'config/camera_calibration.npz', str)
-        self.log_file = p('log_file', 'config/camera_calibration_log.csv', str)
+        # Resolve once to absolute paths: calibration must not depend on the
+        # directory `ros2 launch` happened to be started from.
+        self.output = resolve_project_path(
+            p('output', 'config/camera_calibration.npz', str))
+        self.log_file = resolve_project_path(
+            p('log_file', 'config/camera_calibration_log.csv', str))
 
         # Real hardware settings (read from v4l2-ctl, never invented here).
-        self.camera_settings_file = p('camera_settings_file', 'config/camera_settings.yaml', str)
+        self.camera_settings_file = resolve_project_path(
+            p('camera_settings_file', 'config/camera_settings.yaml', str))
+        # File triggers live in the workspace root, not the launch directory.
+        trigger_dir = find_workspace_root()
+        self.save_trigger = os.path.join(trigger_dir, 'calib_save_now')
+        self.abort_trigger = os.path.join(trigger_dir, 'calib_abort_now')
+        self.save_settings_trigger = os.path.join(
+            trigger_dir, 'calib_save_camera_settings_now')
         self.restore_camera_settings = p('restore_camera_settings', True, bool)
         self.save_camera_settings_on_finish = p(
             'save_camera_settings_on_finish', False, bool)
@@ -240,10 +253,10 @@ class CalibrateCharucoNode(Node):
         self.get_logger().info('Keys: c = capture | u = undo | q = finish & calibrate | ESC = abort')
         self.get_logger().info(
             'If keys do not work: Ctrl+C also saves, or run '
-            '`touch calib_save_now` in this directory (`calib_abort_now` to discard).')
+            f'`touch {self.save_trigger}` (`touch {self.abort_trigger}` to discard).')
         self.get_logger().info(
             f'Hardware settings: {self.camera_settings_file}. After tuning in qv4l2, run '
-            '`touch calib_save_camera_settings_now` to save them.')
+            f'`touch {self.save_settings_trigger}` to save them.')
         self.get_logger().info(
             'Vary distance (about 1 to 2.5 m), TILT the board +-30..45 deg, and cover '
             f'every corner/edge of the image. Aim for {self.min_views}+ views.')
@@ -435,14 +448,14 @@ class CalibrateCharucoNode(Node):
                     break
 
                 # Fallback file triggers when the OpenCV window lacks focus.
-                if os.path.exists('calib_save_camera_settings_now'):
-                    os.remove('calib_save_camera_settings_now')
+                if os.path.exists(self.save_settings_trigger):
+                    os.remove(self.save_settings_trigger)
                     self._save_camera_settings()
-                if os.path.exists('calib_save_now'):
-                    os.remove('calib_save_now')
+                if os.path.exists(self.save_trigger):
+                    os.remove(self.save_trigger)
                     break
-                if os.path.exists('calib_abort_now'):
-                    os.remove('calib_abort_now')
+                if os.path.exists(self.abort_trigger):
+                    os.remove(self.abort_trigger)
                     aborted = True
                     break
         finally:

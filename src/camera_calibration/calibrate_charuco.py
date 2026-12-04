@@ -3,11 +3,11 @@
 
 This lets the same code be launched either with
 
-    ros2 run camera_calibration calibrate_charuco --ros-args -p camera_index:=1
+    ros2 run camera_calibration calibrate_charuco --ros-args -p camera_index:=2
 
 or directly, without sourcing the ROS2 package:
 
-    python3 src/camera_calibration/calibrate_charuco.py --camera-index 1
+    python3 src/camera_calibration/calibrate_charuco.py --camera-index 2
 
 CLI options are translated to ROS2 parameters, so behaviour is identical.
 """

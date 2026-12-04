@@ -22,8 +22,14 @@ configured for your setup:
 ros2 launch bringup bringup.launch.py \
   drone_id:=1 ip_address:=192.168.1.143 marker_id:=7 \
   camera_topic:=/camera/image_raw \
-  calibration_file:=camera_calibration.npz north_angle_deg:=0.0 z_hover:=0.80
+  north_angle_deg:=0.0 z_hover:=0.40
 ```
+
+The camera calibration (`config/camera_calibration.npz`), V4L2 settings
+(`config/camera_settings.yaml`) and floor calibration (`floor_calibration.json`)
+defaults resolve to absolute workspace paths, so `calibration_file:=...` is only
+needed when the calibration lives outside the repository (for example
+`/workspace/calibration-output/...` in Docker).
 
 The hover planner waits for an arm signal; starting this launch does not arm the
 drone. Calibrate the floor in the localization window, verify its tracking, and

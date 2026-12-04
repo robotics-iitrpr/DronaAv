@@ -1,9 +1,10 @@
 """Launch ChArUco calibration plus the qv4l2 hardware control GUI.
 
-qv4l2 is opened with ``-d /dev/video1`` only.  Do NOT press its Start capture
-hotkey (Ctrl+V): calibration already owns the video stream.  The controls panel
-alone can change brightness/contrast/sharpness/exposure/gain while the
-calibration window is visible.  Closing qv4l2 never shuts down calibration.
+qv4l2 is opened with the configured ``camera_device`` (``/dev/video2`` by
+default) only.  Do NOT press its Start capture hotkey (Ctrl+V): calibration
+already owns the video stream.  The controls panel alone can change
+brightness/contrast/sharpness/exposure/gain while the calibration window is
+visible.  Closing qv4l2 never shuts down calibration.
 """
 
 from launch import LaunchDescription
@@ -13,20 +14,26 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
+from camera_calibration.paths import resolve_project_path
+
 
 def generate_launch_description():
     string_args = {
-        'camera_device': ('/dev/video1', 'V4L2 device used for streaming and controls'),
+        'camera_device': ('/dev/video2', 'V4L2 device used for streaming and controls'),
         'backend': ('v4l2', 'OpenCV capture backend (v4l2, dshow, any, auto)'),
         'image_format': ('MJPG', 'Pixel format requested from the camera'),
         'camera_settings_file': (
-            'config/camera_settings.yaml',
+            resolve_project_path('config/camera_settings.yaml'),
             'YAML file holding the real V4L2 controls'),
-        'output': ('config/camera_calibration.npz', 'Calibration NPZ output'),
-        'log_file': ('config/camera_calibration_log.csv', 'Per-view calibration log'),
+        'output': (
+            resolve_project_path('config/camera_calibration.npz'),
+            'Calibration NPZ output (absolute workspace path)'),
+        'log_file': (
+            resolve_project_path('config/camera_calibration_log.csv'),
+            'Per-view calibration log (absolute workspace path)'),
     }
     int_args = {
-        'camera_index': ('1', 'OpenCV camera index (/dev/video1)'),
+        'camera_index': ('2', 'OpenCV camera index (/dev/video2)'),
         'width': ('1280', 'Capture width; must match localization'),
         'height': ('720', 'Capture height; must match localization'),
         'fps': ('30', 'Requested capture frame rate'),
@@ -35,8 +42,8 @@ def generate_launch_description():
         'min_views': ('25', 'Recommended number of captures'),
     }
     float_args = {
-        'square_len': ('0.036', 'Printed checker square side in metres'),
-        'marker_len': ('0.027', 'Printed ArUco marker side in metres'),
+        'square_len': ('0.040', 'Printed checker square side in metres'),
+        'marker_len': ('0.030', 'Printed ArUco marker side in metres'),
         'detect_scale': ('1.0', 'Detection scale (1.0 = full resolution)'),
         'gamma': ('1.0', 'Fallback gamma if plain detection finds nothing'),
     }

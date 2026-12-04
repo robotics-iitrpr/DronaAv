@@ -1,7 +1,7 @@
 # Camera calibration and real xyz error check
 
 This document covers the calibration model, expected results, and real-world
-xyz error validation for the ceiling-mounted `/dev/video1` camera.
+xyz error validation for the ceiling-mounted `/dev/video2` camera.
 
 For the quick command reference, launch arguments, and troubleshooting table,
 use the package README: [`src/camera_calibration/README.md`](../src/camera_calibration/README.md).
@@ -28,11 +28,15 @@ Key properties preserved:
 
 | Setting | Value |
 |---|---|
-| Camera | `/dev/video1`, OpenCV index `1`, V4L2 backend |
+| Camera | `/dev/video2`, OpenCV index `2`, V4L2 backend |
 | Stream | MJPG, 1280×720, 30 fps |
 | Board | 5×7 squares, `DICT_4X4_50`, legacy pattern |
 | Printed sizes | 40 mm checker squares, 30 mm ArUco markers |
-| Output | `config/camera_calibration.npz` |
+| Output | `<workspace>/config/camera_calibration.npz` |
+
+Relative calibration/settings/output paths are anchored to the workspace root, so
+the commands below work from any current directory. Set `DRONAAV_ROOT` if the
+workspace is not auto-detected.
 
 The NPZ contains:
 
@@ -79,23 +83,23 @@ Logitech Webcam:
 **3. Inspect the available camera controls and formats:**
 
 ```bash
-v4l2-ctl -d /dev/video1 --all
+v4l2-ctl -d /dev/video2 --all
 ```
 
 To check supported resolutions and pixel formats:
 
 ```bash
-v4l2-ctl -d /dev/video1 --list-formats-ext
+v4l2-ctl -d /dev/video2 --list-formats-ext
 ```
 
 **4. Select the appropriate camera device.**
 
 Update `camera_index` and `camera_device` in the launch command according to the detected camera.
 
-For example, if the overhead camera is available at `/dev/video1`:
+For example, if the overhead camera is available at `/dev/video2`:
 
 ```bash
-camera_index:=1 camera_device:=/dev/video1
+camera_index:=2 camera_device:=/dev/video2
 ```
 
 **Note:** A single physical USB camera may expose multiple `/dev/videoX` devices. Verify the correct capture device before proceeding with calibration.
@@ -113,7 +117,7 @@ ros2 launch camera_calibration camera_calibration.launch.py
 This starts the calibration node and, after a short delay:
 
 ```bash
-qv4l2 -d /dev/video1
+qv4l2 -d /dev/video2
 ```
 
 **Important:** qv4l2 is opened only for its control panel. Do **not** press
@@ -129,14 +133,14 @@ ros2 launch camera_calibration camera_calibration.launch.py enable_camera_gui:=f
 Direct node launch:
 
 ```bash
-ros2 run camera_calibration calibrate_charuco --ros-args -p camera_index:=1
+ros2 run camera_calibration calibrate_charuco --ros-args -p camera_index:=2
 ```
 
 Useful overrides:
 
 ```bash
 ros2 launch camera_calibration camera_calibration.launch.py \
-  camera_index:=1 camera_device:=/dev/video1 backend:=v4l2 \
+  camera_index:=2 camera_device:=/dev/video2 backend:=v4l2 \
   width:=1280 height:=720 fps:=30 image_format:=MJPG \
   squares_x:=5 squares_y:=7 square_len:=0.040 marker_len:=0.030 \
   min_views:=25 output:=config/camera_calibration.npz \
@@ -152,7 +156,8 @@ The calibration code never invents hardware values. It reads/writes the actual
 V4L2 controls with `v4l2-ctl`.
 
 While calibration is running, tune brightness, contrast, sharpness, exposure,
-gain, etc. in qv4l2, then run in the launch directory (`~/DronaAv`):
+gain, etc. in qv4l2, then run this from the workspace root (`~/DronaAv`) so the
+node sees the trigger file:
 
 ```bash
 touch calib_save_camera_settings_now
@@ -180,14 +185,14 @@ Standalone utility:
 ```bash
 # Save current real camera controls
 ros2 run camera_calibration v4l2_camera_settings --save \
-  --device /dev/video1 --output config/camera_settings.yaml
+  --device /dev/video2 --output config/camera_settings.yaml
 
 # Restore them once
 ros2 run camera_calibration v4l2_camera_settings --restore \
-  --device /dev/video1 --output config/camera_settings.yaml
+  --device /dev/video2 --output config/camera_settings.yaml
 
 # Show current values
-ros2 run camera_calibration v4l2_camera_settings --show --device /dev/video1
+ros2 run camera_calibration v4l2_camera_settings --show --device /dev/video2
 ```
 
 ## Calibration procedure
