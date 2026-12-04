@@ -27,7 +27,6 @@ setup(
             'move_x_planner = pluto_trajectory_controller.move_x_planner:main',
             'hover_planner = pluto_trajectory_controller.hover_planner:main',
             'swarm_hover_planner = pluto_trajectory_controller.swarm_hover_planner:main',
-            'unified_healing_swarm = pluto_trajectory_controller.unified_healing_swarm:main',
             'test_logger = pluto_trajectory_controller.test_logger:main',
             'pid_tuner_gui = pluto_trajectory_controller.pid_tuner_gui:main',
         ],

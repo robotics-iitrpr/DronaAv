@@ -17,7 +17,6 @@ src/pluto_trajectory_controller/
 │   ├── hover.launch.py                   # Launches trajectory_controller + hover_planner
 │   ├── move_x.launch.py                  # Launches trajectory_controller + move_x_planner
 │   ├── circular_wave.launch.py           # Launches trajectory_controller + circular_wave_planner
-│   ├── swarm_hover.launch.py             # Multi-drone hover / line-wave launch + test_logger + PID GUI
 │   └── test_logger.launch.py             # CSV logger + PID tuner GUI (included by test launches)
 ├── pluto_trajectory_controller/
 │   ├── __init__.py
@@ -25,11 +24,6 @@ src/pluto_trajectory_controller/
 │   ├── hover_planner.py                  # Vertical climb & hover setpoint publisher
 │   ├── move_x_planner.py                 # Climb, hold, step +delta_x, and hold planner
 │   ├── circular_wave_planner.py          # 3D circular sine-wave setpoint publisher
-│   ├── swarm_hover_planner.py            # Multi-drone hover / line-wave setpoint publisher
-│   ├── unified_healing_swarm.py          # 50 Hz self-healing multi-drone Line & Circular Wave planner
-│   ├── ring_geometry.py                  # Pure-Python line/circle slots, splines & FOV geometry
-│   ├── fault_monitor.py                  # Pure-Python 50 Hz fault monitor & hysteresis guards
-│   ├── pid_config.py                     # Persistent PID YAML helper (~/.ros/pluto_trajectory_controller/)
 │   ├── test_logger.py                    # 50 Hz flight CSV logger
 │   └── pid_tuner_gui.py                  # Live PID tuner window
 ├── resource/
@@ -212,22 +206,3 @@ source install/setup.bash
 
 - **Per-drone isolation (`drone_id`):** Parameterizing `drone_id` (`1..4`) namespaces all topics and services cleanly for multi-drone swarms (`plutodrone.launch.py`, `plutoserver.launch.py`, plus one localizer/controller pair per drone).
 - **Web / UI GCS via `TopicWebSocketBridge`:** Pass `publish_allowlist:="/d1_arm,/d2_arm,/d3_arm,/d4_arm"` so the GCS UI can monitor telemetry/odom and arm/disarm safely.
-
----
-
-## 8. Unified Self-Healing Swarm Planner (`unified_healing_swarm`)
-
-`unified_healing_swarm` (backed by pure-Python `ring_geometry.py` and `fault_monitor.py`) provides a 50 Hz multi-drone trajectory planner across **Hover**, **Move +X**, **Task 1 Line Wave**, and **Task 2 Circular Wave** with `3.0 s` fly-grace + `3.0 s` hover-wait fault isolation, non-crossing formation contraction (`4 -> 3 -> 2 -> 1`), monotonic zero-bounce safe landing (`/swarm/land`), and latched Remote E-Stop (`/swarm/emergency_stop`).
-
-```bash
-ros2 run pluto_trajectory_controller unified_healing_swarm --ros-args \
-  -p task:=circular_wave \
-  -p num_drones:=4 \
-  -p drone_prefix:=d \
-  -p localization_source:=pluto \
-  -p require_arm_for_takeoff:=true \
-  -p z_base:=0.80
-```
-
-- **Subscribed Topics:** `/d{k}_odom`, `/d{k}_armed`, `/swarm/command`, `/swarm/set_task`, `/swarm/set_center`, `/swarm/arm`, `/swarm/takeoff`, `/swarm/start_wave`, `/swarm/hover_freeze`, `/swarm/land`, `/swarm/reset`, `/swarm/emergency_stop`.
-- **Published Topics:** `/d{k}_trajectory_setpoint` (`nav_msgs/msg/Odometry` @ `50 Hz`) and `/swarm/state` (`std_msgs/msg/String` JSON @ `10 Hz` + immediate transitions).

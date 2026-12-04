@@ -10,11 +10,6 @@ This folder contains **cross-package** documentation and deep dives. Operational
 4. [Camera calibration](camera_calibration.md) — ChArUco calibration model, expected results, and real xyz error measurement.
 5. [Multi-drone setup](multi_drone_setup.md) — 1–4 drone launches, per-drone interfaces, and verification.
 
-## GCS & Swarm Reference (`docs/gcs/`)
-
-- [Hardware swarm, MSP & Pre-Flight reference](gcs/hardware_swarm_reference.md) — `Primus V5` MSP telemetry, `M5–M8` motor bench interlocks, 2D optical frustum, self-healing FSM, and hardware ROS 2 interfaces.
-- [Swarm GCS wire & Web Portal specification](gcs/swarm_gcs_documentation.md) — two-lane localhost WebSocket (`:8765`) + MJPEG (`:8080`) backend, static Web UI (`:5173`), safety interlocks, and telemetry recording.
-
 ## Package references
 
 | Package | Status | Purpose | Documentation |
@@ -25,8 +20,8 @@ This folder contains **cross-package** documentation and deep dives. Operational
 | `plutoserver` | Complete | Telemetry service, sensor topic, keyboard nodes | [README](../src/pluto_ros2_package/plutoserver/README.md) |
 | `camera_calibration` | Complete | ChArUco calibration, V4L2 controls, trajectory error logger | [README](../src/camera_calibration/README.md) |
 | `pluto_localization` | Complete | Overhead ArUco localization and floor frame | [README](../src/pluto_localization/README.md) |
-| `pluto_trajectory_controller` | Active development | Offboard controller, self-healing swarm planner, and test planners | [README](../src/pluto_trajectory_controller/README.md) |
-| `ground_control` | Complete | WebSocket/MJPEG GCS backend, Pre-Flight Validator, and Web Portal | [README](../src/ground_control/README.md) |
+| `pluto_trajectory_controller` | Active development | Offboard controller and test planners | [README](../src/pluto_trajectory_controller/README.md) |
+| `ground_control` | Utility | WebSocket ROS topic bridge | [README](../src/ground_control/README.md) |
 
 ## Where should new documentation go?
 

@@ -31,6 +31,10 @@ DEFAULT_PUBLISH_ALLOWLIST = ','.join([
     *[f'/d{i}_bypass_localization:std_msgs/msg/Bool' for i in range(1, 11)],
     *[f'/d{i}_motor_test:std_msgs/msg/String' for i in range(1, 11)],
     *[f'/d{i}_align_nose:std_msgs/msg/String' for i in range(1, 11)],
+    *[f'/drone_{i}/enable:std_msgs/msg/Bool' for i in range(0, 10)],
+    *[f'/X3_{i}/arm:std_msgs/msg/Bool' for i in range(1, 11)],
+    *[f'/X3_{i}/enable:std_msgs/msg/Bool' for i in range(1, 11)],
+    *[f'/X3_{i}_land:std_msgs/msg/Empty' for i in range(1, 11)],
 ])
 
 DEFAULT_SERVICE_ALLOWLIST = ','.join([
@@ -75,8 +79,8 @@ def generate_launch_description() -> LaunchDescription:
     )
     profile_arg = DeclareLaunchArgument(
         'profile',
-        default_value='hardware_pluto',
-        description='Active validator profile (hardware_pluto)',
+        default_value='sim_circular_x3',
+        description='Active validator profile (sim_circular_x3 | hardware_pluto | sim_aruco_line)',
     )
     num_drones_arg = DeclareLaunchArgument(
         'num_drones',

@@ -10,7 +10,6 @@ build/
 log/
 install/
 logger/
-logger_multidrone/
 __pycache__/
 *.py[cod]
 *.tsbuildinfo

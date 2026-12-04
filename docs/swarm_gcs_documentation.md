@@ -5,11 +5,11 @@
 1. [Purpose, Scope & Core Requirements](#1-purpose-scope--core-requirements)
 2. [Explicit Engineering Assumptions & Design Rationale](#2-explicit-engineering-assumptions--design-rationale)
 3. [Two-Lane Localhost System Architecture](#3-two-lane-localhost-system-architecture)
-4. [ROS 2 Backend & Unified Swarm Planner Specifications (`src/ground_control` & `src/pluto_trajectory_controller`)](#4-ros-2-backend--unified-swarm-planner-specifications-srcground_control--srcpluto_trajectory_controller)
+4. [ROS 2 Backend & Circular Wave Simulation Specifications (`src/ground_control` & `src/circular_wave_sim`)](#4-ros-2-backend--circular-wave-simulation-specifications-srcground_control--srccircular_wave_sim)
    - 4.1 [JSON Telemetry & Command WebSocket Bridge (`websocket_server.py`)](#41-json-telemetry--command-websocket-bridge-websocket_serverpy)
    - 4.2 [Single-Slot Lazy MJPEG Video Server (`video_server.py`)](#42-single-slot-lazy-mjpeg-video-server-video_serverpy)
-   - 4.3 [Launch Configurations (`ground_control.launch.py` & `swarm_hardware_gcs.launch.py`)](#43-launch-configurations-ground_controllaunchpy--swarm_hardware_gcslaunchpy)
-   - 4.4 [Relocated Self-Healing Swarm Planner (`src/pluto_trajectory_controller`)](#44-relocated-self-healing-swarm-planner-srcpluto_trajectory_controller)
+   - 4.3 [Launch Configurations (`ground_control.launch.py` & `circular_wave_live.launch.py`)](#43-launch-configurations-ground_controllaunchpy--circular_wave_livelaunchpy)
+   - 4.4 [Standalone Circular Wave Simulation Package (`src/circular_wave_sim`)](#44-standalone-circular-wave-simulation-package-srccircular_wave_sim)
 5. [Frontend 4-Layer Architecture (`web_portal/`)](#5-frontend-4-layer-architecture-web_portal)
 6. [Mathematical Specifications — Kinematics, KPIs & Formation Accuracy](#6-mathematical-specifications--kinematics-kpis--formation-accuracy)
 7. [Pre-Flight Validation Equations & Dry-Run Assertions](#7-pre-flight-validation-equations--dry-run-assertions)
@@ -136,7 +136,7 @@ A single `960x540` RGB camera frame is $\sim 1.55\text{ MB}$ raw (`>2 MB` if ser
 
 ---
 
-## 4. ROS 2 Backend & Unified Swarm Planner Specifications (`src/ground_control` & `src/pluto_trajectory_controller`)
+## 4. ROS 2 Backend & Circular Wave Simulation Specifications (`src/ground_control` & `src/circular_wave_sim`)
 
 ### 4.1 JSON Telemetry & Command WebSocket Bridge (`websocket_server.py`)
 - **Node Name:** `ground_control_websocket_server`
@@ -211,18 +211,20 @@ A single `960x540` RGB camera frame is $\sim 1.55\text{ MB}$ raw (`>2 MB` if ser
   4. **Zero-Reencode Fast Path:** For `sensor_msgs/msg/CompressedImage` with JPEG data (`format` containing `jpeg`/`jpg` or `\xff\xd8` SOI magic bytes), parses JPEG SOF header dimensions in pure Python without pixel decoding and forwards raw `msg.data` bytes directly whenever no resize is needed.
   5. **Broad Raw `Image` Encoding Support:** Converts `bgr8`, `rgb8`, `mono8`, `8UC1`, `8UC3`, `8UC4`, `bgra8`, `rgba8`, and `mono16`/`16UC1` via `cv_bridge` with a pure NumPy/OpenCV fallback (accounting for row padding `msg.step`).
 
-### 4.3 Launch Configurations (`ground_control.launch.py` & `swarm_hardware_gcs.launch.py`)
-- **`ground_control.launch.py`:** Starts `websocket_server`, `video_server`, `preflight_validator` (`profile:=hardware_pluto` by default), and optional static `web_server` (`serve_static_ui:=true`) with pre-configured `publish_allowlist` entries for `/swarm/*` lifecycle commands, `/d1_arm..d10_arm`, `/d1_land..d10_land`, and `service_allowlist` entries for `/d1_arm..d10_arm:std_srvs/srv/SetBool` and `/d1_calibrate_acc..d10_calibrate_acc:std_srvs/srv/Trigger`.
-- **`swarm_hardware_gcs.launch.py`:** Unified single-command hardware launcher in `src/ground_control/launch/swarm_hardware_gcs.launch.py` that spawns `plutodrone`, `plutoserver`, `aruco_localization`, `trajectory_controller`, `unified_healing_swarm`, and `ground_control` (`websocket_server`, `video_server`, `preflight_validator`, `web_server`) inside a single ROS 2 DDS discovery session.
+### 4.3 Launch Configurations (`ground_control.launch.py` & `circular_wave_live.launch.py`)
+- **`ground_control.launch.py`:** Starts `websocket_server` and `video_server` standalone with pre-configured `publish_allowlist` entries for `/swarm/*` lifecycle commands, `/d1_arm..d10_arm`, `/drone_0..9/enable`, `/X3_1..10/arm`, and `service_allowlist` entries for `/d1_arm..d10_arm:std_srvs/srv/SetBool`.
+- **`circular_wave_live.launch.py`:** Unified single-command launcher (provided in `src/circular_wave_sim/launch/circular_wave_live.launch.py` and mirrored in `src/ground_control/launch/circular_wave_live.launch.py`) that spawns Gazebo Harmonic (`x3_sim.launch.py`), `circular_wave_generator`, `pluto_cascaded_rc_controller`, `px4_rpyt_bridge`, `websocket_server`, and `video_server` inside a single ROS 2 DDS discovery session.
 
-### 4.4 Relocated Self-Healing Swarm Planner (`src/pluto_trajectory_controller`)
-The pure-Python geometry/fault modules and unified 50 Hz planner live inside `src/pluto_trajectory_controller/pluto_trajectory_controller/`:
+### 4.4 Standalone Resilient Circular Wave Simulation Package (`src/circular_wave_sim`)
+To integrate the fault-tolerant Circular Wave simulation stack cleanly onto `feat/swarm-gcs` without git path or `colcon` package-name collisions against other branches, the complete Gazebo X3 simulation, pure-Python geometry/fault modules, and trajectory control suite is packaged inside `src/circular_wave_sim/` (`ament_cmake` package `circular_wave_sim`):
 - **Modular Pure-Python Architecture (`ring_geometry.py` & `fault_monitor.py`, zero `rclpy` imports):**
-  - `ring_geometry.py` implements dynamic collision-safe ring scaling (`N=4 -> 0.80 m`, `N=3 -> 0.65 m`, `N=2 -> 0.50 m`, `N=1 -> 0.00 m` centroid hover, `N>=5 -> max(0.80, ...)`), `10 ft` (`3.05 m`) camera frustum bounds (`compute_max_camera_fov_radius`), branch-cut safe `wrap_angle_pi`, circular-mean minimum-displacement CCW cyclic slot assignment (`solve_minimum_displacement_slots` — zero path crossings), minimum-jerk quintic splines, C1 velocity-continuous cubic Hermite splines (`LevelZSpline`, `PolarReconfigSpline`), and exact analytical polar + product-rule wave feedforward derivatives.
+  - `ring_geometry.py` implements dynamic collision-safe ring scaling (`N=4 -> 0.80 m`, `N=3 -> 0.65 m`, `N=2 -> 0.50 m`, `N=1 -> 0.00 m` centroid hover, `N>=5 -> max(0.80, ...)`), `10 ft` (`3.05 m`) camera frustum bounds (`compute_max_camera_fov_radius`), branch-cut safe `wrap_angle_pi`, circular-mean minimum-displacement CCW cyclic slot assignment (`solve_minimum_displacement_slots` — zero path crossings; `270°` anchored at `0°` shift when `90°` is evicted), minimum-jerk quintic splines, C1 velocity-continuous cubic Hermite splines (`LevelZSpline`, `PolarReconfigSpline`), and exact analytical polar + product-rule wave feedforward derivatives.
   - `fault_monitor.py` implements the deterministic `50 Hz` `SwarmFaultMonitor` tracking `ACTIVE`, `SUSPECT`, and `EVICTED` drones across four triggers (`odom_timeout > 0.25 s`, `tracking_error > 0.40 m`, ArUco Z-spike-protected `0.30 s` `grounded_floor` persistence, and manual `KILL_DRONE` / disarm), `0.50 s` recovery hysteresis (`< 0.25 m` error), `< 0.45 m` rear-end collision guard, and `1.50 s` rolling correlated multi-drone drop guard (`GLOBAL_FAILSAFE`).
-- **Unified Self-Healing Planner (`unified_healing_swarm.py`):**
-  - Executes the sequential **`3.0 s` `FAULT_FLY_GRACE` + `3.0 s` `FAULT_HOVER_WAIT` (with `0.70 s` constant-$\alpha$ braking) $\to$ `KILL_AND_CLEAR` $\to$ `LEVEL_Z` (`1.80 s`) $\to$ `RECONFIG_XY` (`2.80 s`) $\to$ `CIRCULAR_WAVE` / `LINE_WAVE` / `DEGRADED_HOVER`** FSM across `N=1..4` hardware drones.
-  - Exposes the lean JSON contract on `/swarm/command` (`KILL_DRONE`, `CANCEL_FAULT`, `LAND_ALL`, `ESTOP`) and `/swarm/state` (`10 Hz` JSON snapshot + immediate transition/ACK push).
+- **Self-Healing `circular_wave_generator` (`circular_motion/circular_structure_generator.py`, alongside verbatim backup `circular_structure_generator_baseline.py`):**
+  - Executes the sequential **`3.0 s` `FAULT_FLY_GRACE` + `3.0 s` `FAULT_HOVER_WAIT` (with `0.70 s` constant-$\alpha$ braking) $\to$ `KILL_AND_CLEAR` (immediate setpoint halt for evicted drone + `1.20..5.00 s` floor-clearance hold) $\to$ `LEVEL_Z` (`1.80 s` flat $z_{\text{base}}$ alignment) $\to$ `RECONFIG_XY` (`2.80 s` non-crossing polar shrink) $\to$ `CIRCULAR_WAVE` (`N-1` wave resync) / `DEGRADED_HOVER` (`N=1` permanent centroid hover)** FSM, while retaining live `/swarm/set_task` switching into Task 1 `LINE_WAVE`.
+  - Exposes the lean JSON contract on `/swarm/command` (`KILL_DRONE`, `CANCEL_FAULT`, `LAND_ALL`, `ESTOP`) and `/swarm/state` (`10 Hz` JSON snapshot + immediate transition/ACK push embedding `active_drones`, `evicted_drones`, `formation`, `fault`, `drones`, `last_cmd_ack`, and the last 20 `recent_events`).
+- **True Gazebo Eviction & Rotor Cutoff (`x3_swarm_gazebo_controller.py`):** Subscribes to `/swarm/state` and `/swarm/command`; upon eviction or `KILL_DRONE`, immediately clears cached setpoints and cuts `/X3_i/enable = False` without publishing `Twist` (or commands `-1.5 m/s` rapid descent until $z < 0.15\text{ m}$ if `/enable` is unbridged), physically dropping the killed quadrotor out of the shrinking flight plane while excluding it from active APF repulsion.
+- **`aruco_odometry_bridge` & `preflight_circular_wave_validator`:** Centered `10 ft` (`80°` HFOV) ArUco `solvePnPGeneric` + LM localizer plus `/swarm/mock_fault` (`drop_odom`, `freeze_pose`, `recover`) offline harness, and multi-ring (`N = 4, 3, 2` + polar shrink `4 -> 3 -> 2`) pre-flight verifier.
 
 ---
 
@@ -490,25 +492,29 @@ Operators can also download the structured session **Event Log JSON** (`{ summar
 
 ## 12. Deployment, Verification & Troubleshooting Runbook
 
-### 12.1 Environment Installation (`pip` + `colcon` + `npm`) & Verification
+### 12.1 Environment Installation (`apt` + `requirements.txt` + `npm`) & Verification
 
 ```bash
-# 0. Install Python runtime dependencies (preserving ROS 2 rclpy site-packages)
-pip install "numpy>=1.23.0,<2.0.0" "opencv-contrib-python>=4.6.0,<4.11.0" "websockets>=10.4" "PyYAML>=6.0" "pytest>=7.0.0"
+# 0. Install Python dependencies via root requirements.txt (preserving ROS 2 rclpy site-packages)
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 
-# 1. Verify Python 3.10 / 3.12 syntax, unit tests & colcon build
+# 1. Verify Python 3.10 / 3.12 syntax, unit tests, pre-flight validator & colcon build
 source /opt/ros/jazzy/setup.bash
-pytest src/ground_control/test/test_preflight_validator.py -v
+pytest src/circular_wave_sim/circular_motion/test_self_healing_circular_swarm.py -v
 python3 -m py_compile \
-  src/pluto_trajectory_controller/pluto_trajectory_controller/ring_geometry.py \
-  src/pluto_trajectory_controller/pluto_trajectory_controller/fault_monitor.py \
-  src/pluto_trajectory_controller/pluto_trajectory_controller/unified_healing_swarm.py \
+  src/circular_wave_sim/circular_motion/ring_geometry.py \
+  src/circular_wave_sim/circular_motion/fault_monitor.py \
+  src/circular_wave_sim/circular_motion/circular_structure_generator.py \
+  src/circular_wave_sim/scripts/x3_swarm_gazebo_controller.py \
   src/ground_control/ground_control/video_server.py \
   src/ground_control/ground_control/websocket_server.py \
   src/ground_control/launch/ground_control.launch.py \
-  src/ground_control/launch/swarm_hardware_gcs.launch.py
-colcon build --symlink-install
+  src/circular_wave_sim/launch/circular_wave_live.launch.py
+colcon build --symlink-install --packages-select circular_wave_sim ground_control
 source install/setup.bash
+ros2 run circular_wave_sim preflight_circular_wave_validator
 
 # 2. Verify strict TypeScript & offline production bundle
 cd src/ground_control/web_portal

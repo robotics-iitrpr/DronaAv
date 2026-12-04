@@ -1094,7 +1094,7 @@ export function buildRosLaunchCommandString(
 ): string {
   if (mode === 'hover') {
     return [
-      'ros2 run pluto_trajectory_controller unified_healing_swarm --ros-args',
+      'ros2 run circular_wave_sim unified_healing_swarm --ros-args',
       '-p task:=hover',
       `-p num_drones:=${params.numDrones}`,
       `-p z_base:=${params.zBase.toFixed(2)}`,
@@ -1103,7 +1103,7 @@ export function buildRosLaunchCommandString(
   }
   if (mode === 'move_x') {
     return [
-      'ros2 run pluto_trajectory_controller unified_healing_swarm --ros-args',
+      'ros2 run circular_wave_sim unified_healing_swarm --ros-args',
       '-p task:=move_x',
       `-p num_drones:=${params.numDrones}`,
       `-p z_base:=${params.zBase.toFixed(2)}`,
@@ -1116,7 +1116,7 @@ export function buildRosLaunchCommandString(
   if (mode === 'line_wave') {
     const axisDeg = params.lineAxis === 'Y' ? '90.0' : '0.0';
     return [
-      'ros2 run pluto_trajectory_controller unified_healing_swarm --ros-args',
+      'ros2 run circular_wave_sim unified_healing_swarm --ros-args',
       `-p task:=line_wave`,
       `-p num_drones:=${params.numDrones}`,
       `-p line_spacing:=${params.lineSpacing.toFixed(2)}`,
@@ -1128,7 +1128,7 @@ export function buildRosLaunchCommandString(
     ].join(' ');
   }
   return [
-    'ros2 run pluto_trajectory_controller unified_healing_swarm --ros-args',
+    'ros2 run circular_wave_sim unified_healing_swarm --ros-args',
     `-p task:=circular_wave`,
     `-p num_drones:=${params.numDrones}`,
     `-p radius:=${params.circleRadius.toFixed(2)}`,
