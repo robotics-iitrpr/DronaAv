@@ -31,34 +31,62 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from fault_monitor import DroneHealthStatus, SwarmFaultMonitor  # noqa: E402
+try:
+    from pluto_trajectory_controller.fault_monitor import (  # noqa: E402
+        DroneHealthStatus,
+        SwarmFaultMonitor,
+    )
+    from pluto_trajectory_controller.ring_geometry import (  # noqa: E402
+        LevelZSpline,
+        LineReconfigSpline,
+        PolarReconfigSpline,
+        check_line_camera_fov,
+        compute_line_spacing,
+        compute_line_unit_vectors,
+        compute_max_camera_fov_radius,
+        compute_safe_land_duration,
+        compute_target_line_length,
+        compute_target_radius,
+        eval_polar_pose_vel,
+        eval_safe_land_z_vz,
+        eval_wave_z_vz,
+        hermite_eval,
+        quintic_profile,
+        solve_initial_line_assignment,
+        solve_line_contraction_slots,
+        solve_minimum_displacement_slots,
+        wrap_angle_pi,
+    )
+except ImportError:
+    from fault_monitor import DroneHealthStatus, SwarmFaultMonitor  # noqa: E402
+    from ring_geometry import (  # noqa: E402
+        LevelZSpline,
+        LineReconfigSpline,
+        PolarReconfigSpline,
+        check_line_camera_fov,
+        compute_line_spacing,
+        compute_line_unit_vectors,
+        compute_max_camera_fov_radius,
+        compute_safe_land_duration,
+        compute_target_line_length,
+        compute_target_radius,
+        eval_polar_pose_vel,
+        eval_safe_land_z_vz,
+        eval_wave_z_vz,
+        hermite_eval,
+        quintic_profile,
+        solve_initial_line_assignment,
+        solve_line_contraction_slots,
+        solve_minimum_displacement_slots,
+        wrap_angle_pi,
+    )
+
 from geometry_msgs.msg import Point, PoseStamped, Twist  # noqa: E402
 from nav_msgs.msg import Odometry  # noqa: E402
 import rclpy  # noqa: E402
 from rclpy.executors import ExternalShutdownException  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: E402
-from ring_geometry import (  # noqa: E402
-    LevelZSpline,
-    LineReconfigSpline,
-    PolarReconfigSpline,
-    check_line_camera_fov,
-    compute_line_spacing,
-    compute_line_unit_vectors,
-    compute_max_camera_fov_radius,
-    compute_safe_land_duration,
-    compute_target_line_length,
-    compute_target_radius,
-    eval_polar_pose_vel,
-    eval_safe_land_z_vz,
-    eval_wave_z_vz,
-    hermite_eval,
-    quintic_profile,
-    solve_initial_line_assignment,
-    solve_line_contraction_slots,
-    solve_minimum_displacement_slots,
-    wrap_angle_pi,
-)
 from std_msgs.msg import Bool, Empty, String  # noqa: E402
 
 
