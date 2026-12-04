@@ -1690,6 +1690,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
         t_rot: nextParams.tRot,
         t_wave: nextParams.tWave,
         line_axis: nextParams.lineAxis,
+        line_in_place: Boolean(nextParams.lineInPlace),
       };
       const res = await runtimeWsClient.dispatchRawPublish(
         '/swarm/set_task',
@@ -1794,6 +1795,7 @@ export const useSwarmStore = create<SwarmStoreState>((set, get) => {
                 t_rot: p.tRot,
                 t_wave: p.tWave,
                 line_axis: p.lineAxis,
+                line_in_place: Boolean(p.lineInPlace),
               }),
             },
             700

@@ -488,8 +488,17 @@ export class MockSwarmSimulator {
       this.seedPointToPoint(dx, dy, dur);
       this.setShState('MOVE_X', `Live switch -> MOVE_X (dx=${dx.toFixed(2)}m, dy=${dy.toFixed(2)}m)`);
     } else if (mode === 'line_wave') {
-      this.seedLineReconfig();
-      this.setShState('ALIGN_LINE', 'Live switch -> ALIGN_LINE');
+      if (this.params.lineInPlace) {
+        this.activeDronesList().forEach((d) => {
+          d.lineTargetX = d.pos.x;
+          d.lineTargetY = d.pos.y;
+        });
+        this.rampInElapsedSec = 0;
+        this.setShState('LINE_WAVE', 'Live switch -> LINE_WAVE (in-place)');
+      } else {
+        this.seedLineReconfig();
+        this.setShState('ALIGN_LINE', 'Live switch -> ALIGN_LINE');
+      }
     } else {
       this.seedPolarReconfig(2.2);
       this.setShState('ALIGN_CIRCLE', 'Live switch -> ALIGN_CIRCLE');
@@ -1343,6 +1352,7 @@ export class MockSwarmSimulator {
             ? Number(this.targetLineLength.toFixed(4))
             : 0,
         line_axis_deg: this.params.lineAxis === 'Y' ? 90 : 0,
+        line_in_place: Boolean(this.params.lineInPlace),
         angular_spacing_deg: Number(spacingDeg.toFixed(2)),
         wave_envelope: Number(this.waveAmpGain.toFixed(4)),
         orbit_envelope: Number(this.orbitGain.toFixed(4)),
@@ -1459,8 +1469,17 @@ export class MockSwarmSimulator {
           this.seedPointToPoint(dx, dy, this.params.moveDurationSec ?? 2.5);
           this.setShState('MOVE_X', 'TAKEOFF -> MOVE_X');
         } else if (this.mode === 'line_wave') {
-          this.seedLineReconfig();
-          this.setShState('ALIGN_LINE', 'TAKEOFF -> ALIGN_LINE');
+          if (this.params.lineInPlace) {
+            active.forEach((d) => {
+              d.lineTargetX = d.pos.x;
+              d.lineTargetY = d.pos.y;
+            });
+            this.rampInElapsedSec = 0;
+            this.setShState('LINE_WAVE', 'TAKEOFF -> LINE_WAVE (in-place)');
+          } else {
+            this.seedLineReconfig();
+            this.setShState('ALIGN_LINE', 'TAKEOFF -> ALIGN_LINE');
+          }
         } else {
           this.seedPolarReconfig(2.2);
           this.setShState('ALIGN_CIRCLE', 'TAKEOFF -> ALIGN_CIRCLE');

@@ -50,6 +50,9 @@ export const MissionControlStrip: React.FC = () => {
   const [draftDeltaY, setDraftDeltaY] = useState(formationParams.deltaY ?? 0.0);
   const [draftRadius, setDraftRadius] = useState(formationParams.circleRadius);
   const [draftSpacing, setDraftSpacing] = useState(formationParams.lineSpacing);
+  const [draftLineInPlace, setDraftLineInPlace] = useState(
+    Boolean(formationParams.lineInPlace)
+  );
   const [draftAmp, setDraftAmp] = useState(formationParams.amplitude);
 
   useEffect(() => {
@@ -58,6 +61,7 @@ export const MissionControlStrip: React.FC = () => {
     setDraftDeltaY(formationParams.deltaY ?? 0.0);
     setDraftRadius(formationParams.circleRadius);
     setDraftSpacing(formationParams.lineSpacing);
+    setDraftLineInPlace(Boolean(formationParams.lineInPlace));
     setDraftAmp(formationParams.amplitude);
   }, [
     formationParams.zBase,
@@ -65,6 +69,7 @@ export const MissionControlStrip: React.FC = () => {
     formationParams.deltaY,
     formationParams.circleRadius,
     formationParams.lineSpacing,
+    formationParams.lineInPlace,
     formationParams.amplitude,
   ]);
 
@@ -392,18 +397,46 @@ export const MissionControlStrip: React.FC = () => {
               </label>
             )}
             {activeMode === 'line_wave' && (
-              <label className="inline-flex items-center gap-1 rounded-md border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-0.5">
-                <span className="font-semibold text-[#475569]">Spacing (m)</span>
-                <input
-                  type="number"
-                  step={0.05}
-                  min={0.3}
-                  max={2.5}
-                  value={draftSpacing}
-                  onChange={(e) => setDraftSpacing(Number(e.target.value))}
-                  className="w-14 bg-transparent font-mono font-bold text-[#0F172A] focus:outline-none"
-                />
-              </label>
+              <>
+                <label
+                  className={`inline-flex items-center gap-1 rounded-md border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-0.5 ${
+                    draftLineInPlace ? 'opacity-50' : ''
+                  }`}
+                >
+                  <span className="font-semibold text-[#475569]">Spacing (m)</span>
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={0.3}
+                    max={2.5}
+                    value={draftSpacing}
+                    onChange={(e) => setDraftSpacing(Number(e.target.value))}
+                    className="w-14 bg-transparent font-mono font-bold text-[#0F172A] focus:outline-none"
+                  />
+                </label>
+                <label
+                  title="Hold each drone's arming XY position (skip alignment) and start sine wave once at z_base"
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 font-semibold transition ${
+                    draftLineInPlace
+                      ? 'border-[#0284C7] bg-[#E0F2FE] text-[#0369A1]'
+                      : 'border-[#D6E6F7] bg-[#F8FBFF] text-[#475569]'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={draftLineInPlace}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setDraftLineInPlace(next);
+                      void dispatchTaskWithParams('line_wave', {
+                        lineInPlace: next,
+                      });
+                    }}
+                    className="h-3.5 w-3.5 accent-[#0284C7]"
+                  />
+                  <span>In-Place</span>
+                </label>
+              </>
             )}
             {(activeMode === 'line_wave' || activeMode === 'circle_wave') && (
               <label className="inline-flex items-center gap-1 rounded-md border border-[#D6E6F7] bg-[#F8FBFF] px-2 py-0.5">
@@ -435,6 +468,7 @@ export const MissionControlStrip: React.FC = () => {
                 lineSpacing: Number.isFinite(draftSpacing)
                   ? draftSpacing
                   : formationParams.lineSpacing,
+                lineInPlace: draftLineInPlace,
                 amplitude: Number.isFinite(draftAmp) ? draftAmp : formationParams.amplitude,
               })
             }

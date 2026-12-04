@@ -74,6 +74,7 @@ export const DEFAULT_FORMATION_PARAMS: FormationParams = {
   totalCycles: 5,
   lineSpacing: 0.70,
   lineAxis: 'X',
+  lineInPlace: false,
   circleRadius: 0.80,
   tRot: 12.0,
   deltaX: 0.40,

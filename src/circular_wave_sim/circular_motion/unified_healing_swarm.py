@@ -138,6 +138,9 @@ class UnifiedHealingSwarmNode(Node):
             'line_axis_deg', float(overrides.get('line_axis_deg', 0.0))
         )
         self.declare_parameter('line_axis', str(overrides.get('line_axis', '')))
+        self.declare_parameter(
+            'line_in_place', bool(overrides.get('line_in_place', False))
+        )
 
         self.declare_parameter('z_base', float(overrides.get('z_base', 0.40)))
         self.declare_parameter('amplitude', float(overrides.get('amplitude', 0.25)))
@@ -236,6 +239,7 @@ class UnifiedHealingSwarmNode(Node):
             self.line_axis_deg = 0.0
         else:
             self.line_axis_deg = raw_axis_deg
+        self.line_in_place: bool = bool(self.get_parameter('line_in_place').value)
 
         self.z_base: float = float(self.get_parameter('z_base').value)
         self.amplitude: float = abs(float(self.get_parameter('amplitude').value))
@@ -412,6 +416,7 @@ class UnifiedHealingSwarmNode(Node):
             ns: (float(i) - 0.5 * float(max(1, self.num_drones) - 1)) * self.line_spacing
             for i, ns in enumerate(self.drone_namespaces)
         }
+        self.in_place_anchors_xy: Dict[str, Tuple[float, float]] = {}
         self.drone_phi: Dict[str, float] = {
             ns: -(2.0 * math.pi * i) / float(max(1, self.num_drones))
             for i, ns in enumerate(self.drone_namespaces)
@@ -786,6 +791,11 @@ class UnifiedHealingSwarmNode(Node):
         return self.last_commanded_vels.get(ns, (0.0, 0.0, 0.0))
 
     def _line_slot_world_xy(self, ns: str) -> Tuple[float, float]:
+        if self.line_in_place:
+            if ns in self.in_place_anchors_xy:
+                return self.in_place_anchors_xy[ns]
+            px, py, _ = self._current_cmd_or_odom_pos(ns)
+            return px, py
         (u_x, u_y), _ = compute_line_unit_vectors(self.line_axis_deg)
         s_k = self.drone_line_offset.get(ns, 0.0)
         return self.center_x + s_k * u_x, self.center_y + s_k * u_y
@@ -1077,6 +1087,10 @@ class UnifiedHealingSwarmNode(Node):
                 self.line_axis_deg = 90.0
             elif ax == 'X':
                 self.line_axis_deg = 0.0
+        if 'line_in_place' in payload:
+            self.line_in_place = bool(payload['line_in_place'])
+        elif 'in_place' in payload:
+            self.line_in_place = bool(payload['in_place'])
         if 't_rot' in payload and isinstance(payload['t_rot'], (int, float)):
             self.t_rot = max(2.0, float(payload['t_rot']))
             self.omega_rot = (2.0 * math.pi) / self.t_rot
@@ -1137,10 +1151,22 @@ class UnifiedHealingSwarmNode(Node):
                 f'Switching to MOVE_X (dx={self.delta_x:+.2f}m, dy={self.delta_y:+.2f}m, z={self.z_base:.2f}m)',
             )
         elif len(self.active_drones) == 1 and initial:
+            if self.is_line_mode and self.line_in_place:
+                self._enter_line_in_place_wave(
+                    now_sec,
+                    f'LEVEL_Z -> LINE_WAVE (in-place, N={len(self.active_drones)})',
+                )
+                return
+
             self._seed_reconfig_splines_for_active_task(
                 now_sec, self.reconfig_xy_duration
             )
             self._transition_to(SwarmState.RECONFIG_XY, now_sec)
+        elif self.is_line_mode and self.line_in_place:
+            self._enter_line_in_place_wave(
+                now_sec,
+                f'{"TAKEOFF" if initial else self.state.value} -> LINE_WAVE (in-place)',
+            )
         elif self.is_line_mode:
             self._seed_align_line_splines(now_sec, self.align_duration, initial=True)
             self._transition_to(SwarmState.ALIGN_LINE, now_sec)
@@ -1279,6 +1305,7 @@ class UnifiedHealingSwarmNode(Node):
         self.level_z_splines.clear()
         self.polar_splines.clear()
         self.line_splines.clear()
+        self.in_place_anchors_xy.clear()
         self.brake_splines.clear()
         self.last_commanded_poses.clear()
         self.last_commanded_vels.clear()
@@ -1340,7 +1367,9 @@ class UnifiedHealingSwarmNode(Node):
             SwarmState.CIRCULAR_WAVE,
             SwarmState.LINE_WAVE,
         ):
-            if self.is_line_mode:
+            if self.is_line_mode and self.line_in_place:
+                self._enter_line_in_place_wave(now_sec, 'ALIGN -> LINE_WAVE (in-place)')
+            elif self.is_line_mode:
                 self._seed_align_line_splines(now_sec, self.align_duration, initial=False)
                 self._transition_to(SwarmState.ALIGN_LINE, now_sec)
             else:
@@ -1694,6 +1723,33 @@ class UnifiedHealingSwarmNode(Node):
             now_sec,
             f'{self.state.value} -> LAND (T_max={max_dur:.2f}s, z_touchdown={self.z_touchdown:.2f}m)',
         )
+
+    def _enter_line_in_place_wave(self, now_sec: float, detail: str) -> None:
+        """Hold each drone's arming/current XY without aligning and start LINE_WAVE."""
+        (u_x, u_y), (n_x, n_y) = compute_line_unit_vectors(self.line_axis_deg)
+        ordered = sorted(
+            self.active_drones,
+            key=lambda ns: (
+                round(
+                    (self._current_cmd_or_odom_pos(ns)[0] - self.center_x) * u_x
+                    + (self._current_cmd_or_odom_pos(ns)[1] - self.center_y) * u_y,
+                    9,
+                ),
+                round(
+                    (self._current_cmd_or_odom_pos(ns)[0] - self.center_x) * n_x
+                    + (self._current_cmd_or_odom_pos(ns)[1] - self.center_y) * n_y,
+                    9,
+                ),
+                ns,
+            ),
+        )
+        n_act = len(ordered)
+        self.in_place_anchors_xy.clear()
+        for idx, ns in enumerate(ordered):
+            px, py, _ = self._current_cmd_or_odom_pos(ns)
+            self.in_place_anchors_xy[ns] = (px, py)
+            self.drone_phi[ns] = -(2.0 * math.pi * float(idx)) / float(max(1, n_act))
+        self._enter_active_wave_fresh(now_sec, detail)
 
     def _enter_active_wave_fresh(self, now_sec: float, detail: str) -> None:
         self._refresh_target_geometry(len(self.active_drones))
@@ -2618,6 +2674,13 @@ class UnifiedHealingSwarmNode(Node):
                         )
                     return
 
+            if self.is_line_mode and self.line_in_place:
+                self._enter_line_in_place_wave(
+                    now_sec,
+                    f'LEVEL_Z -> LINE_WAVE (in-place, N={len(self.active_drones)})',
+                )
+                return
+
             self._seed_reconfig_splines_for_active_task(
                 now_sec, self.reconfig_xy_duration
             )
@@ -3045,6 +3108,7 @@ class UnifiedHealingSwarmNode(Node):
                 'current_line_length_m': round(self.current_line_length, 4),
                 'target_line_length_m': round(self.target_line_length, 4),
                 'line_axis_deg': round(self.line_axis_deg, 2),
+                'line_in_place': bool(self.line_in_place),
                 'angular_spacing_deg': round(spacing_deg, 2),
                 'wave_envelope': round(self.wave_amp_gain, 4),
                 'orbit_envelope': round(self.orbit_gain, 4),

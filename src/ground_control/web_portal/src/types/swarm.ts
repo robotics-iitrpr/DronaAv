@@ -49,6 +49,7 @@ export interface SwarmFormationSnapshot {
   current_line_length_m?: number;
   target_line_length_m?: number;
   line_axis_deg?: number;
+  line_in_place?: boolean;
   angular_spacing_deg: number;
   wave_envelope: number;
   orbit_envelope: number;
@@ -447,6 +448,7 @@ export interface FormationParams {
   totalCycles: number;
   lineSpacing: number;
   lineAxis: 'Y' | 'X';
+  lineInPlace?: boolean;
   circleRadius: number;
   tRot: number;
   deltaX?: number;

@@ -847,6 +847,55 @@ class TestSelfHealingCircularSwarm(unittest.TestCase):
             )
         )
 
+    def test_line_in_place_holds_arming_xy_and_skips_align(self) -> None:
+        from types import SimpleNamespace
+        from unified_healing_swarm import SwarmState, UnifiedHealingSwarmNode
+
+        transitions = []
+        hold_xy = {'d1': (-0.65, 0.12), 'd2': (0.55, -0.18), 'd3': (-0.10, 0.05)}
+        stub = SimpleNamespace(
+            task_mode='line_wave',
+            is_line_mode=True,
+            is_hover_mode=False,
+            is_move_x_mode=False,
+            line_in_place=True,
+            line_spacing=0.70,
+            line_axis_deg=0.0,
+            center_x=0.0,
+            center_y=0.0,
+            active_drones=['d1', 'd2', 'd3'],
+            in_place_anchors_xy={},
+            drone_phi={},
+            drone_line_offset={'d1': -0.7, 'd2': 0.0, 'd3': 0.7},
+            hover_frozen=False,
+            landing_requested=False,
+            align_duration=4.8,
+            _current_cmd_or_odom_pos=lambda ns: (hold_xy[ns][0], hold_xy[ns][1], 0.40),
+            _refresh_target_geometry=lambda n: None,
+            _active_wave_state=lambda: SwarmState.LINE_WAVE,
+            _record_event=lambda *args, **kwargs: None,
+            _transition_to=lambda st, now, detail='': transitions.append((st, detail)),
+            target_radius=0.0,
+            target_line_length=1.4,
+            formation_type='LINE_WAVE',
+        )
+        UnifiedHealingSwarmNode._enter_active_wave_fresh = (
+            UnifiedHealingSwarmNode._enter_active_wave_fresh
+        )
+        stub._enter_active_wave_fresh = UnifiedHealingSwarmNode._enter_active_wave_fresh.__get__(stub)
+        stub._enter_line_in_place_wave = UnifiedHealingSwarmNode._enter_line_in_place_wave.__get__(stub)
+        stub._line_slot_world_xy = UnifiedHealingSwarmNode._line_slot_world_xy.__get__(stub)
+
+        UnifiedHealingSwarmNode._dispatch_active_task_transition(stub, 10.0, initial=True)
+
+        self.assertEqual(transitions[-1][0], SwarmState.LINE_WAVE)
+        for ns, xy in hold_xy.items():
+            self.assertEqual(stub._line_slot_world_xy(ns), xy)
+        # Wave phase ordered along +X: d1 (-0.65) -> d3 (-0.10) -> d2 (+0.55)
+        self.assertAlmostEqual(stub.drone_phi['d1'], 0.0, places=6)
+        self.assertAlmostEqual(stub.drone_phi['d3'], -2.0 * math.pi / 3.0, places=6)
+        self.assertAlmostEqual(stub.drone_phi['d2'], -4.0 * math.pi / 3.0, places=6)
+
 
 if __name__ == '__main__':
     unittest.main()
