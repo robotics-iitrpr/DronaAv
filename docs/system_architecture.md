@@ -41,7 +41,27 @@ This package contains:
 - `PlutoServer.py`: ROS 2 service server for `pluto_service`. It logs the telemetry fields received from `plutonode` and currently sets `rc_aux1` to `1800` in its response.
 - `key_command.py`, `key_handling.py`, and related input modules: keyboard command generation and handling.
 
-The service server's current implementation is a basic telemetry receiver/logging endpoint. It should not be described as a complete autonomous controller.
+For each service request, the server also publishes the decoded sensor readings on `/dN_sensor_data`, including the yaw used by the trajectory controller.
+
+### Camera calibration
+
+Before tracking a drone, the `calibrate_camera` executable in `pluto_localization` estimates the camera matrix and lens distortion from chessboard images. It saves both in `camera_calibration.npz`. The localizer loads that file for the camera and capture resolution used during calibration. [Calibration source](../src/pluto_localization/pluto_localization/calibrate_camera.py)
+
+### Localization
+
+During operation, `pluto_localization` detects the drone’s ArUco marker in overhead images. Floor samples establish the origin and floor plane. The node then estimates position and velocity in that frame and publishes them on `/dN_odom`, where `N` is the drone ID. The planner and controller both use this measurement. [Localization guide](../src/pluto_localization/README.md)
+
+### Trajectory generator
+
+The `unified_healing_swarm` node in `circular_wave_sim` generates the Line Wave and Circular Wave formations. It reads each drone’s odometry, assigns a place in the formation, and publishes the desired motion on `/dN_trajectory_setpoint`. When a drone leaves the formation, the generator updates the targets for the remaining drones. [Trajectory generator source](../src/circular_wave_sim/circular_motion/unified_healing_swarm.py)
+
+### Trajectory controller
+
+At 50 Hz, `pluto_trajectory_controller` compares each target with the measured position and velocity. It uses heading from `/dN_sensor_data` to compute roll, pitch, yaw and throttle commands, then publishes them on `/dN_drone_command`. The Pluto bridge forwards these channels to MagisV2. [Controller guide](../src/pluto_trajectory_controller/README.md)
+
+### Ground control
+
+The ground control station (GCS) displays the formation, telemetry, pre-flight checks and overhead video. Its WebSocket bridge carries ROS telemetry and operator commands. A separate HTTP server streams camera images. [Ground control guide](../src/ground_control/README.md)
 
 ## 3. End-to-end data flow
 
@@ -150,15 +170,40 @@ The autopilot blending code is present in `PlutoNode.py`, but the command callba
 
 ---
 
-## 6. Unified `18`-State Planner, Pure-Hardware Interlocks & GCS Synchronization (`HEAD`)
+## 6. How the hardware system works together
 
-On the latest integration baseline, the four-layer architecture incorporates full-stack edge-case hardening across both Gazebo simulation and Pluto hardware pipelines:
+### During a formation
 
-- **Planner & Safety Determinism (`unified_healing_swarm.py` @ `50 Hz`):**
-  - Upgrades from `15` to **`18` FSM states**, adding `READY_TO_START` (`wait_for_start_cmd:=true`), `SINGLE_LAND_HOLD` (individual `LAND_DRONE` pause + survivor contraction), and **3-branch `KILL_AND_CLEAR`** (`Auto-Continue`, `GLOBAL_FAILSAFE` on correlated drop, and `OBSTACLE_HOLD` requiring explicit operator `CONFIRM_FLOOR_CLEAR` or `LAND_ALL`).
-  - Supports dynamic mid-wave `SET_SPEED` (`[0.25, 1.50]`, `0.60 s` ramp) and differentiates separation metrics by active choreography: **`2D XY`** planar guard (`d_safe_xy = 0.40 m`, floor clamp `0.35 m`, `3-tick / 60 ms` debounce) for Circular Wave vs. **`3D` Euclidean** for Line Wave, excluding `confirmed_grounded_drones`.
-  - Tightens mode-auto floor persistence (`floor_z_threshold / floor_vz_threshold / floor_confirm_sec`) to **`0.12 m / 0.08 m/s / 0.25 s` (sim)** and **`0.15 m / 0.10 m/s / 0.30 s` (hardware)**.
-- **Two-Lane Bridge & Hardware FC Plane:**
-  - `websocket_server.py` (`ws://127.0.0.1:8765`, `MAX_DRAIN_PER_TICK = 512`, `IDLE_SPIN_SLEEP_SEC = 0.002`) pairs with zero-reencode MJPEG `video_server.py` (`http://127.0.0.1:8080`, `16:9` / `4:3`, `80°` HFOV).
-  - Physical Pluto nodes expose `/d{id}_fc_status` (`15 Hz`), `MSP_MOTOR (104)`, and disarmed-only `MSP_SET_MOTOR (214)` bench testing (`<= 1300 us` backend cap, `<= 25°` tilt guard).
-- **Web Portal & Walkthrough Synchronization:** Adds `Start Swarm` `3.5 s` watchdog (`6` explicit failure banners), Speed pills (`0.5x..1.25x`), strict `NA` pure-hardware formatting (`fmtNum`), 5-tab Live Graphs (`19`-col CSV), `44`-column full-flight CSV logging, and the opt-in Mock-only **13-step** Interactive Walkthrough spanning **28 unique `data-tour` anchor IDs** (`29` JSX sites) with permanently unshielded `REMOTE E-STOP`.
+| Event | Planner response |
+|---|---|
+| Ready to start | With the start gate enabled, the planner waits in `READY_TO_START` for **Start Swarm**. The portal waits up to 3.5 s for acknowledgement and reports a failure if the command cannot be confirmed. |
+| Operator changes speed | The planner ramps to the requested scale over 0.60 s. It accepts 0.25× to 1.50×. The portal offers presets from 0.5× to 1.25×. |
+| Two drones move close together | Line Wave checks 3D separation. Circular Wave checks horizontal separation over three planner ticks (60 ms), with a 0.40 m default threshold and a 0.35 m lower limit. Confirmed grounded drones are excluded. |
+| One drone lands | In `SINGLE_LAND_HOLD`, the others hold position. After touchdown, the planner assigns new slots. Hardware floor confirmation uses a 0.15 m height threshold and a 0.10 m/s vertical-speed threshold for 0.30 s. |
+| A drone drops out | The planner can continue after clearance, enter `GLOBAL_FAILSAFE` for a correlated drop, or wait in `OBSTACLE_HOLD`. In the hold, the operator can confirm the floor is clear or land the remaining drones. |
+
+### What the operator sees
+
+- **Telemetry and commands.** The WebSocket bridge on port `8765` carries planner state and flight-controller status. Each Pluto bridge publishes `/dN_fc_status` at 15 Hz by default. The portal displays `NA` until hardware readings arrive.
+- **Camera and pre-flight checks.** The video server on port `8080` streams the overhead view separately. The motor workbench reads MSP motor feedback (104). Its disarmed bench test uses MSP command 214, with a 1300 µs output cap and a 25° tilt guard.
+- **Review and controls.** The five Live Graphs tabs export the visible window as a 19-column CSV. The flight recorder exports a 44-column session log. The remote emergency stop stays accessible during the optional 13-step portal walkthrough.
+
+### System flow
+
+For one drone, follow the two controller inputs: where the drone **is** and where it **should be**. Onboard telemetry also returns through the bridge so the controller can use the measured heading.
+
+```mermaid
+flowchart TD
+    Cal[Camera calibration] -->|Lens parameters| Loc[Localization]
+    Cam[Overhead camera] -->|Marker images| Loc
+    Loc -->|Measured position and velocity| Ctrl[Trajectory controller]
+    Loc -->|Odometry| Gen[Trajectory generator]
+    Gen -->|Target position and velocity| Ctrl
+    Ctrl -->|RC commands| Bridge[Pluto bridge]
+    Bridge -->|MSP over Wi-Fi| FC[MagisV2 and motors]
+    FC -->|Onboard telemetry| Bridge
+    Bridge -->|Telemetry service| Server[Pluto server]
+    Server -->|Heading| Ctrl
+    Bridge -->|Flight status| GCS[Ground control]
+    GCS -->|Operator commands| Gen
+```
