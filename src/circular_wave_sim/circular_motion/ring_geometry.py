@@ -8,7 +8,7 @@ across BOTH Task 1 (Line Wave) and Task 2 (Circular Wave) can be unit-tested off
 
 import itertools
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 DEFAULT_FOUR_DRONE_LINE_SPACING = 0.56
@@ -569,10 +569,20 @@ def eval_safe_land_z_vz(
 # ======================================================================
 
 
-def normalize_camera_wide_axis(camera_wide_axis: str = 'Y') -> str:
-    """Normalize camera horizontal (HFOV) world axis selector ('X' or 'Y')."""
-    axis = str(camera_wide_axis).strip().upper()
-    return 'X' if axis == 'X' else 'Y'
+def normalize_camera_wide_axis(value: Any = 'Y') -> str:
+    """Normalize camera horizontal (HFOV) world axis selector ('X' or 'Y').
+
+    Handles YAML 1.1 bool coercion in ROS 2 Jazzy (e.g. unquoted ``Y`` -> ``True``
+    and ``N`` -> ``False``) as well as explicit ``'Y_AXIS'`` / ``'X_AXIS'`` strings.
+    """
+    if isinstance(value, bool):
+        return 'Y' if value else 'X'
+    axis = str(value if value is not None else '').strip().upper()
+    if axis in ('Y', 'Y_AXIS', 'YES', 'TRUE'):
+        return 'Y'
+    if axis in ('X', 'X_AXIS', 'NO', 'FALSE'):
+        return 'X'
+    return 'Y'
 
 
 def compute_camera_fov_half_spans(
@@ -636,6 +646,7 @@ def compute_line_spacing(
     and clamps >= max(0.46, 1.15*d_safe). When n_active is supplied, also clamps
     downward within the directional crest FOV cap while preserving min_safe.
     """
+    wide = normalize_camera_wide_axis(camera_wide_axis)
     min_safe = max(0.46, 1.15 * max(0.05, float(d_safe)))
     req = float(requested_spacing)
     if req <= 0.0:
@@ -653,7 +664,7 @@ def compute_line_spacing(
         amplitude=amplitude,
         camera_hfov_deg=camera_hfov_deg,
         camera_aspect_ratio=camera_aspect_ratio,
-        camera_wide_axis=camera_wide_axis,
+        camera_wide_axis=wide,
         dual_camera_offset_x=dual_camera_offset_x,
         margin_m=margin_m,
     )
@@ -753,6 +764,7 @@ def compute_fov_clamped_line_spacing(
     margin_m: float = 0.08,
 ) -> float:
     """Clamp line spacing inside directional crest FOV without violating 1.15 * d_safe."""
+    wide = normalize_camera_wide_axis(camera_wide_axis)
     min_safe = max(0.46, 1.15 * max(0.05, float(d_safe)))
     base = compute_line_spacing(requested_spacing, d_safe)
     n = int(n_active)
@@ -766,7 +778,7 @@ def compute_fov_clamped_line_spacing(
         margin=margin_m,
         line_axis_deg=line_axis_deg,
         camera_aspect_ratio=camera_aspect_ratio,
-        camera_wide_axis=camera_wide_axis,
+        camera_wide_axis=wide,
         dual_camera_offset_x=dual_camera_offset_x,
     )
     d_fov_cap = (2.0 * max_half) / float(n - 1)
@@ -795,6 +807,7 @@ def check_line_camera_fov(
     Returns:
       (fits_camera, half_line_length_m, max_half_span_m)
     """
+    wide = normalize_camera_wide_axis(camera_wide_axis)
     half_len = 0.5 * compute_target_line_length(n_active, line_spacing, d_safe)
     max_half = compute_max_camera_fov_line_half_span(
         ceiling_height=ceiling_height,
@@ -804,7 +817,7 @@ def check_line_camera_fov(
         margin=margin,
         line_axis_deg=line_axis_deg,
         camera_aspect_ratio=camera_aspect_ratio,
-        camera_wide_axis=camera_wide_axis,
+        camera_wide_axis=wide,
         dual_camera_offset_x=dual_camera_offset_x,
     )
     return (half_len <= max_half + 1e-9), half_len, max_half

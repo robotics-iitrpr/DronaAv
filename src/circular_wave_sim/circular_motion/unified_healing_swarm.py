@@ -34,7 +34,7 @@ if _MODULE_DIR not in sys.path:
 from fault_monitor import DroneHealthStatus, SwarmFaultMonitor  # noqa: E402
 from geometry_msgs.msg import PoseStamped, Twist  # noqa: E402
 from nav_msgs.msg import Odometry  # noqa: E402
-from rcl_interfaces.msg import SetParametersResult  # noqa: E402
+from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult  # noqa: E402
 import rclpy  # noqa: E402
 from rclpy.executors import ExternalShutdownException  # noqa: E402
 from rclpy.node import Node  # noqa: E402
@@ -56,6 +56,7 @@ from ring_geometry import (  # noqa: E402
     eval_safe_land_z_vz,
     eval_wave_z_vz,
     hermite_eval,
+    normalize_camera_wide_axis,
     quintic_profile,
     solve_initial_line_assignment,
     solve_line_contraction_slots,
@@ -194,7 +195,9 @@ class UnifiedHealingSwarmNode(Node):
             'camera_aspect_ratio', float(overrides.get('camera_aspect_ratio', 0.0))
         )
         self.declare_parameter(
-            'camera_wide_axis', str(overrides.get('camera_wide_axis', ''))
+            'camera_wide_axis',
+            overrides.get('camera_wide_axis', 'Y_AXIS'),
+            ParameterDescriptor(dynamic_typing=True),
         )
         self.declare_parameter(
             'camera_offset_x', float(overrides.get('camera_offset_x', 0.30))
@@ -341,18 +344,19 @@ class UnifiedHealingSwarmNode(Node):
             self.get_parameter('camera_hfov_deg').value
         )
         raw_aspect = float(self.get_parameter('camera_aspect_ratio').value)
-        raw_wide = str(self.get_parameter('camera_wide_axis').value).strip().upper()
+        raw_wide_val = self.get_parameter('camera_wide_axis').value
         is_hw_pluto = self.localization_source in ('pluto', 'hardware')
         self.camera_aspect_ratio: float = (
             max(0.5, raw_aspect)
             if raw_aspect > 0.2
             else (16.0 / 9.0 if is_hw_pluto else 4.0 / 3.0)
         )
-        self.camera_wide_axis: str = (
-            raw_wide
-            if raw_wide in ('X', 'Y')
-            else ('X' if is_hw_pluto else 'Y')
-        )
+        if raw_wide_val is None or (
+            isinstance(raw_wide_val, str) and not raw_wide_val.strip()
+        ):
+            self.camera_wide_axis = 'X' if is_hw_pluto else 'Y'
+        else:
+            self.camera_wide_axis = normalize_camera_wide_axis(raw_wide_val)
         self.camera_offset_x: float = abs(
             float(self.get_parameter('camera_offset_x').value)
         )

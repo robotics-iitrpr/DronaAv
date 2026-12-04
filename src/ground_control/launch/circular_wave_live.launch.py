@@ -82,8 +82,8 @@ def generate_launch_description() -> LaunchDescription:
     )
     camera_wide_axis_arg = DeclareLaunchArgument(
         'camera_wide_axis',
-        default_value='Y',
-        description="World axis mapped to camera image width HFOV ('Y' for Gazebo pitch=+90 camera)",
+        default_value='Y_AXIS',
+        description="World axis mapped to camera image width HFOV: 'Y_AXIS' or 'X_AXIS' (also accepts 'Y'/'X')",
     )
     camera_aspect_ratio_arg = DeclareLaunchArgument(
         'camera_aspect_ratio',

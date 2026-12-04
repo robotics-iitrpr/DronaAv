@@ -51,6 +51,11 @@ def generate_launch_description() -> LaunchDescription:
             description='Inter-drone spacing d (m) for Task 1 Line Wave along X-axis',
         ),
         DeclareLaunchArgument(
+            'camera_wide_axis',
+            default_value='Y_AXIS',
+            description="World axis mapped to camera image width HFOV: 'Y_AXIS' or 'X_AXIS' (also accepts 'Y'/'X')",
+        ),
+        DeclareLaunchArgument(
             'wait_for_start_cmd',
             default_value='true',
             description='Hold drones grounded in READY_TO_START until Web Portal START_SWARM',
@@ -88,6 +93,7 @@ def generate_launch_description() -> LaunchDescription:
                 'task_mode': LaunchConfiguration('task_mode'),
                 'enable_line_wave': LaunchConfiguration('enable_line_wave'),
                 'line_spacing': LaunchConfiguration('line_spacing'),
+                'camera_wide_axis': LaunchConfiguration('camera_wide_axis'),
                 'wait_for_start_cmd': LaunchConfiguration('wait_for_start_cmd'),
                 'floor_z_threshold': LaunchConfiguration('floor_z_threshold'),
                 'd_safe_xy': LaunchConfiguration('d_safe_xy'),

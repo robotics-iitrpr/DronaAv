@@ -39,6 +39,7 @@ from ring_geometry import (  # noqa: E402
     eval_safe_land_z_vz,
     eval_wave_z_vz,
     hermite_eval,
+    normalize_camera_wide_axis,
     quintic_profile,
     solve_initial_line_assignment,
     solve_line_contraction_slots,
@@ -624,6 +625,14 @@ class TestSelfHealingCircularSwarm(unittest.TestCase):
             self.assertAlmostEqual(got, exp, places=7)
 
         # 10 ft (3.05 m) Gazebo single-camera directional X-VFOV check (4:3, wide_axis='Y'):
+        # Also verify normalize_camera_wide_axis handles string aliases and YAML 1.1 coerced bools
+        self.assertEqual(normalize_camera_wide_axis('Y_AXIS'), 'Y')
+        self.assertEqual(normalize_camera_wide_axis('X_AXIS'), 'X')
+        self.assertEqual(normalize_camera_wide_axis('Y'), 'Y')
+        self.assertEqual(normalize_camera_wide_axis('X'), 'X')
+        self.assertEqual(normalize_camera_wide_axis(True), 'Y')
+        self.assertEqual(normalize_camera_wide_axis(False), 'X')
+
         # d=0.56 m along X (L/2=0.840 m <= usable_x=0.864 m) MUST PASS
         fits_nom, half_nom, max_half_nom = check_line_camera_fov(
             n_active=4,
