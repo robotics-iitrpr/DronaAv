@@ -171,7 +171,7 @@ ros2 launch ground_control swarm_hardware_gcs.launch.py \
   camera_device:=/dev/video2 \
   calibration_file:=$(pwd)/config/camera_calibration.npz \
   north_angle_deg:=0.0 \
-  z_base:=0.80 \
+  z_base:=0.40 \
   task:=hover
 
 # Multi-drone (N = 2..4, example N = 4)
@@ -187,11 +187,11 @@ ros2 launch ground_control swarm_hardware_gcs.launch.py \
   camera_device:=/dev/video2 \
   calibration_file:=$(pwd)/config/camera_calibration.npz \
   north_angle_deg:=0.0 \
-  z_base:=0.80 \
+  z_base:=0.40 \
   task:=circular_wave
 ```
 
-- Add `headless:=false` to open the local OpenCV tracking window alongside the Web UI (`http://127.0.0.1:5173/`).
+- Add `headless:=false` to open the local OpenCV tracking window alongside the Web UI (`http://127.0.0.1:5173/` — `web_server` also auto-builds `web_portal/dist/` via `npm` on startup if missing or stale).
 - Switch to `LIVE WS` (`hardware_pluto`) in the Web UI, collect **6+ spread-out `+ Floor Pt`** samples (`Floor OK`), inspect `PROC FPS >= 25`, click `ARM SWARM` to fly, and keep **`REMOTE E-STOP`** (`Alt+Shift+X`) ready.
 
 ---
@@ -267,9 +267,9 @@ Choose one planner matching your flight test (do not run two planners publishing
 
 ```bash
 # Option 1: Standalone single-drone tests (each launches controller + planner + logger + PID GUI)
-ros2 launch pluto_trajectory_controller hover.launch.py drone_id:=1 z_hover:=0.80
-ros2 launch pluto_trajectory_controller move_x.launch.py drone_id:=1 delta_x:=0.40 z_hover:=0.80
-ros2 launch pluto_trajectory_controller circular_wave.launch.py drone_id:=1 radius:=0.45 z_center:=1.0
+ros2 launch pluto_trajectory_controller hover.launch.py drone_id:=1 z_hover:=0.40
+ros2 launch pluto_trajectory_controller move_x.launch.py drone_id:=1 delta_x:=0.40 z_hover:=0.40
+ros2 launch pluto_trajectory_controller circular_wave.launch.py drone_id:=1 radius:=0.45 z_center:=0.40
 
 # Option 2: Multi-drone hover/line-wave + per-drone CSV logger + PID GUI
 ros2 launch pluto_trajectory_controller swarm_hover.launch.py drone_ids:=1,2,3,4 z_hover:=0.40 logging:=true
@@ -277,7 +277,7 @@ ros2 launch pluto_trajectory_controller swarm_hover.launch.py drone_ids:=1,2,3,4
 # Option 3: Full self-healing swarm planner (alongside Terminal 3 controller.launch.py)
 ros2 run pluto_trajectory_controller unified_healing_swarm --ros-args \
   -p task:=circular_wave -p num_drones:=4 -p drone_prefix:=d \
-  -p localization_source:=pluto -p require_arm_for_takeoff:=true -p z_base:=0.80
+  -p localization_source:=pluto -p require_arm_for_takeoff:=true -p z_base:=0.40
 
 # Standalone PID tuner GUI or CSV logger (attach anytime):
 ros2 run pluto_trajectory_controller pid_tuner_gui --ros-args -p drone_id:=1

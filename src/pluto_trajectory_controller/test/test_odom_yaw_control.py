@@ -97,6 +97,22 @@ def _make_stub_controller(use_odom_yaw=True):
         last_odom_time=None,
         last_odom_yaw_time=None,
         last_imu_time=None,
+        dt=0.02,
+        kp_pos=np.array([1.6, 1.6, 2.0], dtype=np.float64),
+        ki_pos=np.array([0.12, 0.12, 0.12], dtype=np.float64),
+        kp_vel=np.array([2.3, 2.3, 5.0], dtype=np.float64),
+        ki_vel=np.array([0.30, 0.30, 0.60], dtype=np.float64),
+        kd_vel=np.array([0.0, 0.0, 0.0], dtype=np.float64),
+        int_pos=np.zeros(3, dtype=np.float64),
+        int_vel=np.zeros(3, dtype=np.float64),
+        prev_err_vel=np.zeros(3, dtype=np.float64),
+        max_vel_xy=0.5,
+        max_vel_z=0.5,
+        pos_deadband_xy=0.05,
+        pos_deadband_z=0.025,
+        pos_deadband_inner_scale=0.20,
+        vel_brake_gain=1.25,
+        operator_landing=False,
         _clock=clock,
         _now_sec=lambda: clock[0],
         get_logger=lambda: logger,
@@ -109,6 +125,8 @@ def _make_stub_controller(use_odom_yaw=True):
         '_odom_cb',
         '_imu_cb',
         '_effective_rc_hover',
+        '_apply_soft_deadband',
+        '_compute_attitude_thrust',
         '_accel_world_to_attitude_thrust',
         '_angle_deg_to_rc_delta',
         '_to_magis_rc',
@@ -193,3 +211,50 @@ def test_brief_odom_dropout_preserves_world_offset_and_ignores_zero_quat():
     # Preserved optical world heading should shift from +90 deg to +80 deg, NOT raw -20 deg!
     expected = wrap_angle_rad(math.radians(80.0))
     assert math.isclose(ctrl._current_yaw_world(), expected, abs_tol=1e-6)
+
+
+def test_soft_deadband_freezes_integrator_and_boosts_velocity_braking():
+    ctrl = _make_stub_controller(use_odom_yaw=True)
+    # 2 cm X jitter inside 5 cm soft box with +0.20 m/s drift velocity (stationary hover target)
+    ctrl.pos_d = np.array([0.0, 0.0, 0.40], dtype=np.float64)
+    ctrl.pos_meas = np.array([-0.02, 0.0, 0.40], dtype=np.float64)
+    ctrl.vel_meas = np.array([0.20, 0.0, 0.0], dtype=np.float64)
+
+    err_eff, err_int, vel_scale = ctrl._apply_soft_deadband(ctrl.pos_d - ctrl.pos_meas)
+    assert 0.0 < err_eff[0] < 0.02
+    assert err_int[0] == 0.0
+    assert vel_scale[0] > 1.15
+
+    _, theta_braked, _ = ctrl._compute_attitude_thrust()
+    # Position integrator stays frozen at 0 inside the deadband box
+    assert np.allclose(ctrl.int_pos, 0.0)
+
+    # Compare against deadband disabled (same pose/vel): braked hover pitches stronger against drift
+    ctrl_lin = _make_stub_controller(use_odom_yaw=True)
+    ctrl_lin.pos_deadband_xy = 0.0
+    ctrl_lin.pos_deadband_z = 0.0
+    ctrl_lin.vel_brake_gain = 1.0
+    ctrl_lin.pos_d = ctrl.pos_d.copy()
+    ctrl_lin.pos_meas = ctrl.pos_meas.copy()
+    ctrl_lin.vel_meas = ctrl.vel_meas.copy()
+    _, theta_linear, _ = ctrl_lin._compute_attitude_thrust()
+    assert theta_braked < theta_linear
+
+
+def test_soft_deadband_continuity_outside_box_and_landing_bypass():
+    ctrl = _make_stub_controller(use_odom_yaw=True)
+    # Near boundary: continuous join at d=0.05m and excess-only integrator beyond 5 cm
+    e_below, _, _ = ctrl._apply_soft_deadband(np.array([0.0499, 0.0, 0.0]))
+    e_above, int_above, scale_above = ctrl._apply_soft_deadband(np.array([0.0501, 0.0, 0.0]))
+    assert abs(e_above[0] - e_below[0]) < 1e-3
+    assert math.isclose(e_above[0], 0.0501, abs_tol=1e-9)
+    assert math.isclose(int_above[0], 0.0001, abs_tol=1e-9)
+    assert scale_above[0] == 1.0
+
+    # Active moving setpoint suppresses extra XY braking; operator_landing bypasses Z deadband
+    ctrl.vel_d = np.array([0.25, 0.0, -0.28])
+    ctrl.operator_landing = True
+    ez_eff, ez_int, v_move = ctrl._apply_soft_deadband(np.array([0.01, 0.0, -0.01]))
+    assert v_move[0] == 1.0
+    assert math.isclose(ez_eff[2], -0.01, abs_tol=1e-9)
+    assert math.isclose(ez_int[2], -0.01, abs_tol=1e-9)
