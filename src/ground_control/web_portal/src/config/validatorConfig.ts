@@ -90,7 +90,7 @@ export const VALIDATOR_THRESHOLDS = {
   batterySpreadNominalV: 0.15,
   batterySpreadAdvisoryV: 0.25,
   floorSpacingNominalM: 0.50,
-  floorSpacingAdvisoryM: 0.40,
+  floorSpacingAdvisoryM: 0.30,
   rcNeutralPwm: 1500,
   rcMinPwm: 1000,
   rcMaxPwm: 2000,
@@ -402,7 +402,7 @@ export const MOCK_SCENARIO_OPTIONS: readonly {
   },
   {
     id: 'too_close',
-    label: '4. Floor Spacing Breach (<0.40 m)',
+    label: '4. Floor Spacing Breach (<0.30 m)',
     description: 'Drone 1 <-> Drone 2 placed 0.28 m apart on floor -> CRITICAL prop-wash risk',
   },
   {

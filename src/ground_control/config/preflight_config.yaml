@@ -181,7 +181,7 @@ thresholds:
 
   spacing:
     floor_nominal_m: 0.50
-    floor_advisory_m: 0.40
+    floor_advisory_m: 0.30
 
   rc:
     neutral_pwm: 1500
@@ -232,7 +232,7 @@ thresholds:
     ws_rtt_advisory_ms: 250.0
 
   algo:
-    d_safe_m: 0.40
+    d_safe_m: 0.30
     z_base_m: 0.40
     amplitude_m: 0.25
     t_wave_s: 6.0

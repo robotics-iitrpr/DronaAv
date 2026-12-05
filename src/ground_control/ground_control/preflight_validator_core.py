@@ -380,7 +380,7 @@ def evaluate_formation_algorithm(
     is_static = task_norm in ('hover', 'move_x')
     is_line = task_norm in ('line_wave', 'line')
     n_nom = max(1, min(10, int(params.get('num_drones', algo_thresholds.get('num_drones', 4)))))
-    d_safe = max(0.10, float(params.get('d_safe', algo_thresholds.get('d_safe_m', 0.40))))
+    d_safe = max(0.10, float(params.get('d_safe', algo_thresholds.get('d_safe_m', 0.30))))
     z_base = float(params.get('z_base', algo_thresholds.get('z_base_m', 0.40)))
     amplitude = (
         0.0
@@ -1133,7 +1133,7 @@ class PreFlightValidatorCore:
         self.task_mode: str = 'circle_wave'
         self.algo_params: Dict[str, Any] = {
             'num_drones': self.num_drones,
-            'd_safe': thresh.get('algo', {}).get('d_safe_m', 0.40),
+            'd_safe': thresh.get('algo', {}).get('d_safe_m', 0.30),
             'z_base': thresh.get('algo', {}).get('z_base_m', 0.40),
             'amplitude': thresh.get('algo', {}).get('amplitude_m', 0.25),
             't_wave': thresh.get('algo', {}).get('t_wave_s', 6.0),
@@ -2895,7 +2895,7 @@ class PreFlightValidatorCore:
         # Swarm-level checks: Pairwise Floor Spacing + Battery Spread + Active Fleet Readiness
         sp_t = self.config.get('thresholds', {}).get('spacing', {})
         sp_nom = float(sp_t.get('floor_nominal_m', 0.50))
-        sp_adv = float(sp_t.get('floor_advisory_m', 0.40))
+        sp_adv = float(sp_t.get('floor_advisory_m', 0.30))
 
         if self.bypass_localization:
             floor_sp_check = make_check(

@@ -150,7 +150,7 @@ class UnifiedHealingSwarmNode(Node):
         self.declare_parameter('delta_y', float(overrides.get('delta_y', 0.0)))
         self.declare_parameter('move_duration', float(overrides.get('move_duration', 2.5)))
         self.declare_parameter('rate_hz', float(overrides.get('rate_hz', 50.0)))
-        self.declare_parameter('d_safe', float(overrides.get('d_safe', 0.40)))
+        self.declare_parameter('d_safe', float(overrides.get('d_safe', 0.30)))
 
         self.declare_parameter('takeoff_duration', 4.0)
         self.declare_parameter('align_duration', 4.8)

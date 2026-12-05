@@ -13,7 +13,7 @@ from typing import Dict, List, Optional, Tuple
 
 def compute_target_radius(
     n_active: int,
-    d_safe: float = 0.40,
+    d_safe: float = 0.30,
     requested_radius: float = 0.0,
     n_initial: int = 4,
 ) -> float:
@@ -568,7 +568,7 @@ def eval_safe_land_z_vz(
 
 def compute_line_spacing(
     requested_spacing: float = 0.70,
-    d_safe: float = 0.40,
+    d_safe: float = 0.30,
 ) -> float:
     """Compute safe adjacent inter-drone spacing d for Task 1 Line Wave.
 
@@ -595,7 +595,7 @@ def compute_line_unit_vectors(
 def compute_target_line_length(
     n_active: int,
     line_spacing: float = 0.70,
-    d_safe: float = 0.40,
+    d_safe: float = 0.30,
 ) -> float:
     """Compute total line length L(N) = (N - 1) * d (0.0 when N <= 1)."""
     if int(n_active) <= 1:
@@ -607,7 +607,7 @@ def compute_target_line_length(
 def compute_line_slot_offsets(
     n_active: int,
     line_spacing: float = 0.70,
-    d_safe: float = 0.40,
+    d_safe: float = 0.30,
 ) -> List[float]:
     """Compute centered signed offsets s_k along u_line for k = 0 .. N-1.
 
@@ -652,7 +652,7 @@ def check_line_camera_fov(
     amplitude: float = 0.25,
     camera_hfov_deg: float = 80.0,
     margin: float = 0.20,
-    d_safe: float = 0.40,
+    d_safe: float = 0.30,
 ) -> Tuple[bool, float, float]:
     """Verify L(N)/2 <= (ceiling_height - (z_base + |A|))*tan(hfov/2) - margin.
 
@@ -788,7 +788,7 @@ def solve_initial_line_assignment(
     cy: float = 0.0,
     line_spacing: float = 0.70,
     line_axis_deg: float = 0.0,
-    d_safe: float = 0.40,
+    d_safe: float = 0.30,
 ) -> Tuple[
     List[str],
     Dict[str, Tuple[float, float]],
@@ -911,7 +911,7 @@ def solve_line_contraction_slots(
     cy: float = 0.0,
     line_spacing: float = 0.70,
     line_axis_deg: float = 0.0,
-    d_safe: float = 0.40,
+    d_safe: float = 0.30,
 ) -> Tuple[
     List[str],
     Dict[str, Tuple[float, float]],
