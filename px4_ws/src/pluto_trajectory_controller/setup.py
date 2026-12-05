@@ -18,8 +18,8 @@ setup(
     ],
     install_requires=['setuptools'],
     zip_safe=True,
-    maintainer='robotics-iitrpr',
-    maintainer_email='robotics@iitrpr.ac.in',
+    maintainer='example',
+    maintainer_email='example@example.com',
     description='PX4 SITL trajectory planner bridge and offboard controller.',
     license='GPL-3.0-or-later',
     tests_require=['pytest'],
@@ -36,6 +36,7 @@ setup(
             'line_formation_planner = pluto_trajectory_controller.line_formation_planner:main',
             'circular_formation_planner = pluto_trajectory_controller.circular_formation_planner:main',
             'test_logger = pluto_trajectory_controller.test_logger:main',
+            'trajectory_metrics = pluto_trajectory_controller.trajectory_metrics_node:main',
         ],
     },
 )

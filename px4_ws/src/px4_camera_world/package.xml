@@ -4,7 +4,7 @@
   <name>px4_camera_world</name>
   <version>0.1.0</version>
   <description>PX4 Gazebo world with four ArUco-localized drones and camera.</description>
-  <maintainer email="naqiindia@gmail.com">syed</maintainer>
+  <maintainer email="example@example.com">example</maintainer>
   <license>BSD-3-Clause</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>

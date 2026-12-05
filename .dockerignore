@@ -1,0 +1,13 @@
+.git
+.pytest_cache
+**/.pytest_cache
+**/__pycache__
+*.pyc
+build/
+install/
+log/
+**/build/
+**/install/
+**/log/
+px4_ws/trajectory_logs/
+PX4-Autopilot/build/

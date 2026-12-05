@@ -1,11 +1,11 @@
-# DronaAv - PX4 Sim
+# DronaAv - Simulation
 
 A PX4 SITL simulation environment with Gazebo, ROS 2, Micro XRCE-DDS Agent, QGroundControl, and attitude-based offboard control.
 
 ## 1. Clone the Repository
 
 ```bash
-git clone --branch PX4 https://github.com/robotics-iitrpr/DronaAv
+git clone --branch PX4 <repository-url>
 cd DronaAv
 ```
 
@@ -119,7 +119,7 @@ sudo apt install -y \
     gstreamer1.0-gl
 ```
 
-## 6. Run the Simulation and Offboard Controller
+## 6. Run the Simulation and Trajectory Controller
 
 Once all the dependencies and workspaces are built, follow the terminal setup below.
 
@@ -133,131 +133,48 @@ Run this helper once alongside the simulator. The single agent and QGroundContro
 instance are shared by all four PX4 drones; this helper does not start the
 simulation.
 
-The launcher starts QGroundControl and `MicroXRCEAgent udp4 -p 8888` together. It uses QGroundControl's normal display when available, or Qt's offscreen platform when no display is detected. To force offscreen mode, pass `--headless`:
+The launcher starts QGroundControl and `MicroXRCEAgent udp4 -p 8888` together. It uses QGroundControl's normal display when available, or Qt's offscreen platform when no display is detected.
 
-```bash
-python3 launch/launch_qgc_agent.py --headless
-```
-
-Offscreen mode does not provide a visible QGroundControl interface and may be limited by the system's Qt rendering support. The PX4 simulator automatically starts its uXRCE-DDS client and connects to the agent on UDP port `8888` on localhost.
-
-### Terminal 2: Start PX4 and Gazebo
+### Terminal 2: Start PX4 and Gazebo world(4 drones)
 
 Navigate to the repository directory and run the launcher:
 
 ```bash
 cd ~/DronaAv
-python3 launch/launch_px4_sim.py
+ros2 launch px4_camera_world sim.launch.py
 ```
 
 The Micro XRCE-DDS Agent terminal should now start printing topic-creation messages as the connection is established.
 
-### Four-Drone Camera-World Workflow
 
-Build both packages once, then start the simulation, the shared QGroundControl
-and Micro XRCE-DDS Agent helper, and finally the four hover controllers in the
-order below. Keep each command running in its own terminal. Do not start
-`launch_px4_sim.py` or another copy of `launch_qgc_agent.py` for this workflow.
+### Terminal 3: Start all four controllers
 
-Build and source the ROS 2 workspace:
-
-```bash
-cd ~/pluto/DronaAvPX4/px4_ws
-source /opt/ros/humble/setup.bash
-colcon build --packages-select px4_camera_world pluto_trajectory_controller
-source install/setup.bash
-```
-
-#### Terminal 1: Start the four-drone simulation
+#### Swarm Hover 
 
 ```bash
 cd ~/pluto/DronaAvPX4/px4_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
-ros2 launch px4_camera_world sim.launch.py
+ros2 launch pluto_trajectory_controller swarm_hover.launch.py
 ```
 
-This starts Gazebo, four PX4 SITL instances, the camera bridge, and ArUco
-localization. To use a different PX4 checkout, pass
-`px4_dir:=/path/to/PX4-Autopilot`.
-
-#### Terminal 2: Start QGroundControl and the shared agent
-
-```bash
-cd ~/pluto/DronaAvPX4
-python3 launch/launch_qgc_agent.py
-```
-
-Run the helper once. Its single agent on UDP port `8888` and single QGroundControl
-instance serve all four drones.
-
-#### Terminal 3: Start all four hover controllers
+#### Swarm Line Formation with Wave Motion 
 
 ```bash
 cd ~/pluto/DronaAvPX4/px4_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
-ros2 launch pluto_trajectory_controller swarm_hover.launch.py z_hover:=0.8
+ros2 launch pluto_trajectory_controller line_formation.launch.py
 ```
 
-Each drone holds its own starting horizontal position and targets the requested
-altitude. Automatic Offboard arming is enabled by default; use
-`auto_arm:=false` to arm the drones individually.
-
-### Alternative: Manual Roll-Pitch-Yaw-Throttle Offboard Control
-
-Use the following manual controller only with the regular single-drone PX4
-simulation, not together with `swarm_hover.launch.py`.
-
-The `rpyt_offboard.py` script is already provided in the repository root.
-
-Navigate to the repository directory and run:
+#### Swarm Ciruclar Formation with Wave Motion 
 
 ```bash
-cd ~/DronaAv
-python3 rpyt_offboard.py
-```
-
-The script follows PX4's offboard control requirements:
-
-- **Setpoint streaming:** PX4 requires a continuous setpoint stream for at least one second before arming in offboard mode or switching to it. If the stream drops below 2 Hz, PX4 exits offboard mode. The script streams setpoints at 20 Hz and switches to offboard mode after 1.5 seconds.
-- **Command format:** Attitude commands are sent as a quaternion along with a `thrust_body` value normalized to `[-1, 1]` in the body FRD (Forward-Right-Down) frame.
-- **Angle conversion:** The script automatically converts the specified roll, pitch, and yaw angles into a quaternion.
-
-The controller arms the drone with throttle initially set to `0`.
-
-### Terminal 5: Send Control Commands
-
-Use another terminal to adjust the drone's throttle and attitude through ROS 2 parameters.
-
-First, source ROS 2 and the workspace:
-
-```bash
+cd ~/pluto/DronaAvPX4/px4_ws
 source /opt/ros/humble/setup.bash
-source ~/DronaAv/px4_ws/install/setup.bash
+source install/setup.bash
+ros2 launch pluto_trajectory_controller circular_formation.launch.py
 ```
-
-**Increase throttle to lift off:**
-
-```bash
-ros2 param set /rpyt_controller throttle 0.6
-```
-
-**Adjust pitch:**
-
-```bash
-ros2 param set /rpyt_controller pitch_deg -5.0
-```
-
-**Adjust yaw:**
-
-```bash
-ros2 param set /rpyt_controller yaw_deg 90.0
-```
-
-You can change these parameters while the controller is running.
-
-**Important:** Use floating-point values (e.g., `0.6` instead of `1`) when setting parameters. ROS 2 parameter types must match the types declared by the controller.
 
 ---
 
@@ -285,4 +202,83 @@ DronaAvPX4/
 ├── QGroundControl-x86_64.AppImage
 ├── README.md
 └── rpyt_offboard.py
+```
+
+## Docker
+
+The repository includes a `Dockerfile` that builds ROS 2 Humble, PX4 SITL,
+Gazebo, the Micro XRCE-DDS Agent, and the `px4_ws` ROS 2 workspace.
+
+### Build the image
+
+From the repository root:
+
+```bash
+docker build -t dronaav-px4:latest .
+```
+
+### Start the container
+
+For Linux hosts with X11 forwarding and host networking:
+
+```bash
+xhost +SI:localuser:"$(id -un)"
+docker run --rm -it \
+  --network host \
+  --env DISPLAY="${DISPLAY}" \
+  --env QT_X11_NO_MITSHM=1 \
+  --volume /tmp/.X11-unix:/tmp/.X11-unix:rw \
+  dronaav-px4:latest
+```
+
+The container's default shell sources ROS 2 Humble and the built
+`px4_ws/install` workspace.
+
+Inside the container, start the shared DDS bridge and optional graphical
+QGroundControl:
+
+```bash
+cd /DronaAv
+python3 launch/launch_qgc_agent.py
+```
+
+Open additional containers with `docker exec` requires starting the container
+in the background instead of using the interactive command above:
+
+```bash
+xhost +SI:localuser:"$(id -un)"
+docker run --name dronaav-px4 \
+  --network host \
+  --env DISPLAY="${DISPLAY}" \
+  --env QT_X11_NO_MITSHM=1 \
+  --volume /tmp/.X11-unix:/tmp/.X11-unix:rw \
+  -d dronaav-px4:latest \
+  bash -lc "while true; do sleep 3600; done"
+```
+
+Start the simulation in one container shell:
+
+```bash
+docker exec -it dronaav-px4 bash
+cd /DronaAv
+source /opt/ros/humble/setup.bash
+source /DronaAv/px4_ws/install/setup.bash
+ros2 launch px4_camera_world sim.launch.py
+```
+
+Start a swarm controller in another shell:
+
+```bash
+docker exec -it dronaav-px4 bash
+cd /DronaAv
+source /opt/ros/humble/setup.bash
+source /DronaAv/px4_ws/install/setup.bash
+ros2 launch pluto_trajectory_controller swarm_hover.launch.py
+```
+
+Stop and remove the background container when finished:
+
+```bash
+docker stop dronaav-px4
+docker rm dronaav-px4
 ```
