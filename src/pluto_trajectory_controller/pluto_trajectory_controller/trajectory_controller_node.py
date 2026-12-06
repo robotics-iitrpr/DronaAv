@@ -59,7 +59,7 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('ki_pos', [0.12, 0.12, 0.12])
         self.declare_parameter('kp_vel', [2.3, 2.3, 6.0])
         self.declare_parameter('ki_vel', [0.30, 0.30, 0.60])
-        self.declare_parameter('kd_vel', [0.0, 0.0, 0.15])
+        self.declare_parameter('kd_vel', [0.0, 0.0, 0.0])
         # Soft position box deadband + extra inner-box XY velocity braking (anti-jitter hover)
         self.declare_parameter('pos_deadband_xy', 0.05)            # m (0 disables XY soft box)
         self.declare_parameter('pos_deadband_z', 0.0)              # m (0 disables Z soft box; bypassed in landing)
@@ -229,9 +229,6 @@ class PlutoTrajectoryController(Node):
         self.int_pos = np.zeros(3, dtype=np.float64)
         self.int_vel = np.zeros(3, dtype=np.float64)
         self.prev_err_vel = np.zeros(3, dtype=np.float64)
-        self.der_vel_filt = np.zeros(3, dtype=np.float64)
-        self.der_vel_lpf_alpha = 0.25
-        self.throttle_sat_dir = 0  # -1 = lower clamp, 0 = unsaturated, +1 = upper clamp
 
         self.pos_meas = np.zeros(3, dtype=np.float64)
         self.vel_meas = np.zeros(3, dtype=np.float64)
@@ -477,8 +474,6 @@ class PlutoTrajectoryController(Node):
     def _reset_integrators(self, keep_vel_int: bool = False):
         self.int_pos.fill(0.0)
         self.prev_err_vel.fill(0.0)
-        self.der_vel_filt.fill(0.0)
-        self.throttle_sat_dir = 0
         if not keep_vel_int:
             self.int_vel.fill(0.0)
 
@@ -743,13 +738,7 @@ class PlutoTrajectoryController(Node):
         # 1. Outer Position PI + Feedforward Velocity (World Frame)
         err_pos = self.pos_d - self.pos_meas
         err_pos_eff, err_int_eff, vel_brake_scale = self._apply_soft_deadband(err_pos)
-        sat_dir = int(getattr(self, 'throttle_sat_dir', 0))
-        pos_int_step = err_int_eff * self.dt
-        if (sat_dir > 0 and err_int_eff[2] > 0.0) or (
-            sat_dir < 0 and err_int_eff[2] < 0.0
-        ):
-            pos_int_step[2] = 0.0
-        self.int_pos = np.clip(self.int_pos + pos_int_step, -0.6, 0.6)
+        self.int_pos = np.clip(self.int_pos + err_int_eff * self.dt, -0.6, 0.6)
         v_cmd = self.vel_d + self.kp_pos * err_pos_eff + self.ki_pos * self.int_pos
         v_xy = float(np.hypot(v_cmd[0], v_cmd[1]))
         if self.max_vel_xy > 0.0 and v_xy > self.max_vel_xy:
@@ -761,26 +750,14 @@ class PlutoTrajectoryController(Node):
         # 2. Inner Velocity PID -> Global Acceleration
         # Clamp allows up to 0.25 * 2.5 = 0.625 m/s^2 (~3.6 deg) of automatic per-drone tilt compensation
         err_vel = v_cmd - self.vel_meas
-        vel_int_step = err_vel * self.dt
-        if (sat_dir > 0 and err_vel[2] > 0.0) or (
-            sat_dir < 0 and err_vel[2] < 0.0
-        ):
-            vel_int_step[2] = 0.0
-        self.int_vel = np.clip(self.int_vel + vel_int_step, -2.5, 2.5)
-        der_vel_raw = (err_vel - self.prev_err_vel) / self.dt
+        self.int_vel = np.clip(self.int_vel + err_vel * self.dt, -2.5, 2.5)
+        der_vel = (err_vel - self.prev_err_vel) / self.dt
         self.prev_err_vel = err_vel
-        alpha_d = float(getattr(self, 'der_vel_lpf_alpha', 0.25))
-        prev_der_filt = getattr(self, 'der_vel_filt', None)
-        if prev_der_filt is None:
-            der_vel_filt = der_vel_raw
-        else:
-            der_vel_filt = alpha_d * der_vel_raw + (1.0 - alpha_d) * prev_der_filt
-        self.der_vel_filt = der_vel_filt
 
         ax, ay, az = (
             (self.kp_vel * vel_brake_scale) * err_vel
             + self.ki_vel * self.int_vel
-            + self.kd_vel * der_vel_filt
+            + self.kd_vel * der_vel
         )
 
         return self._accel_world_to_attitude_thrust(float(ax), float(ay), float(az))
@@ -805,7 +782,6 @@ class PlutoTrajectoryController(Node):
         hover_pwm = self._effective_rc_hover()
         yaw_world = self._current_yaw_world()
         if not np.all(np.isfinite([phi_d, theta_d, thrust_d, yaw_world])):
-            self.throttle_sat_dir = 0
             return 1500, 1500, hover_pwm, 1500
 
         phi_deg = max(-self.max_angle_deg, min(self.max_angle_deg, math.degrees(phi_d) + self.roll_trim_deg))
@@ -813,12 +789,10 @@ class PlutoTrajectoryController(Node):
 
         rc_roll = int(np.clip(round(1500.0 + self.roll_sign * self._angle_deg_to_rc_delta(phi_deg)), 1000, 2000))
         rc_pitch = int(np.clip(round(1500.0 + self._angle_deg_to_rc_delta(theta_deg)), 1000, 2000))
-        raw_throttle = round(hover_pwm + self.k_thrust * (thrust_d - self.m * GRAVITY))
-        min_thr = max(1000, hover_pwm - self.max_throttle_delta)
-        max_thr = min(2000, hover_pwm + self.max_throttle_delta)
-        rc_throttle = int(np.clip(raw_throttle, min_thr, max_thr))
-        self.throttle_sat_dir = (
-            1 if raw_throttle >= max_thr else (-1 if raw_throttle <= min_thr else 0)
+        rc_throttle = int(
+            np.clip(round(hover_pwm + self.k_thrust * (thrust_d - self.m * GRAVITY)),
+                    max(1000, hover_pwm - self.max_throttle_delta),
+                    min(2000, hover_pwm + self.max_throttle_delta))
         )
 
         yaw_err_ccw = wrap_angle_rad(self.yaw_d - yaw_world)
