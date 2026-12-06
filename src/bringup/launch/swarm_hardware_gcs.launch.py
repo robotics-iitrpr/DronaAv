@@ -119,6 +119,7 @@ def _build_nodes(context):
 
     for did in range(1, num_drones + 1):
         ip = LaunchConfiguration(f'drone{did}_ip_address').perform(context)
+        rc_hover = int(LaunchConfiguration(f'drone{did}_rc_hover').perform(context))
         actions.append(
             Node(
                 package='plutodrone',
@@ -148,6 +149,7 @@ def _build_nodes(context):
                 name=f'pluto_trajectory_controller_d{did}',
                 parameters=pid_params + [{
                     'drone_id': did,
+                    'rc_hover': rc_hover,
                     'use_odom_yaw': use_odom_yaw,
                     # Optional gate: true holds motors idle until /swarm/takeoff.
                     'require_takeoff_to_fly': require_takeoff_to_fly,
@@ -227,13 +229,17 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('num_drones', default_value='4'),
         DeclareLaunchArgument('task', default_value='hover', description='hover | move_x | line_wave | circular_wave'),
-        DeclareLaunchArgument('z_base', default_value='0.40', description='Nominal hover/formation height (m)'),
+        DeclareLaunchArgument('z_base', default_value='0.50', description='Nominal hover/formation height (m)'),
         DeclareLaunchArgument('radius', default_value='0.0',
                               description='Circle radius in m; 0 selects the collision-safe R(N) schedule'),
         DeclareLaunchArgument('drone1_ip_address', default_value='192.168.1.101'),
         DeclareLaunchArgument('drone2_ip_address', default_value='192.168.1.102'),
         DeclareLaunchArgument('drone3_ip_address', default_value='192.168.1.103'),
         DeclareLaunchArgument('drone4_ip_address', default_value='192.168.1.104'),
+        DeclareLaunchArgument('drone1_rc_hover', default_value='1730'),
+        DeclareLaunchArgument('drone2_rc_hover', default_value='1730'),
+        DeclareLaunchArgument('drone3_rc_hover', default_value='1730'),
+        DeclareLaunchArgument('drone4_rc_hover', default_value='1730'),
         DeclareLaunchArgument('marker_ids', default_value='',
                               description='CSV marker IDs for d1..dN; empty derives 0..N-1'),
         DeclareLaunchArgument('marker_size_cm', default_value='8.5'),
