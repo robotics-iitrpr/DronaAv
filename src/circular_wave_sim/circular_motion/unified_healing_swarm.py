@@ -165,7 +165,7 @@ class UnifiedHealingSwarmNode(Node):
         self.declare_parameter('land_descent_speed', 0.30)
         self.declare_parameter('land_max_peak_speed', 0.32)
         self.declare_parameter('settle_tolerance', 0.08)
-        self.declare_parameter('watchdog_timeout', 0.25)
+        self.declare_parameter('watchdog_timeout', 0.35)
 
         self.declare_parameter('ceiling_height', 3.05)
         self.declare_parameter('camera_hfov_deg', 80.0)
@@ -181,7 +181,7 @@ class UnifiedHealingSwarmNode(Node):
         self.declare_parameter('brake_ramp_sec', 0.70)
         self.declare_parameter('tracking_error_threshold', 0.40)
         self.declare_parameter('recovery_error_threshold', 0.25)
-        self.declare_parameter('recovery_hysteresis_sec', 0.50)
+        self.declare_parameter('recovery_hysteresis_sec', 0.35)
         self.declare_parameter('proximity_early_hold_dist', 0.45)
         self.declare_parameter('clearance_min_sec', 1.20)
         self.declare_parameter('clearance_max_sec', 5.00)

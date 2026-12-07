@@ -82,7 +82,7 @@ class PlutoTrajectoryController(Node):
         # Battery-compensated direct-thrust hover baseline (fitted across Logs 18 & 32-35, 3.78-4.24 V):
         # Normal range (>= v_bat_knee): rc_hover - k_bat_hover * (v - v_bat_ref) (~280 us/V)
         # Low-battery knee (< v_bat_knee): adds + k_bat_low_hover * (v_bat_knee - v)
-        self.declare_parameter('rc_hover', 1730)
+        self.declare_parameter('rc_hover', 1780)
         self.declare_parameter('v_bat_ref', 4.00)
         self.declare_parameter('k_bat_hover', 280.0)
         self.declare_parameter('v_bat_knee', 3.72)
@@ -104,8 +104,8 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('rc_aux4_disarm', 1200)
 
         # --- Safety timeouts (seconds) ---
-        self.declare_parameter('odom_timeout_sec', 0.30)
-        self.declare_parameter('imu_timeout_sec', 0.50)
+        self.declare_parameter('odom_timeout_sec', 0.40)
+        self.declare_parameter('imu_timeout_sec', 0.60)
         self.declare_parameter('int_vel_hold_timeout_sec', 1.50)  # keep learned tilt compensation across brief tag dropouts
         self.declare_parameter('setpoint_timeout_sec', 1.00)
         self.declare_parameter('arm_warmup_sec', 0.50)
@@ -116,7 +116,7 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('idle_arm_throttle_pwm', 1150)    # Low-spin ground idle throttle (us) while armed & waiting for Takeoff (no flight)
         self.declare_parameter('lost_throttle_offset', -45)       # blind hold (tag/IMU lost): throttle = hover + this, so it eases down instead of climbing
         self.declare_parameter('enable_failsafe', True)           # True: on sensor loss > failsafe_land_delay_sec, trigger BARO LAND and disarm
-        self.declare_parameter('failsafe_land_delay_sec', 1.00)   # hold blind trim this long before firmware LAND
+        self.declare_parameter('failsafe_land_delay_sec', 1.30)   # hold blind trim this long before firmware LAND
         self.declare_parameter('failsafe_land_timeout_sec', 6.0)
         # +1: rc_roll = 1500 + phi*rc_per_deg (standard RC: roll right = >1500). -1: original mapping.
         self.declare_parameter('roll_sign', 1.0)

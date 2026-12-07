@@ -10,11 +10,11 @@ controls:
   brightness:
     flags: ''
     type: int
-    value: 140
+    value: 128
   contrast:
     flags: ''
     type: int
-    value: 40
+    value: 128
   exposure_dynamic_framerate:
     flags: ''
     type: bool
@@ -22,7 +22,15 @@ controls:
   exposure_time_absolute:
     flags: ''
     type: int
-    value: 156
+    value: 77
+  focus_absolute:
+    flags: ''
+    type: int
+    value: 20
+  focus_automatic_continuous:
+    flags: ''
+    type: bool
+    value: 0
   gain:
     flags: ''
     type: int
@@ -34,11 +42,23 @@ controls:
   saturation:
     flags: ''
     type: int
-    value: 32
+    value: 132
   sharpness:
     flags: ''
     type: int
-    value: 60
+    value: 128
+  zoom_absolute:
+    flags: ''
+    type: int
+    value: 100
+  pan_absolute:
+    flags: ''
+    type: int
+    value: 0
+  tilt_absolute:
+    flags: ''
+    type: int
+    value: 0
   white_balance_automatic:
     flags: ''
     type: bool
@@ -46,5 +66,5 @@ controls:
   white_balance_temperature:
     flags: inactive
     type: int
-    value: 4000
+    value: 3388
 device: /dev/video2
