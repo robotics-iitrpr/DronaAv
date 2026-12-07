@@ -114,7 +114,7 @@ class PlutoTrajectoryController(Node):
         self.declare_parameter('no_odom_arm_throttle_pwm', 1000) # Safe ground-idle throttle (us) when armed with bypass_odom_to_arm & no odom
         self.declare_parameter('require_takeoff_to_fly', False)  # Optional: hold idle_arm_throttle_pwm until /swarm/takeoff
         self.declare_parameter('idle_arm_throttle_pwm', 1150)    # Low-spin ground idle throttle (us) while armed & waiting for Takeoff (no flight)
-        self.declare_parameter('lost_throttle_offset', -45)       # blind hold (tag/IMU lost): throttle = hover + this, so it eases down instead of climbing
+        self.declare_parameter('lost_throttle_offset', -120)       # blind hold (tag/IMU lost): throttle = hover + this, so it eases down instead of climbing
         self.declare_parameter('enable_failsafe', True)           # True: on sensor loss > failsafe_land_delay_sec, trigger BARO LAND and disarm
         self.declare_parameter('failsafe_land_delay_sec', 1.30)   # hold blind trim this long before firmware LAND
         self.declare_parameter('failsafe_land_timeout_sec', 6.0)
