@@ -1,0 +1,70 @@
+controls:
+  auto_exposure:
+    flags: ''
+    type: menu
+    value: 1
+  backlight_compensation:
+    flags: ''
+    type: int
+    value: 1
+  brightness:
+    flags: ''
+    type: int
+    value: 128
+  contrast:
+    flags: ''
+    type: int
+    value: 128
+  exposure_dynamic_framerate:
+    flags: ''
+    type: bool
+    value: 0
+  exposure_time_absolute:
+    flags: ''
+    type: int
+    value: 77
+  focus_absolute:
+    flags: ''
+    type: int
+    value: 20
+  focus_automatic_continuous:
+    flags: ''
+    type: bool
+    value: 0
+  gain:
+    flags: ''
+    type: int
+    value: 64
+  power_line_frequency:
+    flags: ''
+    type: menu
+    value: 1
+  saturation:
+    flags: ''
+    type: int
+    value: 132
+  sharpness:
+    flags: ''
+    type: int
+    value: 128
+  zoom_absolute:
+    flags: ''
+    type: int
+    value: 100
+  pan_absolute:
+    flags: ''
+    type: int
+    value: 0
+  tilt_absolute:
+    flags: ''
+    type: int
+    value: 0
+  white_balance_automatic:
+    flags: ''
+    type: bool
+    value: 1
+  white_balance_temperature:
+    flags: inactive
+    type: int
+    value: 3388
+device: /dev/video2

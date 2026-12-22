@@ -1,4 +1,26 @@
+# Editor/local settings (never commit)
 .vscode/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Build and runtime output
 build/
 log/
 install/
+logger/
+__pycache__/
+*.py[cod]
+*.tsbuildinfo
+.pytest_cache/
+TRIM_MAX:
+*.csv
+*.csv.*
+*.zip
+# src/ground_control/web_portal/node_modules/
+# src/ground_control/web_portal/dist/
+preflight_logs/
+
+# Local calibration backups
+config/*_good_*.npz

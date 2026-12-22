@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>bringup</name>
+  <version>0.1.0</version>
+  <description>Launch the Pluto drone ROS 2 stack for one drone.</description>
+  <maintainer email="maintainer@example.org">Project Maintainer</maintainer>
+  <license>GPL-3.0-or-later</license>
+
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>plutodrone</exec_depend>
+  <exec_depend>plutoserver</exec_depend>
+  <exec_depend>pluto_localization</exec_depend>
+  <exec_depend>pluto_trajectory_controller</exec_depend>
+  <exec_depend>camera_bridge</exec_depend>
+  <exec_depend>camera_calibration</exec_depend>
+  <exec_depend>circular_wave_sim</exec_depend>
+  <exec_depend>ground_control</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

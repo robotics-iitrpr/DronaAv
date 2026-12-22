@@ -1,0 +1,256 @@
+# ==============================================================================
+# Single Source of Truth (SSOT) Configuration for Pre-Flight & Pipeline Validator
+# Compatible with ROS 2 Humble (Python 3.10 Airlink) and ROS 2 Jazzy
+# ==============================================================================
+
+schema_version: "2.0"
+default_profile: "sim_circular_x3"
+
+profiles:
+  sim_circular_x3:
+    label: "Simulation — Gazebo X3"
+    drone_prefix: "X3_"
+    drone_id_style: "prefix_1"      # X3_1 .. X3_N
+    num_drones: 4
+    unit_mode: "gazebo_si"
+    camera_hfov_deg: 80.0
+    camera_aspect_ratio: 1.3333     # 1280x960 (4:3) in swarm_four.sdf
+    drone_tag_size_m: 0.095319
+    origin_tag_size_m: 0.100
+    origin_tag_id: 100
+    battery_required: false
+    fc_status_required: false
+    rc_neutral_required: false
+    frozen_frame_check_enabled: false
+    topics:
+      odometry: "/{ns}/odometry"
+      vision_odom: "/{ns}/vision/odom"
+      target_pose: "/{ns}/target_pose"
+      cmd_vel: "/{ns}/cmd_vel"
+      actuator_cmd: "/{ns}/gazebo/command/twist"
+      fc_status: ""
+      sensor_data: ""
+      rc_command: "/{ns}/magis_rc"
+      armed: "/{ns}/arm"
+      swarm_state: "/swarm/state"
+      aruco_diagnostics: "/aruco/diagnostics"
+      aruco_origin_locked: "/aruco/origin_locked"
+      emergency_stop: "/swarm/emergency_stop"
+      land: "/swarm/land"
+      motor_test: "/swarm/motor_test"
+
+  hardware_pluto:
+    label: "Hardware — Pluto 1.2 (Primus V5 / MagisV2)"
+    drone_prefix: "d"
+    drone_id_style: "d_num"         # d1 .. dN
+    num_drones: 4
+    unit_mode: "magis_v2"
+    camera_hfov_deg: 80.0
+    camera_aspect_ratio: 1.7778     # 1280x720 (16:9) USB overhead camera
+    drone_tag_size_m: 0.070         # Live-editable in Tag Verification card to match physical tag
+    origin_tag_size_m: 0.100
+    origin_tag_id: 100
+    battery_required: true
+    fc_status_required: true
+    rc_neutral_required: true
+    frozen_frame_check_enabled: true
+    topics:
+      odometry: "/{ns}_odom"
+      vision_odom: "/{ns}_odom"
+      target_pose: "/{ns}_trajectory_setpoint"
+      cmd_vel: "/{ns}/cmd_vel"
+      actuator_cmd: "/{ns}_drone_command"
+      fc_status: "/{ns}_fc_status"
+      sensor_data: "/{ns}_sensor_data"
+      rc_command: "/{ns}_drone_command"
+      armed: "/{ns}_armed"
+      swarm_state: "/swarm/state"
+      aruco_diagnostics: "/aruco/diagnostics"
+      aruco_origin_locked: "/aruco/origin_locked"
+      emergency_stop: "/swarm/emergency_stop"
+      land: "/swarm/land"
+      motor_test: "/swarm/motor_test"
+
+  sim_aruco_line:
+    label: "Simulation — Overhead ArUco Line"
+    drone_prefix: "drone_"
+    drone_id_style: "prefix_0"      # drone_0 .. drone_{N-1}
+    num_drones: 4
+    unit_mode: "gazebo_si"
+    camera_hfov_deg: 80.0
+    camera_aspect_ratio: 1.3333
+    drone_tag_size_m: 0.070
+    origin_tag_size_m: 0.100
+    origin_tag_id: 100
+    battery_required: false
+    fc_status_required: false
+    rc_neutral_required: false
+    frozen_frame_check_enabled: false
+    topics:
+      odometry: "/aruco/{ns}/odometry"
+      vision_odom: "/aruco/{ns}/odometry"
+      target_pose: "/{ns}/desired_state"
+      cmd_vel: "/{ns}/pluto_cmd"
+      actuator_cmd: "/{ns}/pluto_cmd"
+      fc_status: ""
+      sensor_data: ""
+      rc_command: "/{ns}/magis_rc"
+      armed: "/{ns}/enable"
+      swarm_state: "/swarm/status_text"
+      aruco_diagnostics: "/aruco/diagnostics"
+      aruco_origin_locked: "/aruco/origin_locked"
+      emergency_stop: "/swarm/emergency_stop"
+      land: "/swarm/set_task"
+      motor_test: "/swarm/motor_test"
+
+unit_normalization:
+  gravity_mps2: 9.80665
+  magis_v2:
+    acc_1g_lsb: 512.0               # Primus V5 flat reading ~512 LSB = 1g
+    gyro_lsb_per_dps: 16.4          # MPU6500 / ICM20689 +/-2000 dps scale
+  gazebo_si:
+    acc_scale: 1.0
+    gyro_rad_to_deg: true
+
+motors:
+  default_pwm: 1150
+  min_pwm: 1080
+  max_pwm: 1300                     # Hard backend ceiling strictly below liftoff
+  idle_pwm: 1000
+  default_duration_ms: 1400
+  max_duration_ms: 2000             # Mandatory backend auto-cutoff ceiling
+  sequential_gap_ms: 250
+  invalidate_tilt_deg: 25.0         # Reset PASS -> PENDING if drone picked up/tilted
+  invalidate_stale_ms: 1500.0       # Reset PASS -> PENDING on comms loss/reboot
+  # Primus V5 quadcopter motor map (1-line swappable to [0, 1, 2, 3] if needed)
+  msp_slot_map: [4, 5, 6, 7]
+  layout:
+    - id: "M5"
+      position: "Front-Left"
+      quadrant: "FL"
+      direction: "CW"
+      prop_type: "Prop A"
+      msp_slot_index: 4
+    - id: "M6"
+      position: "Rear-Left"
+      quadrant: "RL"
+      direction: "CCW"
+      prop_type: "Prop B"
+      msp_slot_index: 5
+    - id: "M7"
+      position: "Rear-Right"
+      quadrant: "RR"
+      direction: "CW"
+      prop_type: "Prop A"
+      msp_slot_index: 6
+    - id: "M8"
+      position: "Front-Right"
+      quadrant: "FR"
+      direction: "CCW"
+      prop_type: "Prop B"
+      msp_slot_index: 7
+
+thresholds:
+  buffer_window_sec: 2.0
+  warmup_sec: 2.5
+  hysteresis_ticks: 3
+  min_frozen_samples: 50
+
+  imu:
+    tilt_nominal_deg: 3.0
+    tilt_advisory_deg: 7.0
+    accel_norm_tol_nominal_mps2: 0.30
+    accel_norm_tol_advisory_mps2: 0.60
+    gyro_bias_nominal_dps: 1.5
+    gyro_bias_advisory_dps: 5.0
+    gyro_std_nominal_dps: 2.0
+    gyro_std_advisory_dps: 6.0
+    cam_imu_skew_nominal_deg: 10.0
+    cam_imu_skew_advisory_deg: 20.0
+    yaw_sigma_nominal_deg: 2.0
+    yaw_sigma_advisory_deg: 5.0
+
+  battery:
+    nominal_v: 3.90
+    advisory_v: 3.75
+    in_flight_nominal_v: 3.68       # Load-compensated 1S LiPo warn threshold while airborne
+    in_flight_critical_v: 3.52      # Load-compensated 1S LiPo SAFE LAND alert while airborne
+    hysteresis_v: 0.03
+    spread_nominal_v: 0.15
+    spread_advisory_v: 0.25
+
+  spacing:
+    floor_nominal_m: 0.50
+    floor_advisory_m: 0.30
+
+  rc:
+    neutral_pwm: 1500
+    neutral_tol_nominal: 10
+    neutral_tol_advisory: 25
+    idle_throttle_max: 1050
+    disarmed_aux4_max: 1399
+
+  # MagisV2 / controller_node requirement comparison checks (all strictly ADVISORY/warning-only)
+  fc_magis:
+    forbidden_modes: ["BARO", "HEADFREE", "MAG", "DEVMODE", "GPS HOME", "GPS HOLD"]
+    expected_aux1_min: 1800         # AUX1=2000 disables HEADFREE & MAG per controller_node
+    expected_aux2_max: 1300         # AUX2=1000 disables DevMode
+    expected_aux3_max: 1300         # AUX3=1000 disables BARO_MODE
+    i2c_warn_count: 30              # Strictly ADVISORY (Primus V5 often reports ~5000 baseline & flies fine)
+    i2c_warn_rate_per_sec: 10.0     # Strictly ADVISORY rate warning
+    cycle_time_warn_us: 4500        # MagisV2 nominal loop ~3500 us
+    trim_warn_max: 80               # EEPROM ACC trim magnitude advisory
+    bms_soc_warn_pct: 25            # Advisory BMS SoC warning
+    bms_idle_current_warn_ma: 450   # Disarmed idle draw advisory
+
+  camera:
+    fps_nominal: 25.0
+    fps_advisory: 15.0
+    frame_age_nominal_ms: 100.0
+    frame_age_critical_ms: 250.0
+    sharpness_nominal: 80.0
+    sharpness_advisory: 35.0
+    exposure_min: 40.0
+    exposure_max: 215.0
+    glare_advisory_pct: 5.0
+    origin_lock_nominal_pct: 90.0
+    origin_lock_advisory_pct: 60.0
+    tag_size_mismatch_tol_m: 0.004
+
+  pipeline:
+    vision_hz_nominal: 20.0
+    vision_hz_advisory: 10.0
+    vision_age_nominal_ms: 150.0
+    vision_age_critical_ms: 250.0
+    swarm_state_hz_nominal: 8.0
+    swarm_state_hz_advisory: 4.0
+    swarm_state_age_nominal_ms: 250.0
+    swarm_state_age_critical_ms: 500.0
+    fc_age_nominal_ms: 150.0
+    fc_age_critical_ms: 300.0
+    ws_rtt_nominal_ms: 100.0
+    ws_rtt_advisory_ms: 250.0
+
+  algo:
+    d_safe_m: 0.30
+    z_base_m: 0.40
+    amplitude_m: 0.25
+    t_wave_s: 6.0
+    t_rot_s: 12.0
+    circle_radius_m: 0.80
+    line_spacing_m: 0.70
+    line_axis: "X"
+    ceiling_height_m: 3.05
+    fov_margin_m: 0.10
+    dual_cam_half_offset_m: 0.30
+    dual_cam_min_drones: 5
+    min_floor_z_m: 0.35
+    ceiling_margin_m: 0.50
+    geofence_half_x_m: 2.00
+    geofence_half_y_m: 2.00
+    geofence_max_z_m: 2.50
+    v_horiz_max_mps: 1.50
+    v_vert_max_mps: 1.00
+    a_max_mps2: 2.00
+    bank_advisory_deg: 12.0
+    bank_critical_deg: 18.0

@@ -1,0 +1,437 @@
+================================================================================
+DronaAv — Changeable Parameters Reference
+================================================================================
+Workspace: /home/yash/DronaAv
+Format:    parameter | default_value | current_value | location (file:line)
+
+Note on "current_value":
+- ROS 2 node/launch parameters take their default_value unless overridden at
+  launch time (CLI args), by a launch file, or by a persisted config file.
+- Active persisted config files on this machine are listed first in Section 1.
+================================================================================
+
+
+================================================================================
+1. PERSISTED / ACTIVE CONFIG FILES (RUNTIME OVERRIDES)
+================================================================================
+
+--- 1A. Persistent PID Gains (loaded by swarm_hardware_gcs.launch.py & controller.launch.py) ---
+  kp_pos | [1.6, 1.6, 2.5]    | [1.6, 1.6, 2.0]    | ~/.ros/pluto_trajectory_controller/pid_gains.yaml (default in src/pluto_trajectory_controller/pluto_trajectory_controller/pid_config.py:9)
+  ki_pos | [0.12, 0.12, 0.12] | [0.12, 0.12, 0.08] | ~/.ros/pluto_trajectory_controller/pid_gains.yaml (default in src/pluto_trajectory_controller/pluto_trajectory_controller/pid_config.py:10)
+  kp_vel | [2.3, 2.3, 6.0]    | [2.3, 2.3, 5.0]    | ~/.ros/pluto_trajectory_controller/pid_gains.yaml (default in src/pluto_trajectory_controller/pluto_trajectory_controller/pid_config.py:11)
+  ki_vel | [0.30, 0.30, 0.60] | [0.3, 0.3, 0.45]   | ~/.ros/pluto_trajectory_controller/pid_gains.yaml (default in src/pluto_trajectory_controller/pluto_trajectory_controller/pid_config.py:12)
+  kd_vel | [0.0, 0.0, 0.0]    | [0.0, 0.0, 0.15]   | ~/.ros/pluto_trajectory_controller/pid_gains.yaml (default in src/pluto_trajectory_controller/pluto_trajectory_controller/pid_config.py:13)
+
+--- 1B. Camera V4L2 Hardware Settings (restored when restore_camera_settings=true) ---
+  device                       | /dev/video2 | /dev/video2 | config/camera_settings.yaml:70
+  auto_exposure                | (camera)    | 1           | config/camera_settings.yaml:2-5
+  backlight_compensation       | (camera)    | 1           | config/camera_settings.yaml:6-9
+  brightness                   | (camera)    | 128         | config/camera_settings.yaml:10-13
+  contrast                     | (camera)    | 128         | config/camera_settings.yaml:14-17
+  exposure_dynamic_framerate   | (camera)    | 0           | config/camera_settings.yaml:18-21
+  exposure_time_absolute       | (camera)    | 77          | config/camera_settings.yaml:22-25
+  focus_absolute               | (camera)    | 20          | config/camera_settings.yaml:26-29
+  focus_automatic_continuous   | (camera)    | 0           | config/camera_settings.yaml:30-33
+  gain                         | (camera)    | 64          | config/camera_settings.yaml:34-37
+  power_line_frequency         | (camera)    | 1           | config/camera_settings.yaml:38-41
+  saturation                   | (camera)    | 132         | config/camera_settings.yaml:42-45
+  sharpness                    | (camera)    | 128         | config/camera_settings.yaml:46-49
+  zoom_absolute                | (camera)    | 100         | config/camera_settings.yaml:50-53
+  pan_absolute                 | (camera)    | 0           | config/camera_settings.yaml:54-57
+  tilt_absolute                | (camera)    | 0           | config/camera_settings.yaml:58-61
+  white_balance_automatic      | (camera)    | 1           | config/camera_settings.yaml:62-65
+  white_balance_temperature    | (camera)    | 3388        | config/camera_settings.yaml:66-69
+
+--- 1C. Camera Calibration Intrinsics ---
+  image_size    | [1280, 720] | [1280, 720] | config/camera_calibration.npz (re-run calibrate_charuco to update)
+  camera_matrix | 3x3 matrix  | 3x3 matrix  | config/camera_calibration.npz
+  dist_coeffs   | 1x5 vector  | 1x5 vector  | config/camera_calibration.npz
+
+--- 1D. Floor Calibration Persisted State ---
+  marker_size_cm  | 8.5         | 8.5              | floor_calibration.json:2
+  marker_nose_deg | 90.0        | 90.0             | floor_calibration.json:3
+  circle_center_m | [0.0, 0.0]  | [-0.8891,-0.2179]| floor_calibration.json:4-7
+
+--- 1E. Pre-Flight Validator Config (src/ground_control/config/preflight_config.yaml) ---
+  default_profile                  | sim_circular_x3 | sim_circular_x3 (overridden to hardware_pluto by swarm_hardware_gcs.launch.py:216) | src/ground_control/config/preflight_config.yaml:7
+  motors.default_pwm               | 1150            | 1150            | src/ground_control/config/preflight_config.yaml:116
+  motors.min_pwm                   | 1080            | 1080            | src/ground_control/config/preflight_config.yaml:117
+  motors.max_pwm                   | 1300            | 1300            | src/ground_control/config/preflight_config.yaml:118
+  motors.idle_pwm                  | 1000            | 1000            | src/ground_control/config/preflight_config.yaml:119
+  motors.default_duration_ms       | 1400            | 1400            | src/ground_control/config/preflight_config.yaml:120
+  motors.max_duration_ms           | 2000            | 2000            | src/ground_control/config/preflight_config.yaml:121
+  motors.sequential_gap_ms         | 250             | 250             | src/ground_control/config/preflight_config.yaml:122
+  motors.invalidate_tilt_deg       | 25.0            | 25.0            | src/ground_control/config/preflight_config.yaml:123
+  motors.invalidate_stale_ms       | 1500.0          | 1500.0          | src/ground_control/config/preflight_config.yaml:124
+  motors.msp_slot_map              | [4, 5, 6, 7]    | [4, 5, 6, 7]    | src/ground_control/config/preflight_config.yaml:126
+  thresholds.buffer_window_sec     | 2.0             | 2.0             | src/ground_control/config/preflight_config.yaml:154
+  thresholds.warmup_sec            | 2.5             | 2.5             | src/ground_control/config/preflight_config.yaml:155
+  thresholds.hysteresis_ticks      | 3               | 3               | src/ground_control/config/preflight_config.yaml:156
+  thresholds.min_frozen_samples    | 50              | 50              | src/ground_control/config/preflight_config.yaml:157
+  thresholds.imu.tilt_nominal_deg  | 3.0             | 3.0             | src/ground_control/config/preflight_config.yaml:160
+  thresholds.imu.tilt_advisory_deg | 7.0             | 7.0             | src/ground_control/config/preflight_config.yaml:161
+  thresholds.battery.nominal_v     | 3.90            | 3.90            | src/ground_control/config/preflight_config.yaml:174
+  thresholds.battery.advisory_v    | 3.75            | 3.75            | src/ground_control/config/preflight_config.yaml:175
+  thresholds.battery.in_flight_nominal_v  | 3.68     | 3.68            | src/ground_control/config/preflight_config.yaml:176
+  thresholds.battery.in_flight_critical_v | 3.52     | 3.52            | src/ground_control/config/preflight_config.yaml:177
+  thresholds.spacing.floor_nominal_m      | 0.50     | 0.50            | src/ground_control/config/preflight_config.yaml:183
+  thresholds.spacing.floor_advisory_m     | 0.30     | 0.30            | src/ground_control/config/preflight_config.yaml:184
+  thresholds.rc.neutral_pwm               | 1500     | 1500            | src/ground_control/config/preflight_config.yaml:187
+  thresholds.rc.neutral_tol_nominal       | 10       | 10              | src/ground_control/config/preflight_config.yaml:188
+  thresholds.rc.neutral_tol_advisory      | 25       | 25              | src/ground_control/config/preflight_config.yaml:189
+  thresholds.camera.fps_nominal           | 25.0     | 25.0            | src/ground_control/config/preflight_config.yaml:207
+  thresholds.camera.fps_advisory          | 15.0     | 15.0            | src/ground_control/config/preflight_config.yaml:208
+  thresholds.camera.frame_age_nominal_ms  | 100.0    | 100.0           | src/ground_control/config/preflight_config.yaml:209
+  thresholds.camera.frame_age_critical_ms | 250.0    | 250.0           | src/ground_control/config/preflight_config.yaml:210
+  thresholds.pipeline.vision_hz_nominal   | 20.0     | 20.0            | src/ground_control/config/preflight_config.yaml:221
+  thresholds.pipeline.vision_age_critical_ms | 250.0 | 250.0           | src/ground_control/config/preflight_config.yaml:224
+  thresholds.algo.d_safe_m                | 0.30     | 0.30            | src/ground_control/config/preflight_config.yaml:235
+  thresholds.algo.z_base_m                | 0.40     | 0.40            | src/ground_control/config/preflight_config.yaml:236
+  thresholds.algo.amplitude_m             | 0.25     | 0.25            | src/ground_control/config/preflight_config.yaml:237
+  thresholds.algo.t_wave_s                | 6.0      | 6.0             | src/ground_control/config/preflight_config.yaml:238
+  thresholds.algo.t_rot_s                 | 12.0     | 12.0            | src/ground_control/config/preflight_config.yaml:239
+  thresholds.algo.circle_radius_m         | 0.80     | 0.80            | src/ground_control/config/preflight_config.yaml:240
+  thresholds.algo.line_spacing_m          | 0.70     | 0.70            | src/ground_control/config/preflight_config.yaml:241
+  thresholds.algo.line_axis               | "X"      | "X"             | src/ground_control/config/preflight_config.yaml:242
+  thresholds.algo.geofence_half_x_m       | 2.00     | 2.00            | src/ground_control/config/preflight_config.yaml:249
+  thresholds.algo.geofence_half_y_m       | 2.00     | 2.00            | src/ground_control/config/preflight_config.yaml:250
+  thresholds.algo.geofence_max_z_m        | 2.50     | 2.50            | src/ground_control/config/preflight_config.yaml:251
+  (See src/ground_control/config/preflight_config.yaml:159-256 for additional IMU, fc_magis, and algo advisory thresholds.)
+
+
+================================================================================
+2. TOP-LEVEL BRINGUP LAUNCH ARGUMENTS
+================================================================================
+
+--- 2A. src/bringup/launch/swarm_hardware_gcs.launch.py ---
+  num_drones              | 4                                | 4                                | src/bringup/launch/swarm_hardware_gcs.launch.py:228
+  task                    | hover                            | hover                            | src/bringup/launch/swarm_hardware_gcs.launch.py:229
+  z_base                  | 0.50                             | 0.50                             | src/bringup/launch/swarm_hardware_gcs.launch.py:230
+  radius                  | 0.0                              | 0.0                              | src/bringup/launch/swarm_hardware_gcs.launch.py:231
+  drone1_ip_address       | 192.168.1.101                    | 192.168.1.101                    | src/bringup/launch/swarm_hardware_gcs.launch.py:233
+  drone2_ip_address       | 192.168.1.102                    | 192.168.1.102                    | src/bringup/launch/swarm_hardware_gcs.launch.py:234
+  drone3_ip_address       | 192.168.1.103                    | 192.168.1.103                    | src/bringup/launch/swarm_hardware_gcs.launch.py:235
+  drone4_ip_address       | 192.168.1.104                    | 192.168.1.104                    | src/bringup/launch/swarm_hardware_gcs.launch.py:236
+  marker_ids              | ''                               | '' (derives 0..N-1)              | src/bringup/launch/swarm_hardware_gcs.launch.py:237
+  marker_size_cm          | 8.5                              | 8.5                              | src/bringup/launch/swarm_hardware_gcs.launch.py:239
+  camera_index            | 2                                | 2                                | src/bringup/launch/swarm_hardware_gcs.launch.py:240
+  camera_device           | ''                               | ''                               | src/bringup/launch/swarm_hardware_gcs.launch.py:241
+  camera_topic            | ''                               | ''                               | src/bringup/launch/swarm_hardware_gcs.launch.py:242
+  calibration_file        | config/camera_calibration.npz    | config/camera_calibration.npz    | src/bringup/launch/swarm_hardware_gcs.launch.py:243
+  camera_settings_file    | config/camera_settings.yaml      | config/camera_settings.yaml      | src/bringup/launch/swarm_hardware_gcs.launch.py:247
+  floor_calibration_file  | floor_calibration.json           | floor_calibration.json           | src/bringup/launch/swarm_hardware_gcs.launch.py:251
+  north_angle_deg         | 0.0                              | 0.0                              | src/bringup/launch/swarm_hardware_gcs.launch.py:255
+  marker_nose_deg         | 90.0                             | 90.0                             | src/bringup/launch/swarm_hardware_gcs.launch.py:256
+  roi_size_px             | 220                              | 220                              | src/bringup/launch/swarm_hardware_gcs.launch.py:257
+  corner_refine           | apriltag                         | apriltag                         | src/bringup/launch/swarm_hardware_gcs.launch.py:258
+  restore_camera_settings | true                             | true                             | src/bringup/launch/swarm_hardware_gcs.launch.py:259
+  headless                | true                             | true                             | src/bringup/launch/swarm_hardware_gcs.launch.py:260
+  use_odom_yaw            | true                             | true                             | src/bringup/launch/swarm_hardware_gcs.launch.py:261
+  require_takeoff_to_fly  | false                            | false                            | src/bringup/launch/swarm_hardware_gcs.launch.py:262
+  telemetry_poll_divider  | 3                                | 3                                | src/bringup/launch/swarm_hardware_gcs.launch.py:264
+  use_camera_bridge       | false                            | false                            | src/bringup/launch/swarm_hardware_gcs.launch.py:265
+  enable_planner          | true                             | true                             | src/bringup/launch/swarm_hardware_gcs.launch.py:266
+  serve_static_ui         | true                             | true                             | src/bringup/launch/swarm_hardware_gcs.launch.py:267
+  ui_port                 | 5173                             | 5173                             | src/bringup/launch/swarm_hardware_gcs.launch.py:268
+
+--- 2B. src/bringup/launch/bringup.launch.py ---
+  drone_id                | 1                             | 1                             | src/bringup/launch/bringup.launch.py:15
+  ip_address              | 192.168.1.143                 | 192.168.1.143                 | src/bringup/launch/bringup.launch.py:21
+  marker_id               | -1                            | -1                            | src/bringup/launch/bringup.launch.py:27
+  camera_topic            | /camera/image_raw             | /camera/image_raw             | src/bringup/launch/bringup.launch.py:33
+  camera_index            | 2                             | 2                             | src/bringup/launch/bringup.launch.py:39
+  camera_device           | ''                            | ''                            | src/bringup/launch/bringup.launch.py:45
+  calibration_file        | config/camera_calibration.npz | config/camera_calibration.npz | src/bringup/launch/bringup.launch.py:51
+  camera_settings_file    | config/camera_settings.yaml   | config/camera_settings.yaml   | src/bringup/launch/bringup.launch.py:57
+  floor_calibration_file  | floor_calibration.json        | floor_calibration.json        | src/bringup/launch/bringup.launch.py:63
+  restore_camera_settings | true                          | true                          | src/bringup/launch/bringup.launch.py:69
+  marker_size_cm          | 8.5                           | 8.5                           | src/bringup/launch/bringup.launch.py:75
+  north_angle_deg         | 0.0                           | 0.0                           | src/bringup/launch/bringup.launch.py:81
+  z_hover                 | 0.40                          | 0.40                          | src/bringup/launch/bringup.launch.py:87
+
+
+================================================================================
+3. TRAJECTORY CONTROLLER & PLANNERS (src/pluto_trajectory_controller)
+================================================================================
+
+--- 3A. trajectory_controller_node.py (src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py) ---
+  drone_id                  | 1                  | 1                  | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:53
+  control_rate_hz           | 50.0               | 50.0               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:54
+  mass_kg                   | 0.058              | 0.058              | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:55
+  kp_pos                    | [1.6, 1.6, 2.5]    | [1.6, 1.6, 2.0] *  | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:58 (*pid_gains.yaml)
+  ki_pos                    | [0.12, 0.12, 0.12] | [0.12, 0.12, 0.08]*| src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:59 (*pid_gains.yaml)
+  kp_vel                    | [2.3, 2.3, 6.0]    | [2.3, 2.3, 5.0] *  | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:60 (*pid_gains.yaml)
+  ki_vel                    | [0.30, 0.30, 0.60] | [0.3, 0.3, 0.45] * | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:61 (*pid_gains.yaml)
+  kd_vel                    | [0.0, 0.0, 0.0]    | [0.0, 0.0, 0.15] * | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:62 (*pid_gains.yaml)
+  pos_deadband_xy           | 0.05               | 0.05               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:64
+  pos_deadband_z            | 0.0                | 0.0                | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:65
+  pos_deadband_inner_scale  | 0.20               | 0.20               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:66
+  vel_brake_gain            | 1.25               | 1.25               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:67
+  rc_per_deg                | 5.0                | 5.0                | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:74
+  magis_rc_rate             | 90                 | 90                 | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:75
+  magis_rc_expo             | 65                 | 65                 | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:76
+  max_angle_deg             | 12.0               | 12.0               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:77
+  roll_trim_deg             | 0.0                | 0.0                | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:80
+  pitch_trim_deg            | 0.0                | 0.0                | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:81
+  rc_hover                  | 1780               | 1780               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:85
+  v_bat_ref                 | 4.00               | 4.00               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:86
+  k_bat_hover               | 280.0              | 280.0              | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:87
+  v_bat_knee                | 3.72               | 3.72               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:88
+  k_bat_low_hover           | 450.0              | 450.0              | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:89
+  rc_hover_min              | 1560               | 1560               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:90
+  rc_hover_max              | 1900               | 1900               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:91
+  bat_lpf_alpha             | 0.05               | 0.05               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:92
+  k_thrust                  | 800.0              | 800.0              | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:93
+  kp_yaw                    | 4.0                | 4.0                | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:94
+  rc_aux1                   | 2000               | 2000               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:100
+  rc_aux2                   | 1500               | 1500               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:101
+  rc_aux3                   | 1000               | 1000               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:102
+  rc_aux4_arm               | 1500               | 1500               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:103
+  rc_aux4_disarm            | 1200               | 1200               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:104
+  odom_timeout_sec          | 0.40               | 0.40               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:107
+  imu_timeout_sec           | 0.60               | 0.60               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:108
+  int_vel_hold_timeout_sec  | 1.50               | 1.50               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:109
+  setpoint_timeout_sec      | 1.00               | 1.00               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:110
+  arm_warmup_sec            | 0.50               | 0.50               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:111
+  require_sensors_to_arm    | True               | True               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:112
+  bypass_odom_to_arm        | False              | False              | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:113
+  no_odom_arm_throttle_pwm  | 1000               | 1000               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:114
+  require_takeoff_to_fly    | False              | False              | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:115
+  idle_arm_throttle_pwm     | 1150               | 1150               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:116
+  lost_throttle_offset      | -45                | -45                | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:117
+  enable_failsafe           | True               | True               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:118
+  failsafe_land_delay_sec   | 1.30               | 1.30               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:119
+  failsafe_land_timeout_sec | 6.0                | 6.0                | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:120
+  roll_sign                 | 1.0                | 1.0                | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:122
+  yaw_rc_sign               | 1.0                | 1.0                | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:129
+  yaw_sign                  | -1.0               | -1.0               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:130
+  use_odom_yaw              | True               | True               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:131
+  hold_yaw_at_arm           | True               | True               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:132
+  yaw_deadband_deg          | 2.0                | 2.0                | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:133
+  max_yaw_rc_delta          | 250                | 250                | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:134
+  max_vel_xy                | 0.5                | 0.5                | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:136
+  max_vel_z                 | 0.50               | 0.50               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:137
+  max_throttle_delta        | 220                | 220                | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:138
+  land_speed_mps            | 0.28               | 0.28               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:139
+  land_floor_z              | 0.06               | 0.06               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:140
+  land_touchdown_hold_sec   | 0.30               | 0.30               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:141
+  land_max_duration_sec     | 12.0               | 12.0               | src/pluto_trajectory_controller/pluto_trajectory_controller/trajectory_controller_node.py:142
+
+--- 3B. Standalone Planners & Utilities (src/pluto_trajectory_controller) ---
+  hover_planner.py (L24-32): drone_id (1), publish_rate_hz (50.0), wait_for_arm (True), start_at_current_pos (True), z_hover (0.80), floor_z (0.02), arm_warmup_sec (0.50), t_lift (2.5)
+  move_x_planner.py (L26-39): drone_id (1), publish_rate_hz (50.0), wait_for_arm (True), start_at_current_pos (True), z_hover (0.80), floor_z (0.02), delta_x (0.40), delta_y (0.0), arm_warmup_sec (0.50), t_lift (2.5), t_hover_before (1.5), t_move (2.5)
+  circular_wave_planner.py (L30-49): drone_id (1), publish_rate_hz (50.0), wait_for_arm (True), start_at_current_pos (True), center_on_drone (True), center_x (0.0), center_y (0.0), z_center (1.0), floor_z (0.02), radius (0.45), omega (0.65), wave_amp (0.15), waves_per_lap (3), t_lift (2.5), t_transit (2.0), t_orbit_ramp (1.5), duration (0.0)
+  swarm_hover_planner.py (L87-110): drone_ids ('1,2'), x_spacing (0.50), anchor_mode ('first_drone'), anchor_x (0.0), anchor_y (0.0), align_y (False), in_place (False), z_hover (0.40), z_step (0.0), t_lift (3.2), transit_speed_max (0.05), t_transit_min (1.0), max_vel_z (0.20), min_separation (0.30), enforce_separation (True), publish_rate_hz (50.0), wait_for_arm (True), arm_warmup_sec (0.50), wave_amp (0.0), wave_period (4.0), wave_cycles (0), wave_phase_deg (0.0)
+  test_logger.py (L94-99): drone_id (1), rate_hz (20.0), log_dir ('logger'), controller_node ('')
+  pid_tuner_gui.py (L41-43): drone_id (1), controller_node_name (''), config_path ('')
+  controller.launch.py (L56-71): drone_id ('1'), num_drones ('1'), launch_pid_gui ('auto'), bypass_odom_to_arm ('false')
+  hover.launch.py (L12-17): drone_id ('1'), z_hover ('0.80')
+  move_x.launch.py (L12-18): drone_id ('1'), delta_x ('0.40'), z_hover ('0.80')
+  circular_wave.launch.py (L12-20): drone_id ('1'), radius ('0.45'), z_center ('1.0'), wave_amp ('0.15'), omega ('0.65')
+  test_logger.launch.py (L15-25): drone_id ('1'), log_dir (resolve_output_dir('logger')), pid_gui ('true')
+  swarm_hover.launch.py (L83-118): drone_ids ('1,2'), x_spacing ('0.5'), z_hover ('0.40'), z_step ('0.0'), t_lift ('3.2'), anchor_mode ('first_drone'), anchor_x ('0.0'), anchor_y ('0.0'), align_y ('false'), in_place ('false'), transit_speed_max ('0.05'), max_vel_z ('0.50'), min_separation ('0.3'), enforce_separation ('true'), wave_amp ('0.0'), wave_period ('4.0'), wave_cycles ('0'), wave_phase_deg ('0.0'), logging ('true'), log_dir (resolve_output_dir('logger_multidrone')), pid_gui ('true')
+
+
+================================================================================
+4. OVERHEAD ARUCO LOCALIZATION (src/pluto_localization)
+================================================================================
+
+--- 4A. aruco_localization_node.py (src/pluto_localization/pluto_localization/aruco_localization_node.py) ---
+  drone_id                   | 1                              | 1                              | src/pluto_localization/pluto_localization/aruco_localization_node.py:404
+  marker_id                  | -1                             | -1                             | src/pluto_localization/pluto_localization/aruco_localization_node.py:405
+  drone_ids                  | ''                             | ''                             | src/pluto_localization/pluto_localization/aruco_localization_node.py:406
+  marker_ids                 | ''                             | ''                             | src/pluto_localization/pluto_localization/aruco_localization_node.py:407
+  marker_size_cm             | 8.5                            | 8.5                            | src/pluto_localization/pluto_localization/aruco_localization_node.py:408
+  camera_index               | 2                              | 2                              | src/pluto_localization/pluto_localization/aruco_localization_node.py:409
+  camera_topic               | ''                             | ''                             | src/pluto_localization/pluto_localization/aruco_localization_node.py:410
+  frame_width                | 1280                           | 1280 (from camera_calibration.npz) | src/pluto_localization/pluto_localization/aruco_localization_node.py:411
+  frame_height               | 720                            | 720  (from camera_calibration.npz) | src/pluto_localization/pluto_localization/aruco_localization_node.py:412
+  fps                        | 30                             | 30                             | src/pluto_localization/pluto_localization/aruco_localization_node.py:413
+  image_format               | 'MJPG'                         | 'MJPG'                         | src/pluto_localization/pluto_localization/aruco_localization_node.py:414
+  calibration_file           | 'config/camera_calibration.npz'| 'config/camera_calibration.npz'| src/pluto_localization/pluto_localization/aruco_localization_node.py:415
+  camera_device              | ''                             | '' (/dev/video<index>)         | src/pluto_localization/pluto_localization/aruco_localization_node.py:416
+  camera_settings_file       | 'config/camera_settings.yaml'  | 'config/camera_settings.yaml'  | src/pluto_localization/pluto_localization/aruco_localization_node.py:417
+  restore_camera_settings    | True                           | True                           | src/pluto_localization/pluto_localization/aruco_localization_node.py:418
+  use_calibration_resolution | True                           | True                           | src/pluto_localization/pluto_localization/aruco_localization_node.py:419
+  north_angle_deg            | 0.0                            | 0.0                            | src/pluto_localization/pluto_localization/aruco_localization_node.py:420
+  marker_nose_deg            | 90.0                           | 90.0                           | src/pluto_localization/pluto_localization/aruco_localization_node.py:421
+  floor_calibration_file     | 'floor_calibration.json'       | 'floor_calibration.json'       | src/pluto_localization/pluto_localization/aruco_localization_node.py:422
+  detect_scale               | 1.0                            | 1.0                            | src/pluto_localization/pluto_localization/aruco_localization_node.py:423
+  roi_size_px                | 220                            | 220                            | src/pluto_localization/pluto_localization/aruco_localization_node.py:424
+  display_scale              | 0.5                            | 0.5                            | src/pluto_localization/pluto_localization/aruco_localization_node.py:425
+  headless                   | False                          | False (True in swarm_hardware_gcs) | src/pluto_localization/pluto_localization/aruco_localization_node.py:426
+  debug_image_fps            | 15.0                           | 15.0                           | src/pluto_localization/pluto_localization/aruco_localization_node.py:427
+  corner_refine              | 'apriltag'                     | 'apriltag'                     | src/pluto_localization/pluto_localization/aruco_localization_node.py:428
+
+--- 4B. Hardcoded Tuning Constants in aruco_localization_node.py (require code edit) ---
+  SAMPLE_FRAMES           | 30   | 30   | src/pluto_localization/pluto_localization/aruco_localization_node.py:48
+  SAMPLE_TIMEOUT_S        | 6.0  | 6.0  | src/pluto_localization/pluto_localization/aruco_localization_node.py:49
+  SAMPLE_MAX_SPREAD_CM    | 1.0  | 1.0  | src/pluto_localization/pluto_localization/aruco_localization_node.py:50
+  SAMPLE_REJECT_SPREAD_CM | 2.0  | 2.0  | src/pluto_localization/pluto_localization/aruco_localization_node.py:51
+  MAX_JUMP_CM             | 45.0 | 45.0 | src/pluto_localization/pluto_localization/aruco_localization_node.py:59
+  MAX_CONSEC_REJECTS      | 5    | 5    | src/pluto_localization/pluto_localization/aruco_localization_node.py:60
+  MAX_REPROJ_PX           | 3.0  | 3.0  | src/pluto_localization/pluto_localization/aruco_localization_node.py:61
+  LOST_TIMEOUT_S          | 0.5  | 0.5  | src/pluto_localization/pluto_localization/aruco_localization_node.py:63
+
+--- 4C. aruco_localization.launch.py ---
+  All 24 launch arguments match aruco_localization_node.py defaults above | src/pluto_localization/launch/aruco_localization.launch.py:12-60
+
+
+================================================================================
+5. CAMERA CALIBRATION & CAMERA BRIDGE (src/camera_calibration, src/camera_bridge)
+================================================================================
+
+--- 5A. calibrate_charuco.py & camera_calibration.launch.py ---
+  camera_index                   | 2                                 | 2                                 | src/camera_calibration/camera_calibration/calibrate_charuco.py:162 (launch:36)
+  camera_device                  | '/dev/video2'                     | '/dev/video2'                     | src/camera_calibration/camera_calibration/calibrate_charuco.py:163 (launch:22)
+  backend                        | 'v4l2'                            | 'v4l2'                            | src/camera_calibration/camera_calibration/calibrate_charuco.py:164 (launch:23)
+  image_format                   | 'MJPG'                            | 'MJPG'                            | src/camera_calibration/camera_calibration/calibrate_charuco.py:165 (launch:24)
+  width                          | 1280                              | 1280                              | src/camera_calibration/camera_calibration/calibrate_charuco.py:166 (launch:37)
+  height                         | 720                               | 720                               | src/camera_calibration/camera_calibration/calibrate_charuco.py:167 (launch:38)
+  fps                            | 30                                | 30                                | src/camera_calibration/camera_calibration/calibrate_charuco.py:168 (launch:39)
+  squares_x                      | 5                                 | 5                                 | src/camera_calibration/camera_calibration/calibrate_charuco.py:171 (launch:40)
+  squares_y                      | 7                                 | 7                                 | src/camera_calibration/camera_calibration/calibrate_charuco.py:172 (launch:41)
+  square_len                     | 0.040                             | 0.040                             | src/camera_calibration/camera_calibration/calibrate_charuco.py:173 (launch:45)
+  marker_len                     | 0.030                             | 0.030                             | src/camera_calibration/camera_calibration/calibrate_charuco.py:174 (launch:46)
+  min_views                      | 25                                | 25                                | src/camera_calibration/camera_calibration/calibrate_charuco.py:175 (launch:42)
+  output                         | 'config/camera_calibration.npz'   | 'config/camera_calibration.npz'   | src/camera_calibration/camera_calibration/calibrate_charuco.py:179 (launch:29)
+  log_file                       | 'config/camera_calibration_log.csv'| 'config/camera_calibration_log.csv'| src/camera_calibration/camera_calibration/calibrate_charuco.py:181 (launch:32)
+  camera_settings_file           | 'config/camera_settings.yaml'     | 'config/camera_settings.yaml'     | src/camera_calibration/camera_calibration/calibrate_charuco.py:185 (launch:26)
+  restore_camera_settings        | True                              | True                              | src/camera_calibration/camera_calibration/calibrate_charuco.py:192 (launch:53)
+  save_camera_settings_on_finish | False                             | False                             | src/camera_calibration/camera_calibration/calibrate_charuco.py:194 (launch:55)
+  detect_scale                   | 1.0                               | 1.0                               | src/camera_calibration/camera_calibration/calibrate_charuco.py:199 (launch:47)
+  gamma                          | 1.0                               | 1.0                               | src/camera_calibration/camera_calibration/calibrate_charuco.py:200 (launch:48)
+  clahe                          | False                             | False                             | src/camera_calibration/camera_calibration/calibrate_charuco.py:201 (launch:52)
+  enable_camera_gui              | True                              | True                              | src/camera_calibration/launch/camera_calibration.launch.py:51
+
+--- 5B. trajectory_error_logger.py ---
+  drone_id          | 1                         | 1                         | src/camera_calibration/camera_calibration/trajectory_error_logger.py:43
+  output            | '~/trajectory_error_log.csv' | '~/trajectory_error_log.csv' | src/camera_calibration/camera_calibration/trajectory_error_logger.py:45
+  reference_topic   | ''                        | ''                        | src/camera_calibration/camera_calibration/trajectory_error_logger.py:46
+  settle_sec        | 0.6                       | 0.6                       | src/camera_calibration/camera_calibration/trajectory_error_logger.py:47
+  window_sec        | 1.5                       | 1.5                       | src/camera_calibration/camera_calibration/trajectory_error_logger.py:48
+  waypoint_tol      | 0.02                      | 0.02                      | src/camera_calibration/camera_calibration/trajectory_error_logger.py:49
+  reference_max_age | 1.0                       | 1.0                       | src/camera_calibration/camera_calibration/trajectory_error_logger.py:50
+  min_period        | 0.05                      | 0.05                      | src/camera_calibration/camera_calibration/trajectory_error_logger.py:51
+  armed_only        | False                     | False                     | src/camera_calibration/camera_calibration/trajectory_error_logger.py:52
+  save_raw          | True                      | True                      | src/camera_calibration/camera_calibration/trajectory_error_logger.py:53
+
+--- 5C. camera_bridge ---
+  port | 8082 | 8082 | src/camera_bridge/camera_bridge/camera_server.py:96
+
+
+================================================================================
+6. PLUTO DRONE DRIVER & SERVER (src/pluto_ros2_package)
+================================================================================
+
+--- 6A. PlutoNode.py (src/pluto_ros2_package/plutodrone/plutodrone/PlutoNode.py) ---
+  drone_id                   | 1                | 1 (per-drone in swarm_hardware_gcs) | src/pluto_ros2_package/plutodrone/plutodrone/PlutoNode.py:71
+  ip_address                 | '192.168.1.143'  | '192.168.1.143'                     | src/pluto_ros2_package/plutodrone/plutodrone/PlutoNode.py:72
+  fc_status_rate_hz          | 15.0             | 15.0                                | src/pluto_ros2_package/plutodrone/plutodrone/PlutoNode.py:73
+  telemetry_poll_divider     | 3                | 3                                   | src/pluto_ros2_package/plutodrone/plutodrone/PlutoNode.py:74
+  motor_msp_slots            | [3, 2, 0, 1]     | [3, 2, 0, 1]                        | src/pluto_ros2_package/plutodrone/plutodrone/PlutoNode.py:75
+  motor_test_default_pwm     | 1150             | 1150                                | src/pluto_ros2_package/plutodrone/plutodrone/PlutoNode.py:76
+  motor_test_max_pwm         | HARD_MAX_MOTOR_TEST_PWM     | HARD_MAX_MOTOR_TEST_PWM     | src/pluto_ros2_package/plutodrone/plutodrone/PlutoNode.py:77
+  motor_test_max_duration_ms | HARD_MAX_MOTOR_TEST_DURATION_MS | HARD_MAX_MOTOR_TEST_DURATION_MS | src/pluto_ros2_package/plutodrone/plutodrone/PlutoNode.py:78
+  auto_reconnect             | True             | True                                | src/pluto_ros2_package/plutodrone/plutodrone/PlutoNode.py:81
+
+--- 6B. plutodrone.launch.py, plutoserver, test_flight_sequence ---
+  plutodrone.launch.py: num_drones (2) [L36], drone<N>_ip_address ('192.168.1.143') [L41] | src/pluto_ros2_package/plutodrone/launch/plutodrone.launch.py
+  test_flight_sequence.py: drone_id (1) | src/pluto_ros2_package/plutodrone/plutodrone/test_flight_sequence.py:13
+  PlutoServer.py / key_command.py / key_handling.py / drone_comb.launch.py: drone_id (1) | src/pluto_ros2_package/plutoserver/
+
+
+================================================================================
+7. GROUND CONTROL STATION (src/ground_control)
+================================================================================
+
+--- 7A. ground_control.launch.py ---
+  port              | 8765                  | 8765                               | src/ground_control/launch/ground_control.launch.py:50
+  video_port        | 8080                  | 8080                               | src/ground_control/launch/ground_control.launch.py:55
+  default_fps       | 24                    | 24                                 | src/ground_control/launch/ground_control.launch.py:60
+  enable_preflight  | true                  | true                               | src/ground_control/launch/ground_control.launch.py:65
+  serve_static_ui   | false                 | false (true in swarm_hardware_gcs) | src/ground_control/launch/ground_control.launch.py:70
+  ui_port           | 5173                  | 5173                               | src/ground_control/launch/ground_control.launch.py:75
+  profile           | sim_circular_x3       | sim_circular_x3 (hardware_pluto in swarm_hardware_gcs) | src/ground_control/launch/ground_control.launch.py:80
+  num_drones        | 4                     | 4                                  | src/ground_control/launch/ground_control.launch.py:85
+  mock_preflight    | false                 | false                              | src/ground_control/launch/ground_control.launch.py:90
+  mock_scenario     | all_pass              | all_pass                           | src/ground_control/launch/ground_control.launch.py:95
+  publish_allowlist | DEFAULT_PUBLISH_ALLOWLIST | DEFAULT_PUBLISH_ALLOWLIST      | src/ground_control/launch/ground_control.launch.py:100
+  service_allowlist | DEFAULT_SERVICE_ALLOWLIST | DEFAULT_SERVICE_ALLOWLIST      | src/ground_control/launch/ground_control.launch.py:105
+
+--- 7B. Ground Control Nodes ---
+  websocket_server.py: port (8765) [L130], publish_allowlist ('') [L131], service_allowlist ('') [L141] | src/ground_control/ground_control/websocket_server.py
+  video_server.py: port (8080) [L221], default_fps (DEFAULT_FPS) [L226], default_width (DEFAULT_WIDTH) [L231], default_quality (DEFAULT_QUALITY) [L236] | src/ground_control/ground_control/video_server.py
+  preflight_validator_node.py: config_file ('') [L105], profile ('sim_circular_x3') [L106], num_drones (4) [L107], publish_rate_hz (4.0) [L108], mock_mode (False) [L109], mock_scenario ('all_pass') [L110] | src/ground_control/ground_control/preflight_validator_node.py
+
+
+================================================================================
+8. SWARM MOTION PLANNER & SIMULATION (src/circular_wave_sim)
+================================================================================
+
+--- 8A. unified_healing_swarm.py (src/circular_wave_sim/circular_motion/unified_healing_swarm.py) ---
+  num_drones                  | 4          | 4          | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:124
+  drone_prefix                | 'X3_'      | 'X3_' ('d' in swarm_hardware_gcs) | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:125
+  localization_source         | 'sim'      | 'sim' ('pluto' in swarm_hardware_gcs) | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:126
+  task                        | ''         | ''         | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:129
+  task_mode                   | ''         | ''         | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:130
+  enable_line_wave            | True       | True       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:131
+  radius                      | 0.0        | 0.0        | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:133
+  line_spacing                | 0.70       | 0.70       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:134
+  line_axis_deg               | 0.0        | 0.0        | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:137
+  line_axis                   | ''         | ''         | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:140
+  line_in_place               | False      | False      | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:141
+  z_base                      | 0.50       | 0.50       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:145
+  amplitude                   | 0.25       | 0.25       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:146
+  t_rot                       | 12.0       | 12.0       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:147
+  t_wave                      | 8.0        | 8.0        | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:148
+  delta_x                     | 0.40       | 0.40       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:149
+  delta_y                     | 0.0        | 0.0        | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:150
+  move_duration               | 2.5        | 2.5        | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:151
+  rate_hz                     | 50.0       | 50.0       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:152
+  d_safe                      | 0.30       | 0.30       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:153
+  takeoff_duration            | 4.0        | 4.0        | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:155
+  align_duration              | 4.8        | 4.8        | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:156
+  wave_ramp_duration          | 2.0        | 2.0        | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:157
+  max_wave_duration           | 0.0        | 0.0        | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:158
+  wave_cycles                 | 0          | 0          | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:161
+  land_duration               | 4.0        | 4.0        | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:163
+  z_touchdown                 | 0.05       | 0.05       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:164
+  land_descent_speed          | 0.30       | 0.30       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:165
+  land_max_peak_speed         | 0.32       | 0.32       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:166
+  settle_tolerance            | 0.08       | 0.08       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:167
+  watchdog_timeout            | 0.35       | 0.35       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:168
+  ceiling_height              | 3.05       | 3.05       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:170
+  camera_hfov_deg             | 80.0       | 80.0       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:171
+  camera_offset_x             | 0.30       | 0.30       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:172
+  enable_self_healing         | True       | True       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:177
+  publish_cmd_vel             | True       | True       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:178
+  fly_grace_sec               | 3.0        | 3.0        | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:179
+  hover_wait_sec              | 3.0        | 3.0        | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:180
+  brake_ramp_sec              | 0.70       | 0.70       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:181
+  tracking_error_threshold    | 0.40       | 0.40       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:182
+  recovery_error_threshold    | 0.25       | 0.25       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:183
+  recovery_hysteresis_sec     | 0.35       | 0.35       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:184
+  proximity_early_hold_dist   | 0.45       | 0.45       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:185
+  clearance_min_sec           | 1.20       | 1.20       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:186
+  clearance_max_sec           | 5.00       | 5.00       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:187
+  floor_z_threshold           | 0.25       | 0.25       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:188
+  floor_vz_threshold          | 0.20       | 0.20       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:189
+  floor_persist_sec           | 0.30       | 0.30       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:190
+  level_z_duration            | 1.80       | 1.80       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:191
+  reconfig_xy_duration        | 2.80       | 2.80       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:192
+  correlated_fault_window_sec | 1.50       | 1.50       | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:193
+  auto_land_on_single_drone   | False      | False      | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:194
+  tangent_yaw                 | False      | False      | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:195
+  require_arm_for_takeoff     | False (sim) / True (pluto) | True (in swarm_hardware_gcs) | src/circular_wave_sim/circular_motion/unified_healing_swarm.py:207
+
+--- 8B. Other Nodes/Scripts in src/circular_wave_sim ---
+  aruco_odometry_bridge.py (L98-119): num_drones (4), drone_prefix ('X3_'), publish_rate_hz (50.0), use_mock (True), simulate_motion (True), use_gazebo_vision (False), show_gui (False), world_name ('swarm_four'), image_topics (['']), camera_positions ([0.0]), camera_hfov_rad (1.396263), calibration_file (''), publish_pluto_odom (True), marker_size_m (0.0), origin_marker_size_m (0.100), origin_tag_id (100), camera_aspect_ratio (0.0), diagnostics_rate_hz (5.0), marker_to_base_z_m (0.022478), camera_index (0), pixels_per_meter (200.0)
+  pluto_cascaded_rc_controller.py (L106-136): num_drones (4), drone_prefix ('X3_'), localization_source ('sim'), rate_hz (50.0), drone_mass_kg (0.058), vel_filter_alpha (0.20), auto_arm (True), kp_pos ([2.0, 2.0, 3.2]), ki_pos ([0.08, 0.08, 0.15]), kp_vel ([3.2, 3.2, 4.5]), ki_vel ([0.30, 0.30, 0.60]), kd_vel ([0.02, 0.02, 0.04]), max_bank_angle_deg (20.0), rc_per_deg (5.0), rc_hover (1500), k_thrust_rc (550.0), kp_yaw_rc (4.0), rc_aux1 (1500), rc_aux2 (1500), rc_aux3 (1500), rc_aux4_arm (1500), rc_aux4_disarm (1200), repulsion_radius (0.55), repulsion_gain (0.45), command_timeout_sec (0.50), fuse_onboard_yaw (False), imu_yaw_blend (0.30)
+  px4_rpyt_bridge.py (L76-83): num_drones (4), drone_prefix ('X3_'), localization_source ('sim'), rate_hz (50.0), drone_mass_kg (0.058), hover_throttle (0.60), auto_arm (True), use_px4_namespaces (True)
+  circular_self_healing_baseline.py (L141-188): baseline self-healing parameters (same structure as unified_healing_swarm.py)
+  circular_structure_generator_baseline.py (L111-134): baseline structure generator parameters
+  virtual_structure_generator_baseline.py (L91-109): num_drones (4), task_mode ('line_wave'), spacing (0.74), line_travel_amp (0.0), line_travel_freq (0.08), circle_radius (0.74), circle_omega (0.35), z_hover (1.0), wave_amplitude (0.22), wave_freq (0.16), t_takeoff (3.5), t_formation (4.2), t_settle (1.3), t_land (3.5), publish_rate (25.0), auto_discover_drones (True), discovery_timeout_s (1.5), max_init_z_m (0.50), hold_until_command (False)
+  scripts/aruco_localizer.py (L37-40): image_topics (['/overhead_camera/image', '/overhead_camera_2/image']), camera_positions ([0.0, -0.25, 3.048, 0.0, 0.25, 3.048]), num_drones (4), marker_size (MARKER_SIZE)
+  scripts/aruco_vision_localizer.py (L74-82): num_drones (4), ceiling_height_m (3.048), marker_size_m (0.070), marker_z_offset_m (0.028), resting_base_z_m (0.032), marker_yaw_offsets_deg (''), circle_radius_m (0.74), show_gui (True), use_multi_cam (True)
+  scripts/pluto_hardware_bridge.py (L321-327): num_drones (4), drone_ips (''), msp_port (23), protocol ('tcp'), tx_rate_hz (40.0), pre_arm_s (0.10), arm_latch_s (0.32)
